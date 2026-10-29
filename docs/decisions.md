@@ -1,5 +1,18 @@
 # Decisions
 
+## Learning-focused completion scope
+
+Prioritize experiments that teach a different mechanism. A third replica, fixed
+concurrency targets, and dashboard polish mostly add setup or scale. Two backends,
+capacity-based workloads, and one diagnostic dashboard cover the core lessons.
+Keep one concurrent streaming runner; k6 is an optional tool choice.
+
+The vLLM comparison offers engine-specific learning but adds hardware cost and
+another environment, so it becomes an optional extension after core completion.
+Preserve implemented safety and accounting guarantees. The
+[project intent](PROJECT_INTENT.md) owns scope and acceptance criteria;
+[benchmarks](benchmarks.md) owns measurements and reproduction commands.
+
 ## Primary inference model
 
 Use GLM-Edge-4B-Chat Q6_K as the primary model in llama.cpp, following
@@ -38,7 +51,7 @@ usable GPU. Larger contexts, more slots, or other GPU applications may exhaust
 VRAM even though this configuration fits. Recheck memory before increasing
 those limits. The gateway still runs on the CPU and forwards HTTP requests;
 the inference backend owns GPU execution. This remains the single-backend
-Phase 1 setup, separate from the later vLLM comparison.
+Phase 1 setup, separate from the optional post-completion vLLM comparison.
 
 ## Persistent API-key storage
 

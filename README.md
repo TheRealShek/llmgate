@@ -24,6 +24,12 @@ commitment. Per-backend circuit breakers temporarily exclude repeated inference
 failures and allow one recovery trial after cooldown. See the
 [Phase 2 scope](docs/PROJECT_INTENT.md#phase-2-multiple-backends-and-overload-protection).
 
+The remaining core scope is two-backend failure and overload experiments, one
+diagnostic dashboard, and a measured comparison of least-loaded and prefix-aware
+routing. Workloads follow measured capacity. A vLLM comparison is an optional
+extension after core completion; the [project intent](docs/PROJECT_INTENT.md)
+defines the completion criteria.
+
 ## Quick start
 
 Follow the [Compose setup](docs/manual-testing.md#compose-deployment) for the

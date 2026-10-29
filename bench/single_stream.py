@@ -1,4 +1,4 @@
-"""Compare sequential streaming requests to llama.cpp and the gateway."""
+"""Measure sequential streaming requests to llama.cpp, the gateway, or both."""
 
 import argparse
 import json
@@ -27,7 +27,7 @@ TARGETS = [
 ]
 
 
-def measure(base, api_key=None):
+def measure(base, api_key=None, timeout=60):
     headers = {"Content-Type": "application/json"}
     if api_key is not None:
         headers["Authorization"] = "Bearer " + api_key
@@ -43,7 +43,8 @@ def measure(base, api_key=None):
     done = False
     finish_reason = None
 
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        request_id = response.headers.get("X-Request-ID")
         for line in response:
             if not line.startswith(b"data:"):
                 continue
@@ -54,6 +55,8 @@ def measure(base, api_key=None):
                 break
 
             event = json.loads(data)
+            if "error" in event:
+                raise RuntimeError("Backend sent a terminal error event")
             for choice in event.get("choices", []):
                 if choice.get("delta", {}).get("content") and first_token is None:
                     first_token = time.perf_counter()
@@ -66,6 +69,7 @@ def measure(base, api_key=None):
         raise RuntimeError("Stream did not complete with text and [DONE]")
 
     return {
+        "request_id": request_id,
         "ttft_ms": (first_token - started) * 1000,
         "total_ms": (finished - started) * 1000,
         "backend_decode_tps": timings.get("predicted_per_second"),
@@ -109,13 +113,30 @@ def main():
         default=PAYLOAD["model"],
         help="Model ID advertised by /v1/models",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--direct-only", action="store_true",
         help="Measure only llama.cpp, without a gateway or API key",
     )
+    mode.add_argument(
+        "--gateway-only", action="store_true",
+        help="Measure only the gateway; retain request IDs for usage attribution",
+    )
+    parser.add_argument(
+        "--max-tokens", type=int, default=128,
+        help="Output-token cap per request (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=60,
+        help="Socket-operation timeout in seconds, not a total deadline (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--warmups-per-path", type=int, default=1,
+        help="Excluded warm-ups per path; use two for two healthy idle backends",
+    )
     parser.add_argument(
         "--requests-per-path", type=int, default=50,
-        help="Measured requests per path, excluding one warm-up (default: 50)",
+        help="Measured requests per path, excluding warm-ups (default: 50)",
     )
     parser.add_argument(
         "--direct-url", default=TARGETS[0][1],
@@ -128,20 +149,26 @@ def main():
     args = parser.parse_args()
     if args.requests_per_path < 1:
         parser.error("--requests-per-path must be positive")
+    if args.max_tokens < 1 or args.warmups_per_path < 1:
+        parser.error("--max-tokens and --warmups-per-path must be positive")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be finite and positive")
     PAYLOAD["model"] = args.model
-    targets = [("direct", args.direct_url.rstrip("/"))]
+    PAYLOAD["max_tokens"] = args.max_tokens
+    targets = [] if args.gateway_only else [("direct", args.direct_url.rstrip("/"))]
     if not args.direct_only:
         targets.append(("gateway", args.gateway_url.rstrip("/")))
     api_key = os.environ.get("API_KEY")
     if not args.direct_only and not api_key:
         parser.error("Set API_KEY to an active gateway key before benchmarking")
 
-    for name, base in targets:
-        print(
-            "Warm-up:", name,
-            measure(base, api_key if name == "gateway" else None),
-            file=sys.stderr, flush=True,
-        )
+    warmups = []
+    for _ in range(args.warmups_per_path):
+        for name, base in targets:
+            row = {"path": name}
+            row.update(measure(base, api_key if name == "gateway" else None, args.timeout))
+            warmups.append(row)
+            print("Warm-up:", name, row, file=sys.stderr, flush=True)
 
     results = []
     total = args.requests_per_path * len(targets)
@@ -150,7 +177,7 @@ def main():
         for name, base in order:
             row = {"pair": pair, "path": name}
             try:
-                row.update(measure(base, api_key if name == "gateway" else None))
+                row.update(measure(base, api_key if name == "gateway" else None, args.timeout))
             except Exception as error:
                 row["error"] = type(error).__name__ + ": " + str(error)
             results.append(row)
@@ -168,7 +195,9 @@ def main():
         "concurrency": 1,
         "gateway_authentication": None if args.direct_only else "bearer_api_key",
         "targets": dict(targets),
-        "warmups_per_path": 1,
+        "warmups_per_path": args.warmups_per_path,
+        "socket_timeout_seconds": args.timeout,
+        "warmups": warmups,
         "results": results,
         "summaries": [summarize(name, results) for name, _ in targets],
     }

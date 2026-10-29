@@ -1215,10 +1215,10 @@ are not part of this initial exporter deployment.
 
 ## Multiple backends
 
-Configure existing, reachable llama.cpp instances with the same model alias and
+Use the [mixed GPU/CPU deployment](#mixed-gpucpu-deployment) below, or
+configure existing, reachable llama.cpp instances with the same model alias and
 quota-compatible tokenizer endpoints. Database, Redis, migrations, and API-key
-setup are unchanged. The current Compose file still starts one backend; this
-configuration check does not require adding GPU containers.
+setup are unchanged. The original Compose file keeps its single GPU backend.
 
 For a directly started gateway, replace the single URL with a JSON array:
 
@@ -1255,6 +1255,106 @@ go test ./cmd/gateway -run 'TestLoadBackends|TestBackendConfigIntegration'
 
 These tests establish request behavior, not multi-GPU throughput, backend death
 under load, or the Phase 2 latency target.
+
+### Mixed GPU/CPU deployment
+
+[The two-backend Compose file](../deploy/docker-compose.two-backends.yml) starts
+`backend-gpu` with CUDA offload and `backend-cpu` with CPU execution. They share
+the pinned image, read-only GLM model file, model alias, context size, and parallel
+capacity. The gateway has one named target for each and uses its existing
+least-loaded selection. Assigned request count does not measure device speed;
+the CPU backend can keep a request much longer than the GPU backend.
+
+Run this file directly; it is not an override to merge with the single-GPU file.
+It inherits the gateway/storage definitions and backend defaults. Compose 2.30 or
+later supports the reset/override tags used to remove GPU requests from the CPU
+service and replace its command and gateway dependencies.
+
+Docker, Compose, Buildx, the verified GGUF, and the NVIDIA runtime prerequisites
+from [Compose deployment](#compose-deployment) are required. Only `backend-gpu`
+requests GPU devices; `backend-cpu` explicitly uses `--device none --n-gpu-layers 0`.
+GPU threads default to six through `LLAMA_THREADS`; CPU threads default to two
+through `LLAMA_CPU_THREADS`. Both use `LLAMA_CONTEXT_SIZE` (2048 by default) and
+`LLAMA_PARALLEL` (one by default). Gateway slots follow `LLAMA_PARALLEL`.
+
+Do not start another GPU copy while the existing GLM GPU backend occupies this
+6 GiB GPU. Stop the existing GPU deployment before starting this standalone
+mixed stack, or explicitly reuse its backend as described in the recorded
+[benchmark setup](benchmarks.md#mixed-gpucpu-routing-check-on-october-29-2026).
+Budget host RAM for the CPU process and storage. Mixed hardware is useful for
+correctness checks, but does not establish equal-capacity routing performance.
+
+Prepare a separate private environment file using the password and model-path
+instructions in [Compose deployment](#compose-deployment):
+
+```sh
+cp deploy/.env.example deploy/.env.two-backends
+chmod 600 deploy/.env.two-backends
+```
+
+Set `POSTGRES_PASSWORD` and `LLMGATE_MODEL_PATH`. Choose unused host ports, for
+example `GATEWAY_PORT=18092`,
+`POSTGRES_PORT=15433`, and `REDIS_PORT=16380`. The separate project name below
+gives this deployment its own network and persistent Postgres/Redis volumes.
+An existing key from the single-GPU project will not authenticate here.
+
+```sh
+docker compose -p llmgate-two-backends --env-file deploy/.env.two-backends \
+  -f deploy/docker-compose.two-backends.yml config --quiet
+docker compose -p llmgate-two-backends --env-file deploy/.env.two-backends \
+  -f deploy/docker-compose.two-backends.yml up --build -d --wait --wait-timeout 240
+docker compose -p llmgate-two-backends --env-file deploy/.env.two-backends \
+  -f deploy/docker-compose.two-backends.yml ps -a
+```
+
+Expect both backends, the gateway, Postgres, and Redis to become healthy, with
+`migrate` exited successfully. Backend ports remain internal. The gateway clears
+the legacy upstream URL and supplies two named targets through `GATEWAY_BACKENDS`.
+Each target uses its own queue; quota and accounting storage remain shared.
+
+Create a key in this deployment, then use the existing chat examples with its
+gateway port. For the example ports above:
+
+```sh
+KEY_JSON="$(docker compose -p llmgate-two-backends --env-file deploy/.env.two-backends \
+  -f deploy/docker-compose.two-backends.yml exec -T gateway \
+  llmgate key-create -name two-backend-test -requests-per-min 120 -tokens-per-day 100000)"
+export API_KEY
+API_KEY="$(printf '%s' "$KEY_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["api_key"])')"
+unset KEY_JSON
+curl -fsS http://127.0.0.1:18092/v1/readyz
+curl -fsS http://127.0.0.1:18092/v1/models -H "Authorization: Bearer $API_KEY"
+```
+
+Start with short prompts and `max_tokens: 8`. If needed, explicitly increase
+`GATEWAY_UPSTREAM_TIMEOUT` and
+`GATEWAY_UPSTREAM_HEADER_TIMEOUT` for this environment. Send two JSON requests,
+then two SSE requests with `stream_options: {"include_usage": true}`. With no
+other model/chat traffic and both backends healthy, rotating ties should give
+each backend one request of each kind. Require JSON usage and SSE `[DONE]`.
+Query this project's `usage` table for completed rows with both backend names
+and both streaming values, as described in [usage checks](#persistent-inference-usage).
+Scrape `/v1/metrics` afterward: `gateway_queue_depth` and `gateway_active_streams`
+should both be zero for each backend. Confirm backend slot cleanup with:
+
+```sh
+docker compose -p llmgate-two-backends --env-file deploy/.env.two-backends \
+  -f deploy/docker-compose.two-backends.yml exec -T backend-gpu curl -fsS http://127.0.0.1:8080/slots
+docker compose -p llmgate-two-backends --env-file deploy/.env.two-backends \
+  -f deploy/docker-compose.two-backends.yml exec -T backend-cpu curl -fsS http://127.0.0.1:8080/slots
+```
+
+Each slot should report `is_processing: false`. Stop this deployment without
+removing its data:
+
+```sh
+docker compose -p llmgate-two-backends --env-file deploy/.env.two-backends \
+  -f deploy/docker-compose.two-backends.yml down
+```
+
+The earlier two-CPU smoke check established JSON/SSE routing and cleanup. The
+[mixed GPU/CPU results](benchmarks.md#mixed-gpucpu-routing-check-on-october-29-2026)
+record the subsequent heterogeneous check, workload, raw measurements, and limits.
 
 ## Inference circuit breakers
 

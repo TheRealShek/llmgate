@@ -189,15 +189,17 @@ bounded delivery succeeds; committed responses are never retried. Per-backend
 circuit breakers track generation failures, exclude open circuits, and permit
 one recovery trial after a configurable cooldown.
 
-The existing single-backend Compose deployment still aligns gateway slots with
-llama.cpp parallel slots. A two-backend deployment, failure/overload measurements,
-Prometheus scraping, and one diagnostic Grafana dashboard remain to be implemented.
+Compose supports the existing single-GPU deployment and a mixed GPU/CPU
+deployment for routing checks. Both align gateway slots with llama.cpp parallel
+slots. Deployed failure/overload measurements, Prometheus scraping, and one
+diagnostic Grafana dashboard remain to be implemented.
 
 **Build**
 
 - Run two llama.cpp instances in Compose. Check memory before choosing the setup;
   correctness checks and GPU performance experiments may use different, clearly
-  labeled configurations. Each routing comparison uses matching replicas.
+  labeled configurations. The mixed GPU/CPU setup verifies heterogeneous routing;
+  controlled routing-policy comparisons use matching replicas.
 - Backend registry with health checks every few seconds. Mark a backend unhealthy after N failures and healthy again after M successes.
 - Bounded queue per backend with a fixed number of concurrent slots (match llama.cpp `--parallel`). When the queue is full, return `429` with `Retry-After`. Do not let latency grow without a limit.
 - Queue wait timeout. A request that waits too long returns `503` instead of starting a stream nobody wants.

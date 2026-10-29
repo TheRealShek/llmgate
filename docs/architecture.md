@@ -117,6 +117,15 @@ a chat trial succeeds.
 Configured targets should serve the same model aliases; there is no model-based
 routing or merged model catalog.
 
+The mixed GPU/CPU Compose deployment gives each replica its own inference
+process and prompt-cache state. Both mount the same read-only model file and
+use the same model alias, context, and parallel-slot settings. One uses CUDA
+offload and the other CPU execution. Routing counts assignments, not device speed,
+so the CPU can remain occupied much longer. One gateway shares Postgres/Redis
+across both targets,
+while their health, circuit state, assignments, queues, and usage identities stay
+separate. Deployment commands live in [manual testing](manual-testing.md#mixed-gpucpu-deployment).
+
 One router mutex protects selection and assignment increments together. Requests
 waiting for a queue slot therefore count immediately, even before entering the
 queue. The mutex is released before waiting, counting tokens, or doing network

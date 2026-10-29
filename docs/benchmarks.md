@@ -1,7 +1,124 @@
-# Single-stream baseline
+# Benchmarks
 
 GLM-Edge-4B-Chat Q6_K is the primary model. Normal local inference now uses
 CUDA. Earlier CPU gateway measurements remain historical evidence.
+
+## Mixed GPU/CPU routing check on October 29, 2026
+
+One measured gateway served two real llama.cpp backends: the existing CUDA
+server and a separate CPU server. Twenty measured SSE requests completed, ten
+per backend, after one excluded warm-up per backend. Two preceding JSON requests
+also completed, one per backend. Backend attribution comes from joining response
+request IDs to durable usage rows, not from assuming alternating selections.
+
+| Measurement through gateway | GPU backend | CPU backend |
+| --- | ---: | ---: |
+| Successful measured streams | 10/10 | 10/10 |
+| Median client first-content latency | 32.13 ms | 128.34 ms |
+| Median time through client `[DONE]` | 561.65 ms | 3558.68 ms |
+| Median backend-reported decode speed | 58.39 tokens/s | 9.02 tokens/s |
+| Completion tokens per measured stream | 32 | 32 |
+
+See [raw samples and usage attribution](../bench/results/2026-10-29-mixed-gpu-cpu.json)
+and [environment, image IDs, source hashes, and verification override](../bench/results/2026-10-29-mixed-gpu-cpu.metadata.json).
+All 24 JSON/warm-up/measured requests produced completed, non-recovered usage
+with known token counts. Their total charge matched Redis. Queue depths and
+active-stream gauges returned to zero; both backend slot endpoints reported idle.
+
+Both backends used GLM-Edge-4B-Chat Q6_K with the pinned b11681 image, 2048-token
+contexts, and one parallel slot. The GPU server used six CPU threads and all
+41 layers offloaded to the 6 GiB RTX 3060 Laptop GPU. Its host PID appeared in
+NVIDIA compute-process output using 3692 MiB. The CPU server used two threads,
+`--device none --n-gpu-layers 0`, and no Docker GPU device requests.
+
+The fixed prompt asked for three short sentences about gateway timeouts, with
+temperature zero and `max_tokens: 32`. Every measured response reached the output
+cap with `finish_reason: length` and `[DONE]`. There was one client request at a
+time, with repeated warm prefixes. JSON/header deadlines were 120s; the key allowed
+6000 requests/minute and 1,000,000 tokens/day. Remaining quota/accounting settings
+used application defaults. The CPU governor was `powersave`.
+
+This demonstrates heterogeneous routing and accounting, not sustainable capacity,
+overload behavior, failover, or an equal-hardware routing-policy comparison. Ten
+samples per backend do not establish reliable tail latency. Client timing includes
+counting, quota/accounting admission, transport, and client parsing; backend decode
+speed is reported by llama.cpp and is not gateway throughput. Desktop activity,
+laptop thermals, earlier GPU cache history, and other GPU processes were not
+controlled. The source had uncommitted deployment and runner changes.
+
+### Reproduce the mixed run
+
+The [mixed deployment](manual-testing.md#mixed-gpucpu-deployment) can start its
+own GPU server if no other GLM GPU copy is occupying VRAM. The recorded run
+instead reused `llmgate-learning-backend-1`, without restarting it. To reproduce
+that topology, prepare `deploy/.env.two-backends` using the documented ports and
+the verification environment overrides in the metadata. Use its recorded public
+override to keep the gateway on its own storage network:
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+metadata = json.loads(Path('bench/results/2026-10-29-mixed-gpu-cpu.metadata.json').read_text())
+Path('/tmp/llmgate-mixed-check.override.yml').write_text(metadata['compose_override'])
+PY
+mixed_compose() {
+  docker compose -p llmgate-mixed-check --env-file deploy/.env.two-backends \
+    -f deploy/docker-compose.two-backends.yml \
+    -f /tmp/llmgate-mixed-check.override.yml "$@"
+}
+mixed_compose up -d postgres redis
+docker network connect --alias reused-gpu llmgate-mixed-check_default llmgate-learning-backend-1
+mixed_compose up --build -d --wait --wait-timeout 240
+```
+
+The override disables creation of another GPU server and points the GPU target to
+`reused-gpu`. Only the GPU container is attached to the isolated network. Do not
+attach this gateway to the learning network: both projects have services named
+`postgres` and `redis`, making storage resolution ambiguous. An initial trial
+exposed that mistake; its 24 learning-storage rows were retained and its test key
+was revoked. Those timings are excluded from the accepted results.
+
+Create a dedicated key with the limits above using the [key-create command](manual-testing.md#mixed-gpucpu-deployment),
+export `API_KEY`, and repeat the two short JSON checks. Then run:
+
+```sh
+python3 bench/single_stream.py --gateway-only \
+  --gateway-url http://127.0.0.1:18092 \
+  --requests-per-path 20 --warmups-per-path 2 --max-tokens 32 --timeout 120 \
+  > /tmp/llmgate-mixed-results.json
+```
+
+The runner stores warm-ups separately and retains every measured request's ID.
+After durable delivery, export usage for that key, replacing `<key-id>` with the
+ID returned at creation:
+
+```sh
+mixed_compose exec -T postgres psql -U llmgate -d llmgate --csv \
+  -c 'SELECT request_id, backend FROM usage WHERE key_id = <key-id> ORDER BY id' \
+  > /tmp/llmgate-mixed-usage.csv
+python3 - <<'PY'
+import csv, json, sys
+from pathlib import Path
+sys.path.insert(0, 'bench')
+from single_stream import summarize
+report = json.loads(Path('/tmp/llmgate-mixed-results.json').read_text())
+with open('/tmp/llmgate-mixed-usage.csv') as source:
+    backends = {row['request_id']: row['backend'] for row in csv.DictReader(source)}
+rows = [dict(row, path=backends[row['request_id']]) for row in report['results']]
+for backend in sorted({row['path'] for row in rows}):
+    print(json.dumps(summarize(backend, rows), indent=2))
+PY
+```
+
+Inspect failures in the raw report before interpreting summaries; missing usage
+or failed requests must not be silently omitted. After slot/queue cleanup checks,
+disconnect the reused GPU container and stop only the verification project:
+
+```sh
+docker network disconnect llmgate-mixed-check_default llmgate-learning-backend-1
+mixed_compose down
+```
 
 ## Final authenticated baseline on October 25, 2026
 

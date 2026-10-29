@@ -1,0 +1,145 @@
+{
+  "started_at_utc": "2026-10-29T07:59:28Z",
+  "finished_at_utc": "2026-10-29T08:00:14Z",
+  "purpose": "Sequential mixed GPU/CPU routing measurement; not capacity, failover, or equal-hardware comparison",
+  "source_commit": "faf306379e62b7b619cc1a71fec7b74c44f71d50",
+  "working_tree": "uncommitted deployment and runner changes",
+  "files_sha256": {
+    "bench/single_stream.py": "4701d41d7beb79deaf7b1734a0c9966cee19c8f9a2369ed9d49c04115ea93f49",
+    "deploy/docker-compose.yml": "5d399d9dbab9447cee1eaf18e25517747bfd7519894658cd305ea93091911acc",
+    "deploy/docker-compose.two-backends.yml": "426e33963948436ca8622eac8a086a1520a71e647256904c66600197684b3905",
+    "Dockerfile": "6068ee03d2a861ee72385a23bc509ae5307afa492cc570367985a48900930503"
+  },
+  "model_sha256": "d8e83d4f9b6c6c89214d5c1dd17355d44be99173c15efa846d31ce01d1bda1f3",
+  "gpu_before": "NVIDIA GeForce RTX 3060 Laptop GPU, 6144 MiB, 4358 MiB, 52, 615.78.08",
+  "gpu_after": "NVIDIA GeForce RTX 3060 Laptop GPU, 6144 MiB, 4358 MiB, 60, 615.78.08",
+  "cpu_model": "12th Gen Intel(R) Core(TM) i7-12650H",
+  "cpu_governor": "powersave",
+  "containers": {
+    "llmgate-learning-backend-1": {
+      "image": "sha256:53bec65a6120e8ab8cb76af725c3b05a7f098b5308c96e5d9f8dad98f1f1f639",
+      "configured_image": "ghcr.io/ggml-org/llama.cpp:server-cuda-b11681@sha256:53bec65a6120e8ab8cb76af725c3b05a7f098b5308c96e5d9f8dad98f1f1f639",
+      "command": [
+        "--model",
+        "/models/model.gguf",
+        "--alias",
+        "glm-edge-4b-chat",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8080",
+        "--ctx-size",
+        "2048",
+        "--parallel",
+        "1",
+        "--threads",
+        "6",
+        "--device",
+        "CUDA0",
+        "--n-gpu-layers",
+        "all"
+      ],
+      "device_requests": [
+        {
+          "Driver": "",
+          "Count": -1,
+          "DeviceIDs": null,
+          "Capabilities": [
+            [
+              "gpu"
+            ]
+          ],
+          "Options": null
+        }
+      ]
+    },
+    "llmgate-mixed-check-backend-cpu-1": {
+      "image": "sha256:53bec65a6120e8ab8cb76af725c3b05a7f098b5308c96e5d9f8dad98f1f1f639",
+      "configured_image": "ghcr.io/ggml-org/llama.cpp:server-cuda-b11681@sha256:53bec65a6120e8ab8cb76af725c3b05a7f098b5308c96e5d9f8dad98f1f1f639",
+      "command": [
+        "--model",
+        "/models/model.gguf",
+        "--alias",
+        "glm-edge-4b-chat",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8080",
+        "--ctx-size",
+        "2048",
+        "--parallel",
+        "1",
+        "--threads",
+        "2",
+        "--device",
+        "none",
+        "--n-gpu-layers",
+        "0"
+      ],
+      "device_requests": null
+    },
+    "llmgate-mixed-check-gateway-1": {
+      "image": "sha256:6248b979947a14ac53feb15286147a23995827eef9e59388fbcef89c5a88d12d",
+      "configured_image": "llmgate:local"
+    },
+    "llmgate-mixed-check-postgres-1": {
+      "image": "sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336",
+      "configured_image": "postgres:18.6"
+    },
+    "llmgate-mixed-check-redis-1": {
+      "image": "sha256:0bf6577d7774e592b29d093e3ac9390eb91e13d72c21e506afce736de5e0eeb0",
+      "configured_image": "redis:8.10.2-alpine"
+    }
+  },
+  "compose_override": "services:\n  gateway:\n    environment:\n      GATEWAY_BACKENDS: '[{\"name\":\"backend-gpu\",\"url\":\"http://reused-gpu:8080\"},{\"name\":\"backend-cpu\",\"url\":\"http://backend-cpu:8080\"}]'\n    networks: !override [default]\n    depends_on: !override\n      postgres: {condition: service_healthy}\n      redis: {condition: service_healthy}\n      migrate: {condition: service_completed_successfully}\n      backend-cpu: {condition: service_healthy}\n  backend-gpu:\n    profiles: [standalone-gpu]\n",
+  "benchmark_command": [
+    "python3",
+    "bench/single_stream.py",
+    "--gateway-only",
+    "--gateway-url",
+    "http://127.0.0.1:18092",
+    "--requests-per-path",
+    "20",
+    "--warmups-per-path",
+    "2",
+    "--max-tokens",
+    "32",
+    "--timeout",
+    "120"
+  ],
+  "verification_environment_overrides": {
+    "GATEWAY_PORT": 18092,
+    "POSTGRES_PORT": 15433,
+    "REDIS_PORT": 16380,
+    "GATEWAY_BACKEND_HEALTH_SUCCESSES": 1,
+    "GATEWAY_UPSTREAM_TIMEOUT": "120s",
+    "GATEWAY_UPSTREAM_HEADER_TIMEOUT": "120s"
+  },
+  "key_limits": {
+    "requests_per_min": 6000,
+    "tokens_per_day": 1000000
+  },
+  "limitations": [
+    "GPU server reused from learning project to avoid a duplicate GPU model copy; its gateway stayed running",
+    "Repeated fixed prompt, warm prefix state; earlier GPU cache history not controlled",
+    "One client request at a time; two JSON checks precede two excluded SSE warmups and twenty measured SSE requests",
+    "Ten measured samples per backend; p95 is only a descriptive maximum at this sample count; no reliable tail or capacity claim",
+    "Desktop activity, laptop thermals, and other host/GPU work are uncontrolled",
+    "GPU backend uses six CPU threads and CUDA offload; CPU backend uses two threads and no GPU devices",
+    "Client first-content latency and total-to-DONE include gateway counting/admission and transport; they do not isolate gateway overhead"
+  ],
+  "accounting_verification": {
+    "key_id": 1,
+    "rows": 24,
+    "known_tokens": 1106,
+    "redis_charged_tokens": 1106
+  },
+  "verified_gpu_process": "3876948, /app/llama-server, 3692 MiB",
+  "gateway_networks": [
+    "llmgate-mixed-check_default"
+  ],
+  "verification_notes": [
+    "Initial dual-network trial resolved shared postgres/redis service names to learning storage. Its 24 completed rows were preserved and its dedicated test key (id 7) was revoked. That trial is excluded from these measured samples.",
+    "Accepted run keeps gateway and storage on the isolated default network. Only the existing GPU backend was temporarily attached to that network with alias reused-gpu; it was not restarted."
+  ]
+}

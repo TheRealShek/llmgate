@@ -255,7 +255,7 @@ func TestInferenceUsageRecords(t *testing.T) {
 	authentication := auth.NewAuthenticator(keys, auth.Options{
 		LookupTimeout: time.Second, CacheTTL: time.Minute, CacheCapacity: 32,
 	})
-	routes := gateway.NewHandler(gateway.HandlerOptions{
+	options := gateway.HandlerOptions{
 		Backends: []gateway.Backend{{
 			Name:         "primary",
 			Admission:    testInferenceQueue(),
@@ -271,11 +271,7 @@ func TestInferenceUsageRecords(t *testing.T) {
 		RequestLimits:  testRequestLimits(),
 
 		Limits: gateway.ChatLimits{MaxBodyBytes: 1024, MaxTokens: 128},
-	})
-	public := httptest.NewServer(requestlog.NewHandler(routes, slog.New(slog.NewJSONHandler(io.Discard, nil))))
-	t.Cleanup(public.Close)
-	client := public.Client()
-	client.Timeout = 3 * time.Second
+	}
 
 	for _, tt := range []struct {
 		name   string
@@ -293,6 +289,13 @@ func TestInferenceUsageRecords(t *testing.T) {
 		{name: "revocation", stream: true, status: store.UsageCanceled, http: 200},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			// Each scenario needs a fresh circuit so earlier failures cannot block admission.
+			logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+			public := httptest.NewServer(requestlog.NewHandler(gateway.NewHandler(options), logger))
+			t.Cleanup(public.Close)
+			client := public.Client()
+			client.Timeout = 3 * time.Second
+
 			key, secret, err := keys.CreateKey(t.Context(), store.CreateKeyParams{
 				Name: tt.name, RequestsPerMin: 60, TokensPerDay: 1000,
 			})
@@ -378,7 +381,13 @@ func TestInferenceUsageRecords(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if recordedKey != key.ID || status != string(tt.status) || httpStatus != tt.http ||
+			// A captured timeout has no upstream headers, even though the gateway returns 504.
+			wantStoredHTTP := tt.http
+			if tt.name == "timeout" {
+				wantStoredHTTP = 0
+			}
+
+			if recordedKey != key.ID || status != string(tt.status) || httpStatus != wantStoredHTTP ||
 				(prompt != nil) != tt.known || (completion != nil) != tt.known {
 				t.Fatalf("wrong persisted outcome: key=%d status=%s HTTP=%d counts=%v/%v", recordedKey, status, httpStatus, prompt, completion)
 			}
@@ -565,7 +574,7 @@ func TestForcedShutdownPersistsUsage(t *testing.T) {
 
 	for range 3 {
 		workers.Go(func() {
-			request, err := http.NewRequest(http.MethodPost,
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
 				"http://"+bound[0].listener.Addr().String()+"/v1/chat/completions",
 				strings.NewReader(`{"model":"test","stream":true,"max_tokens":8}`))
 			if err != nil {

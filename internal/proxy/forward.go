@@ -71,8 +71,9 @@ func handleUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
 
 	status := http.StatusBadGateway
 
-	timeoutError, isNetworkError := errors.AsType[net.Error](err)
-	if errors.Is(err, context.DeadlineExceeded) || (isNetworkError && timeoutError.Timeout()) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		status = http.StatusGatewayTimeout
+	} else if networkErr, ok := errors.AsType[net.Error](err); ok && networkErr.Timeout() {
 		status = http.StatusGatewayTimeout
 	}
 

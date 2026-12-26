@@ -1,0 +1,221 @@
+{
+  "started_at_utc": "2026-10-29T15:21:04.934100+00:00",
+  "project": "llmgate-kill-check",
+  "checks": {},
+  "snapshots": {
+    "before_cpu_kill": {
+      "gateway_active_streams{backend=\"backend-cpu\"}": 1.0,
+      "gateway_active_streams{backend=\"backend-gpu\"}": 1.0,
+      "gateway_queue_depth{backend=\"backend-cpu\"}": 2.0,
+      "gateway_queue_depth{backend=\"backend-gpu\"}": 1.0,
+      "gateway_rejected_total{reason=\"no_backend\"}": 0.0,
+      "gateway_rejected_total{reason=\"queue_full\"}": 0.0,
+      "gateway_rejected_total{reason=\"queue_timeout\"}": 0.0
+    }
+  },
+  "events": [
+    {
+      "event": "CPU SIGKILL with JSON/SSE queued",
+      "at_utc": "2026-10-29T15:21:08.176630+00:00",
+      "exit_code": 137
+    }
+  ],
+  "source_sha256": {
+    "internal/backend/registry.go": "39a2c944e764b0623d3ebfa3a9da82e7359b8b7aae4daa64df25715495ee90c0",
+    "internal/router/router.go": "0410f59fa456a560583d413d58c3180bbf8a78ffcf64114ccd27bdca8a17ce0a",
+    "internal/router/circuit.go": "6cbc6ad0fff2406bbcfa14ec7bbeaf0b0ee528bac2f636a8c5e54270a98162b8",
+    "internal/queue/queue.go": "04b2a4e335ca72103e62e7356514013e2ec2dc6dfd403ba529bd9a0eae617133",
+    "internal/gateway/attempt.go": "be8387047ea63fe8afcd0f2a814442a7b670194142bef3695b4aaa0e4932bf87",
+    "bench/queued_failover_check.py": "8cc32282d0a08c338105c076388a9e097989f9839559b228569f55fdebb94098"
+  },
+  "source_commit": "a4e492916d1c988dcd7b1f9cfffe37db89b9a488",
+  "source_uncommitted": true,
+  "test_settings": {
+    "GATEWAY_BACKENDS": "[{\"name\":\"backend-cpu\",\"url\":\"http://backend-cpu:8080\"},{\"name\":\"backend-gpu\",\"url\":\"http://reused-gpu:8080\"}]",
+    "GATEWAY_BACKEND_QUEUE_TIMEOUT": "20s",
+    "GATEWAY_BACKEND_HEALTH_INTERVAL": "200ms",
+    "GATEWAY_BACKEND_HEALTH_FAILURES": "1",
+    "GATEWAY_BACKEND_HEALTH_SUCCESSES": "1",
+    "GATEWAY_READINESS_TIMEOUT": "500ms",
+    "GATEWAY_UPSTREAM_TIMEOUT": "120s",
+    "GATEWAY_UPSTREAM_HEADER_TIMEOUT": "120s",
+    "GATEWAY_QUOTA_COUNT_TIMEOUT": "",
+    "GATEWAY_QUOTA_REDIS_TIMEOUT": ""
+  },
+  "containers": {
+    "gateway": {
+      "image": "sha256:3e4071c5d93b9b114ae38bf23832c1d661aec2df1cac9aec367a3ce0944a7158",
+      "command": null,
+      "device_requests": null
+    },
+    "cpu": {
+      "image": "sha256:53bec65a6120e8ab8cb76af725c3b05a7f098b5308c96e5d9f8dad98f1f1f639",
+      "command": [
+        "--model",
+        "/models/model.gguf",
+        "--alias",
+        "glm-edge-4b-chat",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8080",
+        "--ctx-size",
+        "2048",
+        "--parallel",
+        "1",
+        "--threads",
+        "2",
+        "--device",
+        "none",
+        "--n-gpu-layers",
+        "0"
+      ],
+      "device_requests": null
+    },
+    "gpu": {
+      "image": "sha256:53bec65a6120e8ab8cb76af725c3b05a7f098b5308c96e5d9f8dad98f1f1f639",
+      "command": [
+        "--model",
+        "/models/model.gguf",
+        "--alias",
+        "glm-edge-4b-chat",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8080",
+        "--ctx-size",
+        "2048",
+        "--parallel",
+        "1",
+        "--threads",
+        "6",
+        "--device",
+        "CUDA0",
+        "--n-gpu-layers",
+        "all"
+      ],
+      "device_requests": [
+        {
+          "Driver": "",
+          "Count": -1,
+          "DeviceIDs": null,
+          "Capabilities": [
+            [
+              "gpu"
+            ]
+          ],
+          "Options": null
+        }
+      ]
+    }
+  },
+  "passed": false,
+  "failure": "RuntimeError: Timed out: both CPU waiters moved to GPU",
+  "requests": [
+    {
+      "name": "warmup-cpu",
+      "streaming": false,
+      "max_tokens": 4,
+      "request_id": "NKDMZZ74WLCYMGBO5AX6PGGL6C",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "has_choices": true,
+      "usage": {
+        "completion_tokens": 4,
+        "prompt_tokens": 32,
+        "total_tokens": 36,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "elapsed_ms": 2472.8150949958945
+    },
+    {
+      "name": "warmup-gpu",
+      "streaming": false,
+      "max_tokens": 4,
+      "request_id": "HOKB66RDJJMYFZLEBB32SWRGMS",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "has_choices": true,
+      "usage": {
+        "completion_tokens": 4,
+        "prompt_tokens": 32,
+        "total_tokens": 36,
+        "prompt_tokens_details": {
+          "cached_tokens": 2
+        }
+      },
+      "elapsed_ms": 159.35407699726056
+    },
+    {
+      "name": "active-cpu-killed",
+      "streaming": true,
+      "max_tokens": 512,
+      "request_id": "ZYWI2F3U7CHR7OAJFT6YAOCIY2",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": true,
+      "client_canceled": false,
+      "elapsed_ms": 680.7693099981407
+    },
+    {
+      "name": "active-gpu-canceled",
+      "streaming": true,
+      "max_tokens": 512,
+      "request_id": "4KYQWH3L3BWE24YBZPMINLB2KS",
+      "http_status": 200,
+      "done_marker": true,
+      "terminal_error": false,
+      "client_canceled": false,
+      "elapsed_ms": 9087.649029999739
+    },
+    {
+      "name": "queued-json-rerouted",
+      "streaming": false,
+      "max_tokens": 8,
+      "request_id": "KVE2ZBNHZJDOTNAD7AVKQ6WXB2",
+      "http_status": 503,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "elapsed_ms": 469.0221310011111
+    },
+    {
+      "name": "gpu-queue-filler",
+      "streaming": false,
+      "max_tokens": 8,
+      "request_id": "S33ZFJLSTGHNYND5QRR3T5TGHR",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "has_choices": true,
+      "usage": {
+        "completion_tokens": 8,
+        "prompt_tokens": 32,
+        "total_tokens": 40,
+        "prompt_tokens_details": {
+          "cached_tokens": 31
+        }
+      },
+      "elapsed_ms": 9152.408451991505
+    },
+    {
+      "name": "queued-sse-rerouted",
+      "streaming": true,
+      "max_tokens": 8,
+      "request_id": "JGNPFAR2WOUGKCPJNSFJP36OZZ",
+      "http_status": 503,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "elapsed_ms": 261.6180780023569
+    }
+  ],
+  "finished_at_utc": "2026-10-29T15:21:28.745898+00:00"
+}

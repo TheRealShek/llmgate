@@ -1,0 +1,524 @@
+{
+  "started_at_utc": "2026-10-29T15:40:26.169034+00:00",
+  "project": "llmgate-kill-check",
+  "checks": {
+    "queued_json_and_sse_move_to_gpu": "passed",
+    "committed_cpu_stream_ends_with_error": "passed",
+    "all_unavailable_queued_request_returns_503": "passed",
+    "accounting_only_on_generating_backend": "passed",
+    "conservative_unknown_usage_charging": "passed",
+    "recovery": "passed",
+    "queues_streams_and_backend_slots_idle": "passed"
+  },
+  "snapshots": {
+    "before_cpu_kill": {
+      "gateway_active_streams{backend=\"backend-cpu\"}": 1.0,
+      "gateway_active_streams{backend=\"backend-gpu\"}": 1.0,
+      "gateway_queue_depth{backend=\"backend-cpu\"}": 2.0,
+      "gateway_queue_depth{backend=\"backend-gpu\"}": 1.0,
+      "gateway_rejected_total{reason=\"no_backend\"}": 1.0,
+      "gateway_rejected_total{reason=\"queue_full\"}": 0.0,
+      "gateway_rejected_total{reason=\"queue_timeout\"}": 0.0
+    },
+    "after_reroute_before_gpu_release": {
+      "gateway_active_streams{backend=\"backend-cpu\"}": 0.0,
+      "gateway_active_streams{backend=\"backend-gpu\"}": 1.0,
+      "gateway_queue_depth{backend=\"backend-cpu\"}": 0.0,
+      "gateway_queue_depth{backend=\"backend-gpu\"}": 3.0,
+      "gateway_rejected_total{reason=\"no_backend\"}": 1.0,
+      "gateway_rejected_total{reason=\"queue_full\"}": 0.0,
+      "gateway_rejected_total{reason=\"queue_timeout\"}": 0.0
+    },
+    "before_all_unavailable": {
+      "gateway_active_streams{backend=\"backend-cpu\"}": 1.0,
+      "gateway_active_streams{backend=\"backend-gpu\"}": 0.0,
+      "gateway_queue_depth{backend=\"backend-cpu\"}": 1.0,
+      "gateway_queue_depth{backend=\"backend-gpu\"}": 0.0,
+      "gateway_rejected_total{reason=\"no_backend\"}": 1.0,
+      "gateway_rejected_total{reason=\"queue_full\"}": 0.0,
+      "gateway_rejected_total{reason=\"queue_timeout\"}": 0.0
+    },
+    "final": {
+      "gateway_active_streams{backend=\"backend-cpu\"}": 0.0,
+      "gateway_active_streams{backend=\"backend-gpu\"}": 0.0,
+      "gateway_queue_depth{backend=\"backend-cpu\"}": 0.0,
+      "gateway_queue_depth{backend=\"backend-gpu\"}": 0.0,
+      "gateway_rejected_total{reason=\"no_backend\"}": 2.0,
+      "gateway_rejected_total{reason=\"queue_full\"}": 0.0,
+      "gateway_rejected_total{reason=\"queue_timeout\"}": 0.0
+    }
+  },
+  "events": [
+    {
+      "event": "CPU SIGKILL with JSON/SSE queued",
+      "at_utc": "2026-10-29T15:40:29.615162+00:00",
+      "exit_code": 137
+    },
+    {
+      "event": "CPU SIGKILL with no reachable alternate",
+      "at_utc": "2026-10-29T15:40:34.914384+00:00",
+      "exit_code": 137
+    }
+  ],
+  "source_sha256": {
+    "internal/backend/registry.go": "39a2c944e764b0623d3ebfa3a9da82e7359b8b7aae4daa64df25715495ee90c0",
+    "internal/router/router.go": "0410f59fa456a560583d413d58c3180bbf8a78ffcf64114ccd27bdca8a17ce0a",
+    "internal/router/circuit.go": "6cbc6ad0fff2406bbcfa14ec7bbeaf0b0ee528bac2f636a8c5e54270a98162b8",
+    "internal/queue/queue.go": "04b2a4e335ca72103e62e7356514013e2ec2dc6dfd403ba529bd9a0eae617133",
+    "internal/gateway/attempt.go": "7c7040000c88f25f2a24ddb205acddb70bb22c94c249e2add91787f72e2e88bd",
+    "internal/quota/counter.go": "01d3a66244816049fad7949222fcd3b6757b3d1628e982d6fa91de734e4578b8",
+    "internal/quota/error.go": "95fadcdd37ce92f4d838edf8dfe8ad84ac45623f80fa70d0dd4e01b451f0acd7",
+    "bench/queued_failover_check.py": "d104eb0723cf89418d7814c74567bd0f5deb61c6671592377daff973405233b8"
+  },
+  "source_commit": "a4e492916d1c988dcd7b1f9cfffe37db89b9a488",
+  "source_uncommitted": true,
+  "test_settings": {
+    "GATEWAY_BACKENDS": "[{\"name\":\"backend-cpu\",\"url\":\"http://backend-cpu:8080\"},{\"name\":\"backend-gpu\",\"url\":\"http://reused-gpu:8080\"}]",
+    "GATEWAY_BACKEND_QUEUE_TIMEOUT": "20s",
+    "GATEWAY_BACKEND_HEALTH_INTERVAL": "200ms",
+    "GATEWAY_BACKEND_HEALTH_FAILURES": "1",
+    "GATEWAY_BACKEND_HEALTH_SUCCESSES": "1",
+    "GATEWAY_READINESS_TIMEOUT": "500ms",
+    "GATEWAY_UPSTREAM_TIMEOUT": "120s",
+    "GATEWAY_UPSTREAM_HEADER_TIMEOUT": "120s",
+    "GATEWAY_QUOTA_COUNT_TIMEOUT": "",
+    "GATEWAY_QUOTA_REDIS_TIMEOUT": ""
+  },
+  "containers": {
+    "gateway": {
+      "image": "sha256:c503482af9773af4a4fe192831872927a2ce0b4f2622d0fa64a4b34b40fbd4c6",
+      "command": null,
+      "device_requests": null
+    },
+    "cpu": {
+      "image": "sha256:53bec65a6120e8ab8cb76af725c3b05a7f098b5308c96e5d9f8dad98f1f1f639",
+      "command": [
+        "--model",
+        "/models/model.gguf",
+        "--alias",
+        "glm-edge-4b-chat",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8080",
+        "--ctx-size",
+        "2048",
+        "--parallel",
+        "1",
+        "--threads",
+        "2",
+        "--device",
+        "none",
+        "--n-gpu-layers",
+        "0"
+      ],
+      "device_requests": null
+    },
+    "gpu": {
+      "image": "sha256:53bec65a6120e8ab8cb76af725c3b05a7f098b5308c96e5d9f8dad98f1f1f639",
+      "command": [
+        "--model",
+        "/models/model.gguf",
+        "--alias",
+        "glm-edge-4b-chat",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8080",
+        "--ctx-size",
+        "2048",
+        "--parallel",
+        "1",
+        "--threads",
+        "6",
+        "--device",
+        "CUDA0",
+        "--n-gpu-layers",
+        "all"
+      ],
+      "device_requests": [
+        {
+          "Driver": "",
+          "Count": -1,
+          "DeviceIDs": null,
+          "Capabilities": [
+            [
+              "gpu"
+            ]
+          ],
+          "Options": null
+        }
+      ]
+    }
+  },
+  "warmup_backends": {
+    "UJFLNLCSIO7NC45RNKAPRKWRLA": "backend-cpu",
+    "BLTPMD5I2ASO4AVFXSMIDUUGDN": "backend-gpu"
+  },
+  "usage_records": [
+    {
+      "request_id": "UJFLNLCSIO7NC45RNKAPRKWRLA",
+      "backend": "backend-cpu",
+      "streaming": false,
+      "status": "completed",
+      "recovered": false,
+      "prompt_tokens": 32,
+      "completion_tokens": 4,
+      "reserved_prompt_tokens": 32,
+      "reserved_output_tokens": 4
+    },
+    {
+      "request_id": "BLTPMD5I2ASO4AVFXSMIDUUGDN",
+      "backend": "backend-gpu",
+      "streaming": false,
+      "status": "completed",
+      "recovered": false,
+      "prompt_tokens": 32,
+      "completion_tokens": 4,
+      "reserved_prompt_tokens": 32,
+      "reserved_output_tokens": 4
+    },
+    {
+      "request_id": "KOHTIN5RJYNQYMICN3UI53QJST",
+      "backend": "backend-cpu",
+      "streaming": true,
+      "status": "interrupted",
+      "recovered": false,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reserved_prompt_tokens": 32,
+      "reserved_output_tokens": 512
+    },
+    {
+      "request_id": "KQVXPV3PANMNSZW3BEGZTOPGVG",
+      "backend": "backend-gpu",
+      "streaming": true,
+      "status": "canceled",
+      "recovered": false,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reserved_prompt_tokens": 32,
+      "reserved_output_tokens": 512
+    },
+    {
+      "request_id": "V2MVO6NBXNW7PV7KS6L76DFYK2",
+      "backend": "backend-gpu",
+      "streaming": false,
+      "status": "completed",
+      "recovered": false,
+      "prompt_tokens": 32,
+      "completion_tokens": 8,
+      "reserved_prompt_tokens": 32,
+      "reserved_output_tokens": 8
+    },
+    {
+      "request_id": "H3FYPRM4M77HM7PS6U6COIRWRQ:attempt-2",
+      "backend": "backend-gpu",
+      "streaming": false,
+      "status": "completed",
+      "recovered": false,
+      "prompt_tokens": 32,
+      "completion_tokens": 8,
+      "reserved_prompt_tokens": 32,
+      "reserved_output_tokens": 8
+    },
+    {
+      "request_id": "PEY2YMQMISQ4PRQ37EIFZYIG5X:attempt-2",
+      "backend": "backend-gpu",
+      "streaming": true,
+      "status": "completed",
+      "recovered": false,
+      "prompt_tokens": 32,
+      "completion_tokens": 8,
+      "reserved_prompt_tokens": 32,
+      "reserved_output_tokens": 8
+    },
+    {
+      "request_id": "M2DW2US7RRCTRVRTYQO3FUEVUS",
+      "backend": "backend-cpu",
+      "streaming": true,
+      "status": "interrupted",
+      "recovered": false,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reserved_prompt_tokens": 32,
+      "reserved_output_tokens": 512
+    },
+    {
+      "request_id": "FX35I3C7MK4CH4M3EMLU36TLRD",
+      "backend": "backend-gpu",
+      "streaming": false,
+      "status": "completed",
+      "recovered": false,
+      "prompt_tokens": 32,
+      "completion_tokens": 8,
+      "reserved_prompt_tokens": 32,
+      "reserved_output_tokens": 8
+    },
+    {
+      "request_id": "N4I2RGX7JTB2L7AQDOCHO2BD3V",
+      "backend": "backend-cpu",
+      "streaming": false,
+      "status": "completed",
+      "recovered": false,
+      "prompt_tokens": 32,
+      "completion_tokens": 8,
+      "reserved_prompt_tokens": 32,
+      "reserved_output_tokens": 8
+    }
+  ],
+  "expected_quota_tokens": 1904,
+  "redis_charged_tokens": 1904,
+  "passed": true,
+  "requests": [
+    {
+      "name": "warmup-one",
+      "streaming": false,
+      "max_tokens": 4,
+      "request_id": "UJFLNLCSIO7NC45RNKAPRKWRLA",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "has_choices": true,
+      "usage": {
+        "completion_tokens": 4,
+        "prompt_tokens": 32,
+        "total_tokens": 36,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "elapsed_ms": 2471.20235300099
+    },
+    {
+      "name": "warmup-two",
+      "streaming": false,
+      "max_tokens": 4,
+      "request_id": "BLTPMD5I2ASO4AVFXSMIDUUGDN",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "has_choices": true,
+      "usage": {
+        "completion_tokens": 4,
+        "prompt_tokens": 32,
+        "total_tokens": 36,
+        "prompt_tokens_details": {
+          "cached_tokens": 31
+        }
+      },
+      "elapsed_ms": 108.0441520025488
+    },
+    {
+      "name": "active-cpu-killed",
+      "streaming": true,
+      "max_tokens": 512,
+      "request_id": "KOHTIN5RJYNQYMICN3UI53QJST",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": true,
+      "client_canceled": false,
+      "elapsed_ms": 697.9155459994217
+    },
+    {
+      "name": "active-gpu-canceled",
+      "streaming": true,
+      "max_tokens": 512,
+      "request_id": "KQVXPV3PANMNSZW3BEGZTOPGVG",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": true,
+      "elapsed_ms": 777.2792090108851
+    },
+    {
+      "name": "queued-json-rerouted",
+      "streaming": false,
+      "max_tokens": 8,
+      "request_id": "H3FYPRM4M77HM7PS6U6COIRWRQ",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "has_choices": true,
+      "usage": {
+        "completion_tokens": 8,
+        "prompt_tokens": 32,
+        "total_tokens": 40,
+        "prompt_tokens_details": {
+          "cached_tokens": 31
+        }
+      },
+      "elapsed_ms": 1123.6457110062474
+    },
+    {
+      "name": "gpu-queue-filler",
+      "streaming": false,
+      "max_tokens": 8,
+      "request_id": "V2MVO6NBXNW7PV7KS6L76DFYK2",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "has_choices": true,
+      "usage": {
+        "completion_tokens": 8,
+        "prompt_tokens": 32,
+        "total_tokens": 40,
+        "prompt_tokens_details": {
+          "cached_tokens": 31
+        }
+      },
+      "elapsed_ms": 854.8123380023753
+    },
+    {
+      "name": "queued-sse-rerouted",
+      "streaming": true,
+      "max_tokens": 8,
+      "request_id": "PEY2YMQMISQ4PRQ37EIFZYIG5X",
+      "http_status": 200,
+      "done_marker": true,
+      "terminal_error": false,
+      "client_canceled": false,
+      "elapsed_ms": 1074.2911940033082
+    },
+    {
+      "name": "active-cpu-all-unavailable",
+      "streaming": true,
+      "max_tokens": 512,
+      "request_id": "M2DW2US7RRCTRVRTYQO3FUEVUS",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": true,
+      "client_canceled": false,
+      "elapsed_ms": 2281.090162010514
+    },
+    {
+      "name": "queued-all-unavailable",
+      "streaming": false,
+      "max_tokens": 8,
+      "request_id": "Z2ZHZPSNLGJ6FMTA732GEUBM57",
+      "http_status": 503,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "elapsed_ms": 251.42430599953514
+    },
+    {
+      "name": "recovery-one",
+      "streaming": false,
+      "max_tokens": 8,
+      "request_id": "FX35I3C7MK4CH4M3EMLU36TLRD",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "has_choices": true,
+      "usage": {
+        "completion_tokens": 8,
+        "prompt_tokens": 32,
+        "total_tokens": 40,
+        "prompt_tokens_details": {
+          "cached_tokens": 31
+        }
+      },
+      "elapsed_ms": 171.23040699516423
+    },
+    {
+      "name": "recovery-two",
+      "streaming": false,
+      "max_tokens": 8,
+      "request_id": "N4I2RGX7JTB2L7AQDOCHO2BD3V",
+      "http_status": 200,
+      "done_marker": false,
+      "terminal_error": false,
+      "client_canceled": false,
+      "has_choices": true,
+      "usage": {
+        "completion_tokens": 8,
+        "prompt_tokens": 32,
+        "total_tokens": 40,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "elapsed_ms": 3264.316795000923
+    }
+  ],
+  "finished_at_utc": "2026-10-29T15:40:40.560421+00:00",
+  "compose_override": "services:\n  gateway:\n    restart: \"no\"\n    environment:\n      GATEWAY_BACKENDS: '[{\"name\":\"backend-cpu\",\"url\":\"http://backend-cpu:8080\"},{\"name\":\"backend-gpu\",\"url\":\"http://reused-gpu:8080\"}]'\n    networks: !override [default]\n    depends_on: !override\n      postgres: {condition: service_healthy}\n      redis: {condition: service_healthy}\n      migrate: {condition: service_completed_successfully}\n      backend-cpu: {condition: service_healthy}\n  backend-gpu:\n    profiles: [standalone-gpu]\n  backend-cpu:\n    restart: \"no\"\n",
+  "gateway_events": [
+    {
+      "time": "2026-10-29T15:40:29.767727662Z",
+      "level": "WARN",
+      "msg": "rerouting chat before inference",
+      "request_id": "H3FYPRM4M77HM7PS6U6COIRWRQ",
+      "backend": "backend-cpu",
+      "phase": "prompt_count",
+      "attempt": 2
+    },
+    {
+      "time": "2026-10-29T15:40:29.768303216Z",
+      "level": "WARN",
+      "msg": "rerouting chat before inference",
+      "request_id": "PEY2YMQMISQ4PRQ37EIFZYIG5X",
+      "backend": "backend-cpu",
+      "phase": "prompt_count",
+      "attempt": 2
+    },
+    {
+      "time": "2026-10-29T15:40:30.315532085Z",
+      "level": "INFO",
+      "msg": "backend health changed",
+      "backend": "backend-cpu",
+      "healthy": false
+    },
+    {
+      "time": "2026-10-29T15:40:32.015736214Z",
+      "level": "INFO",
+      "msg": "backend health changed",
+      "backend": "backend-cpu",
+      "healthy": true
+    },
+    {
+      "time": "2026-10-29T15:40:32.715203483Z",
+      "level": "INFO",
+      "msg": "backend health changed",
+      "backend": "backend-gpu",
+      "healthy": false
+    },
+    {
+      "time": "2026-10-29T15:40:35.060677195Z",
+      "level": "WARN",
+      "msg": "rerouting chat before inference",
+      "request_id": "Z2ZHZPSNLGJ6FMTA732GEUBM57",
+      "backend": "backend-cpu",
+      "phase": "prompt_count",
+      "attempt": 2
+    },
+    {
+      "time": "2026-10-29T15:40:35.060986917Z",
+      "level": "INFO",
+      "msg": "backend health changed",
+      "backend": "backend-cpu",
+      "healthy": false
+    },
+    {
+      "time": "2026-10-29T15:40:35.415903063Z",
+      "level": "INFO",
+      "msg": "backend health changed",
+      "backend": "backend-gpu",
+      "healthy": true
+    },
+    {
+      "time": "2026-10-29T15:40:36.615264835Z",
+      "level": "INFO",
+      "msg": "backend health changed",
+      "backend": "backend-cpu",
+      "healthy": true
+    }
+  ],
+  "gpu_host_pid_after": "3876948"
+}

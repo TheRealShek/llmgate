@@ -58,10 +58,11 @@ func TestCounterFailures(t *testing.T) {
 	for _, tt := range []struct {
 		name, prompt, tokens string
 		status               int
+		backendUnavailable   bool
 		invalid              bool
 	}{
 		{name: "invalid request", status: 400, invalid: true},
-		{name: "backend failed", status: 500},
+		{name: "backend failed", status: 500, backendUnavailable: true},
 		{name: "missing prompt", prompt: `{}`},
 		{name: "bad JSON", prompt: `{`},
 		{name: "too large", prompt: `{"prompt":"` + strings.Repeat("x", 128) + `"}`},
@@ -93,6 +94,10 @@ func TestCounterFailures(t *testing.T) {
 
 			if !errors.Is(err, want) {
 				t.Fatal(err)
+			}
+
+			if errors.Is(err, ErrCountingBackendUnavailable) != tt.backendUnavailable {
+				t.Fatalf("wrong backend-unavailable classification: %v", err)
 			}
 		})
 	}

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/therealshek/llmgate/internal/auth"
-	backendstate "github.com/therealshek/llmgate/internal/backend"
 	"github.com/therealshek/llmgate/internal/metrics"
 	"github.com/therealshek/llmgate/internal/queue"
 	"github.com/therealshek/llmgate/internal/quota"
@@ -433,6 +432,6 @@ func testInferenceQueue() *queue.Queue {
 // testBackendHealth makes single-backend fixtures healthy without probe workers.
 type testBackendHealth struct{}
 
-func (testBackendHealth) States() []backendstate.State {
-	return []backendstate.State{{Name: "primary", Healthy: true}}
+func (testBackendHealth) Availability(name string) (bool, <-chan struct{}) {
+	return name == "primary", nil
 }

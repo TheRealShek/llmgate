@@ -13,22 +13,47 @@ import (
 )
 
 type testHealth struct {
-	mu     sync.Mutex
-	states []backend.State
+	mu          sync.Mutex
+	states      []backend.State
+	unavailable map[string]chan struct{}
 }
 
-func (h *testHealth) States() []backend.State {
+func (h *testHealth) Availability(name string) (bool, <-chan struct{}) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	return append([]backend.State(nil), h.states...)
+	if h.unavailable == nil {
+		h.unavailable = make(map[string]chan struct{})
+	}
+
+	for _, state := range h.states {
+		if state.Name == name {
+			if h.unavailable[name] == nil {
+				h.unavailable[name] = make(chan struct{})
+			}
+
+			return state.Healthy, h.unavailable[name]
+		}
+	}
+
+	return false, nil
 }
 func (h *testHealth) set(name string, healthy bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	for i := range h.states {
-		if h.states[i].Name == name {
+		if h.states[i].Name == name && h.states[i].Healthy != healthy {
+			if h.unavailable == nil {
+				h.unavailable = make(map[string]chan struct{})
+			}
+
+			if healthy {
+				h.unavailable[name] = make(chan struct{})
+			} else if h.unavailable[name] != nil {
+				close(h.unavailable[name])
+			}
+
 			h.states[i].Healthy = healthy
 		}
 	}
@@ -56,7 +81,7 @@ func newTestRouter(t *testing.T, capacity int) (*Router, *testHealth) {
 func TestRoutingSelection(t *testing.T) {
 	r, health := newTestRouter(t, 0)
 	for _, want := range []string{"a", "b", "a", "b"} {
-		name, assignment, err := r.Acquire(t.Context(), "")
+		name, assignment, err := r.Acquire(t.Context(), "", &QueueWaitBudget{})
 		if err != nil || name != want {
 			t.Fatalf("selection = %s, %v; want %s", name, err, want)
 		}
@@ -65,19 +90,19 @@ func TestRoutingSelection(t *testing.T) {
 		assignment.Release()
 	}
 
-	name, assignmentA, err := r.Acquire(t.Context(), "")
+	name, assignmentA, err := r.Acquire(t.Context(), "", &QueueWaitBudget{})
 	if err != nil || name != "a" {
 		t.Fatal(name, err)
 	}
 	defer assignmentA.Release()
 
-	name, assignmentB, err := r.Acquire(t.Context(), "")
+	name, assignmentB, err := r.Acquire(t.Context(), "", &QueueWaitBudget{})
 	if err != nil || name != "b" {
 		t.Fatal(name, err)
 	}
 	defer assignmentB.Release()
 
-	if _, _, err := r.Acquire(t.Context(), ""); !errors.Is(err, queue.ErrFull) {
+	if _, _, err := r.Acquire(t.Context(), "", &QueueWaitBudget{}); !errors.Is(err, queue.ErrFull) {
 		t.Fatal("saturation", err)
 	}
 
@@ -88,19 +113,19 @@ func TestRoutingSelection(t *testing.T) {
 	assignmentA.Release()
 	health.set("a", false)
 
-	if _, _, err := r.Acquire(t.Context(), ""); !errors.Is(err, queue.ErrFull) {
+	if _, _, err := r.Acquire(t.Context(), "", &QueueWaitBudget{}); !errors.Is(err, queue.ErrFull) {
 		t.Fatal("unhealthy backend used", err)
 	}
 
 	health.set("b", false)
 
-	if _, _, err := r.Acquire(t.Context(), ""); !errors.Is(err, ErrNoBackend) {
+	if _, _, err := r.Acquire(t.Context(), "", &QueueWaitBudget{}); !errors.Is(err, ErrNoBackend) {
 		t.Fatal("missing health", err)
 	}
 
 	health.set("a", true)
 
-	name, assignment, err := r.Acquire(t.Context(), "")
+	name, assignment, err := r.Acquire(t.Context(), "", &QueueWaitBudget{})
 	if err != nil || name != "a" {
 		t.Fatal("recovery", name, err)
 	}
@@ -123,7 +148,7 @@ func TestRoutingWaitCleanup(t *testing.T) {
 
 					health.set(other, false)
 
-					name, assignment, err := r.Acquire(t.Context(), "")
+					name, assignment, err := r.Acquire(t.Context(), "", &QueueWaitBudget{})
 					if err != nil || name != target {
 						t.Fatal(name, err)
 					}
@@ -135,7 +160,7 @@ func TestRoutingWaitCleanup(t *testing.T) {
 					done := make(chan error, 1)
 
 					go func() {
-						_, nextAssignment, err := r.Acquire(ctx, "")
+						_, nextAssignment, err := r.Acquire(ctx, "", &QueueWaitBudget{})
 						if err == nil {
 							nextAssignment.Release()
 						}
@@ -145,7 +170,7 @@ func TestRoutingWaitCleanup(t *testing.T) {
 
 					synctest.Wait()
 
-					if _, _, err := r.Acquire(t.Context(), ""); !errors.Is(err, queue.ErrFull) {
+					if _, _, err := r.Acquire(t.Context(), "", &QueueWaitBudget{}); !errors.Is(err, queue.ErrFull) {
 						t.Fatal("waiting assignment unbounded", err)
 					}
 
@@ -186,7 +211,7 @@ func TestRoutingConcurrentBound(t *testing.T) {
 	var workers sync.WaitGroup
 	for range 40 {
 		workers.Go(func() {
-			name, assignment, err := r.Acquire(t.Context(), "")
+			name, assignment, err := r.Acquire(t.Context(), "", &QueueWaitBudget{})
 			if err != nil {
 				if !errors.Is(err, queue.ErrFull) {
 					t.Error(err)
@@ -228,7 +253,7 @@ func TestRoutingUnavailable(t *testing.T) {
 	r, _ := newTestRouter(t, 0)
 
 	r.health = nil
-	if _, _, err := r.Acquire(t.Context(), ""); !errors.Is(err, ErrNoBackend) {
+	if _, _, err := r.Acquire(t.Context(), "", &QueueWaitBudget{}); !errors.Is(err, ErrNoBackend) {
 		t.Fatal(err)
 	}
 
@@ -240,7 +265,7 @@ func TestRoutingUnavailable(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if _, _, err := r.Acquire(ctx, ""); !errors.Is(err, context.Canceled) {
+	if _, _, err := r.Acquire(ctx, "", &QueueWaitBudget{}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -249,7 +274,7 @@ func TestRoutingUnavailable(t *testing.T) {
 func TestRoutingExclusion(t *testing.T) {
 	r, health := newTestRouter(t, 0)
 
-	name, assignment, err := r.Acquire(t.Context(), "a")
+	name, assignment, err := r.Acquire(t.Context(), "a", &QueueWaitBudget{})
 	if err != nil || name != "b" {
 		t.Fatal(name, err)
 	}
@@ -257,7 +282,110 @@ func TestRoutingExclusion(t *testing.T) {
 	assignment.Release()
 	health.set("b", false)
 
-	if _, _, err := r.Acquire(t.Context(), "a"); !errors.Is(err, ErrNoBackend) {
+	if _, _, err := r.Acquire(t.Context(), "a", &QueueWaitBudget{}); !errors.Is(err, ErrNoBackend) {
 		t.Fatal("excluded target reused", err)
 	}
+}
+
+// TestRoutingHealthLoss checks waiters wake without releasing or canceling an active assignment.
+func TestRoutingHealthLoss(t *testing.T) {
+	for _, name := range []string{"a", "b"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, health := newTestRouter(t, 1)
+
+				other := "a"
+				if name == "a" {
+					other = "b"
+				}
+
+				health.set(other, false)
+
+				_, active, err := r.Acquire(t.Context(), "", &QueueWaitBudget{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer active.Release()
+
+				done := make(chan error, 1)
+
+				go func() {
+					_, assignment, err := r.Acquire(t.Context(), "", &QueueWaitBudget{})
+					if assignment != nil {
+						assignment.Release()
+					}
+
+					done <- err
+				}()
+
+				synctest.Wait()
+				health.set(name, false)
+
+				if err := <-done; !errors.Is(err, ErrBackendUnavailable) {
+					t.Fatal("health loss did not interrupt queue", err)
+				}
+
+				index := 0
+				if name == "b" {
+					index = 1
+				}
+
+				if r.assigned[index] != 1 || r.targets[index].Admission.State() != (queue.State{Active: 1}) {
+					t.Fatal("active work canceled or waiting capacity leaked")
+				}
+
+				active.Release()
+
+				if r.assigned[index] != 0 || r.targets[index].Admission.State() != (queue.State{}) {
+					t.Fatal("assignment leaked")
+				}
+			})
+		})
+	}
+}
+
+// TestRoutingWaitBudget checks rerouting shares acquisition time but excludes time spent outside queues.
+func TestRoutingWaitBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, health := newTestRouter(t, 1)
+
+		releaseA, err := r.targets[0].Admission.Acquire(t.Context(), queue.WaitOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer releaseA()
+
+		releaseB, err := r.targets[1].Admission.Acquire(t.Context(), queue.WaitOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer releaseB()
+
+		var budget QueueWaitBudget
+
+		done := make(chan error, 1)
+
+		go func() { _, _, err := r.Acquire(t.Context(), "", &budget); done <- err }()
+
+		synctest.Wait()
+		time.Sleep(600 * time.Millisecond)
+		health.set("a", false)
+
+		if err := <-done; !errors.Is(err, ErrBackendUnavailable) {
+			t.Fatal(err)
+		}
+
+		time.Sleep(10 * time.Second)
+
+		started := time.Now()
+
+		_, _, err = r.Acquire(t.Context(), "a", &budget)
+		if !errors.Is(err, queue.ErrTimeout) || time.Since(started) != 400*time.Millisecond {
+			t.Fatal("wait budget reset or included unrelated time", time.Since(started), err)
+		}
+
+		if r.assigned[0] != 0 || r.assigned[1] != 0 {
+			t.Fatal("budget failure leaked router assignments")
+		}
+	})
 }

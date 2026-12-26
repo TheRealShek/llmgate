@@ -29,6 +29,7 @@ type circuitState struct {
 	generation  uint64
 	openedUntil time.Time
 	trial       bool
+	interrupted chan struct{}
 }
 
 func (c *circuitState) available(now time.Time, inference bool) bool {
@@ -89,6 +90,8 @@ func (a *Assignment) RecordOutcome(outcome InferenceOutcome) {
 func (a *Assignment) openCircuit() {
 	r := a.router
 	c := &r.circuits[a.index]
+	close(c.interrupted)
+	c.interrupted = make(chan struct{})
 	c.generation++
 	c.failures = 0
 	c.trial = false

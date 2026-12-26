@@ -210,7 +210,7 @@ func writeAdmissionError(w http.ResponseWriter, err error) {
 	}
 
 	switch {
-	case errors.Is(err, router.ErrNoBackend):
+	case errors.Is(err, router.ErrNoBackend), errors.Is(err, router.ErrBackendUnavailable):
 		response = api.Error{Message: "no healthy backend available", Type: "server_error", Code: "no_backend"}
 	case errors.Is(err, queue.ErrFull):
 		status = http.StatusTooManyRequests

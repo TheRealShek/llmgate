@@ -3,16 +3,23 @@ package router
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
-	"github.com/therealshek/llmgate/internal/backend"
 	"github.com/therealshek/llmgate/internal/queue"
 )
 
-// Health supplies independently monitored backend health snapshots.
+// Health supplies current availability and a signal closed when health is lost.
 type Health interface {
-	States() []backend.State
+	Availability(string) (bool, <-chan struct{})
+}
+
+// QueueWaitBudget carries remaining acquisition time across backend selections.
+// The request goroutine owns it. Generation and accounting time do not consume it.
+type QueueWaitBudget struct {
+	initialized bool
+	remaining   time.Duration
 }
 
 // Target connects a configured backend name to its local inference queue.
@@ -44,9 +51,14 @@ func New(targets []Target, health Health, options CircuitOptions) *Router {
 		options.Cooldown = 10 * time.Second
 	}
 
+	circuits := make([]circuitState, len(targets))
+	for i := range circuits {
+		circuits[i].interrupted = make(chan struct{})
+	}
+
 	return &Router{
 		targets: append([]Target(nil), targets...), health: health,
-		assigned: make([]int, len(targets)), circuits: make([]circuitState, len(targets)),
+		assigned: make([]int, len(targets)), circuits: circuits,
 		circuitOptions: options,
 	}
 }
@@ -56,7 +68,7 @@ func (r *Router) Select() (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	index, err := r.choose(false, "")
+	index, _, err := r.choose(false, "")
 	if err != nil {
 		return "", err
 	}
@@ -67,15 +79,18 @@ func (r *Router) Select() (string, error) {
 // Acquire assigns a request before waiting on its queue, so concurrent selections
 // see the assignment immediately. Excluded is a previously failed backend name,
 // or empty on the first attempt. Callers must defer Assignment.Release and
-// report inference outcomes before release.
-func (r *Router) Acquire(ctx context.Context, excluded string) (string, *Assignment, error) {
+// report inference outcomes before release. Budget must be non-nil and owned by
+// this request, so a different backend only receives the remaining acquisition time.
+func (r *Router) Acquire(ctx context.Context, excluded string, budget *QueueWaitBudget) (string, *Assignment, error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
 
+	waitStarted := time.Now()
+
 	r.mu.Lock()
 
-	index, err := r.choose(true, excluded)
+	index, unavailable, err := r.choose(true, excluded)
 	if err != nil {
 		r.mu.Unlock()
 		return "", nil, err
@@ -84,37 +99,67 @@ func (r *Router) Acquire(ctx context.Context, excluded string) (string, *Assignm
 	r.assigned[index]++
 
 	assignment := &Assignment{router: r, index: index, generation: r.circuits[index].generation}
+
+	interrupted := r.circuits[index].interrupted
 	if !r.circuits[index].openedUntil.IsZero() {
 		r.circuits[index].trial = true
 	}
 	r.mu.Unlock()
 
-	release, err := r.targets[index].Admission.Acquire(ctx)
+	admission := r.targets[index].Admission
+	if admission == nil {
+		assignment.Release()
+		return r.targets[index].Name, nil, queue.ErrUnavailable
+	}
+
+	if !budget.initialized {
+		budget.remaining = admission.WaitTimeout()
+		budget.initialized = true
+	}
+
+	defer func() { budget.remaining -= time.Since(waitStarted) }()
+
+	release, err := admission.Acquire(ctx, queue.WaitOptions{
+		Deadline: waitStarted.Add(budget.remaining), BackendUnavailable: unavailable, CircuitOpened: interrupted,
+	})
 	if err != nil {
 		assignment.Release()
+
+		if errors.Is(err, queue.ErrInterrupted) {
+			err = ErrBackendUnavailable
+		}
+
 		return r.targets[index].Name, nil, err
 	}
 
 	r.mu.Lock()
 	assignment.releaseSlot = release
 	stale := assignment.generation != r.circuits[index].generation
+
+	select {
+	case <-unavailable:
+		stale = true
+	default:
+	}
 	r.mu.Unlock()
 
 	if stale {
 		assignment.Release()
-		return r.targets[index].Name, nil, ErrNoBackend
+		return r.targets[index].Name, nil, ErrBackendUnavailable
 	}
 
 	return r.targets[index].Name, assignment, nil
 }
 
-func (r *Router) choose(bounded bool, excluded string) (int, error) {
+func (r *Router) choose(bounded bool, excluded string) (int, <-chan struct{}, error) {
 	if r.health == nil {
-		return -1, ErrNoBackend
+		return -1, nil, ErrNoBackend
 	}
 
-	states := r.health.States()
 	selected := -1
+
+	var unavailable <-chan struct{}
+
 	healthy := false
 
 	for offset := range r.targets {
@@ -125,14 +170,7 @@ func (r *Router) choose(bounded bool, excluded string) (int, error) {
 			continue
 		}
 
-		available := false
-
-		for _, state := range states {
-			if state.Name == target.Name && state.Healthy {
-				available = true
-				break
-			}
-		}
+		available, lost := r.health.Availability(target.Name)
 
 		if !available || !r.circuits[index].available(time.Now(), bounded) {
 			continue
@@ -146,18 +184,19 @@ func (r *Router) choose(bounded bool, excluded string) (int, error) {
 
 		if selected < 0 || r.assigned[index] < r.assigned[selected] {
 			selected = index
+			unavailable = lost
 		}
 	}
 
 	if selected < 0 {
 		if healthy {
-			return -1, queue.ErrFull
+			return -1, nil, queue.ErrFull
 		}
 
-		return -1, ErrNoBackend
+		return -1, nil, ErrNoBackend
 	}
 
 	r.next = (selected + 1) % len(r.targets)
 
-	return selected, nil
+	return selected, unavailable, nil
 }

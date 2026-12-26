@@ -14,7 +14,7 @@ import (
 func acquireCircuit(t *testing.T, r *Router) *Assignment {
 	t.Helper()
 
-	name, assignment, err := r.Acquire(t.Context(), "b")
+	name, assignment, err := r.Acquire(t.Context(), "b", &QueueWaitBudget{})
 	if err != nil || name != "a" {
 		t.Fatalf("acquire a: %s, %v", name, err)
 	}
@@ -27,7 +27,7 @@ func acquireCircuit(t *testing.T, r *Router) *Assignment {
 func requireCircuitBlocked(t *testing.T, r *Router) {
 	t.Helper()
 
-	if _, _, err := r.Acquire(t.Context(), "b"); !errors.Is(err, ErrNoBackend) {
+	if _, _, err := r.Acquire(t.Context(), "b", &QueueWaitBudget{}); !errors.Is(err, ErrNoBackend) {
 		t.Fatalf("open circuit admitted request: %v", err)
 	}
 }
@@ -142,7 +142,7 @@ func TestCircuitConcurrentTrial(t *testing.T) {
 		var workers sync.WaitGroup
 		for range 40 {
 			workers.Go(func() {
-				_, assignment, err := r.Acquire(t.Context(), "b")
+				_, assignment, err := r.Acquire(t.Context(), "b", &QueueWaitBudget{})
 				if err != nil && !errors.Is(err, ErrNoBackend) {
 					t.Error(err)
 				}
@@ -174,31 +174,53 @@ func TestCircuitConcurrentTrial(t *testing.T) {
 
 // TestCircuitQueuedAssignments checks an opening circuit prevents queued work from starting inference.
 func TestCircuitQueuedAssignments(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r, _ := newTestRouter(t, 1)
-		r.circuitOptions.FailureThreshold = 1
-		active := acquireCircuit(t, r)
-		done := make(chan error, 1)
+	for _, name := range []string{"a", "b"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := newTestRouter(t, 1)
+				r.circuitOptions.FailureThreshold = 1
+				other := "a"
+				index := 1
 
-		go func() {
-			_, assignment, err := r.Acquire(context.Background(), "b")
-			if assignment != nil {
-				assignment.Release()
-			}
+				if name == "a" {
+					other = "b"
+					index = 0
+				}
 
-			done <- err
-		}()
+				_, active, err := r.Acquire(t.Context(), other, &QueueWaitBudget{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer active.Release()
 
-		synctest.Wait()
-		active.RecordOutcome(InferenceFailed)
-		active.Release()
+				done := make(chan error, 1)
 
-		if err := <-done; !errors.Is(err, ErrNoBackend) {
-			t.Fatal("queued work entered inference", err)
-		}
+				go func() {
+					_, assignment, err := r.Acquire(context.Background(), other, &QueueWaitBudget{})
+					if assignment != nil {
+						assignment.Release()
+					}
 
-		if r.assigned[0] != 0 || r.targets[0].Admission.State() != (queue.State{}) {
-			t.Fatal("queued assignment leaked")
-		}
-	})
+					done <- err
+				}()
+
+				synctest.Wait()
+				active.RecordOutcome(InferenceFailed)
+
+				if err := <-done; !errors.Is(err, ErrBackendUnavailable) {
+					t.Fatal("queued work was not interrupted", err)
+				}
+
+				if r.assigned[index] != 1 || r.targets[index].Admission.State() != (queue.State{Active: 1}) {
+					t.Fatal("circuit changed active work or leaked waiter")
+				}
+
+				active.Release()
+
+				if r.assigned[index] != 0 || r.targets[index].Admission.State() != (queue.State{}) {
+					t.Fatal("queued assignment leaked")
+				}
+			})
+		})
+	}
 }

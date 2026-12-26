@@ -23,9 +23,10 @@ import (
 )
 
 type attemptOptions struct {
-	number   int
-	excluded string
-	started  time.Time
+	number     int
+	excluded   string
+	started    time.Time
+	waitBudget *router.QueueWaitBudget
 }
 
 type attemptResult struct {
@@ -33,6 +34,7 @@ type attemptResult struct {
 	failure      int
 	retryable    bool
 	admissionErr error
+	countingErr  error
 }
 
 // forward keeps validation and the request-rate charge outside the attempt loop.
@@ -42,8 +44,10 @@ func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byt
 	excluded := ""
 	lastFailure := 0
 
+	var waitBudget router.QueueWaitBudget
+
 	for number := 1; number <= h.maxAttempts; number++ {
-		options := attemptOptions{number: number, excluded: excluded}
+		options := attemptOptions{number: number, excluded: excluded, waitBudget: &waitBudget}
 		if number > 1 {
 			options.started = time.Now()
 		}
@@ -53,7 +57,33 @@ func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byt
 			return
 		}
 
+		reroutePhase := ""
+		if errors.Is(result.admissionErr, router.ErrBackendUnavailable) {
+			reroutePhase = "queue"
+		} else if errors.Is(result.countingErr, quota.ErrCountingBackendUnavailable) {
+			reroutePhase = "prompt_count"
+		}
+
+		if reroutePhase != "" && number < h.maxAttempts && !delivery.committed.Load() {
+			excluded = result.backend
+			requestlog.Logger(r.Context()).WarnContext(r.Context(), "rerouting chat before inference",
+				"backend", excluded, "phase", reroutePhase, "attempt", number+1)
+
+			continue
+		}
+
+		if result.countingErr != nil {
+			requestlog.Logger(r.Context()).WarnContext(r.Context(), "prompt counting backend unavailable", "backend", result.backend)
+			writeQuotaError(delivery, result.countingErr)
+
+			return
+		}
+
 		if result.admissionErr != nil {
+			if errors.Is(result.admissionErr, router.ErrBackendUnavailable) {
+				metrics.NoBackend(r.Context())
+			}
+
 			if lastFailure == 0 {
 				writeAdmissionError(delivery, result.admissionErr)
 			} else {
@@ -92,11 +122,11 @@ func (h *chatHandler) attempt(
 ) (result attemptResult) {
 	waitStarted := time.Now()
 
-	name, assignment, err := h.routing.Acquire(r.Context(), options.excluded)
+	name, assignment, err := h.routing.Acquire(r.Context(), options.excluded, options.waitBudget)
 	metrics.Admission(r.Context(), name, time.Since(waitStarted), err)
 
 	if err != nil {
-		return attemptResult{admissionErr: err}
+		return attemptResult{backend: name, admissionErr: err}
 	}
 
 	defer assignment.Release()
@@ -135,6 +165,13 @@ func (h *chatHandler) attempt(
 	}
 
 	if err != nil {
+		if errors.Is(err, quota.ErrCountingBackendUnavailable) {
+			// Counting failed before reservation; release this slot before selecting
+			// an alternate, including when a grant raced backend failure detection.
+			result.countingErr = err
+			return result
+		}
+
 		if !errors.Is(err, quota.ErrInvalidRequest) {
 			var exhausted *quota.Exhausted
 			if !errors.As(err, &exhausted) {

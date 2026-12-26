@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -15,7 +16,7 @@ func TestQueueCapacity(t *testing.T) {
 
 		releases := make([]func(), slots)
 		for i := range releases {
-			release, err := q.Acquire(t.Context())
+			release, err := q.Acquire(t.Context(), WaitOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -23,7 +24,7 @@ func TestQueueCapacity(t *testing.T) {
 			releases[i] = release
 		}
 
-		if _, err := q.Acquire(t.Context()); !errors.Is(err, ErrFull) {
+		if _, err := q.Acquire(t.Context(), WaitOptions{}); !errors.Is(err, ErrFull) {
 			t.Fatalf("full queue error = %v", err)
 		}
 
@@ -42,7 +43,7 @@ func TestQueueCapacity(t *testing.T) {
 func TestQueueFIFO(t *testing.T) {
 	q := newTestQueue(t, Options{Slots: 1, Capacity: 3, WaitTimeout: time.Second})
 
-	release, err := q.Acquire(t.Context())
+	release, err := q.Acquire(t.Context(), WaitOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,7 @@ func TestQueueFIFO(t *testing.T) {
 		waitState(t, q, State{Active: 1, Waiting: i + 1})
 	}
 
-	if _, err := q.Acquire(t.Context()); !errors.Is(err, ErrFull) {
+	if _, err := q.Acquire(t.Context(), WaitOptions{}); !errors.Is(err, ErrFull) {
 		t.Fatalf("full waiting queue error = %v", err)
 	}
 
@@ -81,7 +82,7 @@ func TestQueueWaitFailures(t *testing.T) {
 	for _, canceled := range []bool{false, true} {
 		q := newTestQueue(t, Options{Slots: 1, Capacity: 1, WaitTimeout: 30 * time.Millisecond})
 
-		release, err := q.Acquire(t.Context())
+		release, err := q.Acquire(t.Context(), WaitOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,7 +119,7 @@ func TestQueueCancelGrantRace(t *testing.T) {
 	for range 100 {
 		q := newTestQueue(t, Options{Slots: 1, Capacity: 1, WaitTimeout: time.Second})
 
-		release, err := q.Acquire(t.Context())
+		release, err := q.Acquire(t.Context(), WaitOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +147,7 @@ func TestQueueCancelGrantRace(t *testing.T) {
 // TestQueueUnavailable checks absent configuration and already canceled calls consume no capacity.
 func TestQueueUnavailable(t *testing.T) {
 	var missing *Queue
-	if _, err := missing.Acquire(t.Context()); !errors.Is(err, ErrUnavailable) {
+	if _, err := missing.Acquire(t.Context(), WaitOptions{}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("missing queue error = %v", err)
 	}
 
@@ -154,7 +155,7 @@ func TestQueueUnavailable(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if _, err := q.Acquire(ctx); !errors.Is(err, context.Canceled) {
+	if _, err := q.Acquire(ctx, WaitOptions{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled acquire error = %v", err)
 	}
 
@@ -205,7 +206,7 @@ func acquireAsync(t *testing.T, ctx context.Context, q *Queue) <-chan acquireRes
 	go func() {
 		defer close(done)
 
-		release, err := q.Acquire(ctx)
+		release, err := q.Acquire(ctx, WaitOptions{})
 		result <- acquireResult{release: release, err: err}
 	}()
 
@@ -252,7 +253,7 @@ func waitState(t *testing.T, q *Queue, want State) {
 func TestQueueExpiredGrant(t *testing.T) {
 	q := newTestQueue(t, Options{Slots: 1, Capacity: 1, WaitTimeout: 20 * time.Millisecond})
 
-	_, err := q.Acquire(t.Context())
+	_, err := q.Acquire(t.Context(), WaitOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,4 +272,77 @@ func TestQueueExpiredGrant(t *testing.T) {
 	}
 
 	waitState(t, q, State{})
+}
+
+// TestQueueInterruptedGrant checks health/circuit loss racing a grant returns capacity and preserves cancellation/deadline priority.
+func TestQueueInterruptedGrant(t *testing.T) {
+	for _, mode := range []string{"health", "circuit", "cancel", "deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				q := newTestQueue(t, Options{Slots: 1, Capacity: 2, WaitTimeout: time.Second})
+				if _, err := q.Acquire(t.Context(), WaitOptions{}); err != nil {
+					t.Fatal(err)
+				}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				lost := make(chan struct{})
+
+				options := WaitOptions{Deadline: time.Now().Add(500 * time.Millisecond), BackendUnavailable: lost}
+				if mode == "circuit" {
+					options.BackendUnavailable = nil
+					options.CircuitOpened = lost
+				}
+
+				first := make(chan acquireResult, 1)
+
+				go func() { release, err := q.Acquire(ctx, options); first <- acquireResult{release: release, err: err} }()
+
+				synctest.Wait()
+
+				second := acquireAsync(t, t.Context(), q)
+
+				synctest.Wait()
+				q.mu.Lock()
+				if mode == "deadline" {
+					time.Sleep(500 * time.Millisecond)
+				}
+
+				if mode == "cancel" {
+					cancel()
+				}
+
+				q.releaseLocked()
+				close(lost)
+				q.mu.Unlock()
+
+				result := <-first
+
+				want := ErrInterrupted
+				if mode == "cancel" {
+					want = context.Canceled
+				}
+
+				if mode == "deadline" {
+					want = ErrTimeout
+				}
+
+				if !errors.Is(result.err, want) || result.release != nil {
+					t.Fatal("invalid granted waiter retained capacity", result.err)
+				}
+
+				next := receive(t, second)
+				if next.err != nil || next.release == nil {
+					t.Fatal("valid next waiter lost its slot", next.err)
+				}
+
+				next.release()
+
+				if q.State() != (State{}) {
+					t.Fatal("queue capacity leaked", q.State())
+				}
+			})
+		})
+	}
 }

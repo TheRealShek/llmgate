@@ -39,7 +39,7 @@ func TestAdmissionRejections(t *testing.T) {
 
 				admission := integrationQueue(t, queue.Options{Slots: 1, Capacity: capacity, WaitTimeout: waitTimeout})
 
-				release, err := admission.Acquire(t.Context())
+				release, err := admission.Acquire(t.Context(), queue.WaitOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -206,7 +206,7 @@ func TestAdmissionSlotCleanup(t *testing.T) {
 							t.Error("final accounting retained inference capacity")
 						}
 
-						release, err := admission.Acquire(t.Context())
+						release, err := admission.Acquire(t.Context(), queue.WaitOptions{})
 						if err != nil {
 							t.Errorf("next request could not acquire capacity: %v", err)
 						} else {
@@ -341,8 +341,8 @@ func scrapeAdmissionMetrics(t *testing.T, handler http.Handler) map[string]*dto.
 	}
 
 	parser := expfmt.NewTextParser(model.UTF8Validation)
-	data, err := parser.TextToMetricFamilies(strings.NewReader(w.Body.String()))
 
+	data, err := parser.TextToMetricFamilies(strings.NewReader(w.Body.String()))
 	if err != nil {
 		t.Fatal(err)
 	}

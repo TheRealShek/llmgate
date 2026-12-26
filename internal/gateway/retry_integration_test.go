@@ -19,7 +19,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/therealshek/llmgate/internal/backend"
 	"github.com/therealshek/llmgate/internal/metrics"
 	"github.com/therealshek/llmgate/internal/proxy"
 	"github.com/therealshek/llmgate/internal/queue"
@@ -28,10 +27,6 @@ import (
 	"github.com/therealshek/llmgate/internal/store"
 	"github.com/therealshek/llmgate/internal/usage"
 )
-
-type failoverHealth []backend.State
-
-func (h failoverHealth) States() []backend.State { return append([]backend.State(nil), h...) }
 
 type failoverTransport func(*http.Request) (*http.Response, error)
 
@@ -52,6 +47,32 @@ type failoverState struct {
 	requested    []int64
 	reserveCalls int
 	queues       map[string]*queue.Queue
+	healthy      map[string]bool
+	unavailable  map[string]chan struct{}
+}
+
+func (s *failoverState) Availability(name string) (bool, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.healthy[name], s.unavailable[name]
+}
+
+func (s *failoverState) setHealth(name string, healthy bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.healthy[name] == healthy {
+		return
+	}
+
+	if healthy {
+		s.unavailable[name] = make(chan struct{})
+	} else {
+		close(s.unavailable[name])
+	}
+
+	s.healthy[name] = healthy
 }
 
 func (s *failoverState) Reserve(_ context.Context, budget quota.Budget) (quota.Reservation, error) {
@@ -59,6 +80,10 @@ func (s *failoverState) Reserve(_ context.Context, budget quota.Budget) (quota.R
 	defer s.mu.Unlock()
 
 	s.reserveCalls++
+	if s.mode == "reservation unavailable" {
+		return quota.Reservation{}, quota.ErrUnavailable
+	}
+
 	if s.mode == "quota" && s.reserveCalls == 2 {
 		return quota.Reservation{RetryAfter: time.Second}, nil
 	}
@@ -162,7 +187,8 @@ func (*brokenResponse) Close() error { return nil }
 func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http.Handler, *failoverState) {
 	t.Helper()
 
-	state := &failoverState{mode: mode, queues: make(map[string]*queue.Queue)}
+	state := &failoverState{mode: mode, queues: make(map[string]*queue.Queue),
+		healthy: make(map[string]bool), unavailable: make(map[string]chan struct{})}
 	transport := failoverTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("Authorization") != "" {
 			t.Error("gateway credential forwarded")
@@ -193,6 +219,9 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 			switch mode {
 			case "transport", "fresh allowance", "handoff", "quota", "ownership handoff":
 				return nil, errors.New("private-backend-secret")
+			case "slow timeout":
+				<-r.Context().Done()
+				return nil, r.Context().Err()
 			case "timeout":
 				return nil, context.DeadlineExceeded
 			case "ownership":
@@ -268,16 +297,27 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 
 	var targets []Backend
 
-	var health failoverHealth
-
 	for _, name := range []string{"a", "b", "c"}[:targetCount] {
 		admission := integrationQueue(t, queue.Options{Slots: 1, Capacity: 1, WaitTimeout: time.Second})
 		state.queues[name] = admission
-		health = append(health, backend.State{Name: name, Healthy: true})
+		state.healthy[name] = true
+		state.unavailable[name] = make(chan struct{})
 		address := &url.URL{Scheme: "http", Host: name}
+
+		var counter quota.PromptCounter = failoverCounter{name: name, state: state}
+		if (mode == "counting connection lost" && name == "a") || (mode == "both counting connections lost" && name != "c") {
+			counter = quota.NewCounter(address, failoverTransport(func(*http.Request) (*http.Response, error) {
+				state.mu.Lock()
+				state.counts = append(state.counts, name)
+				state.mu.Unlock()
+
+				return nil, errors.New("backend connection refused")
+			}), 4096)
+		}
+
 		targets = append(targets, Backend{
 			Name: name, Admission: admission,
-			Quota:        quota.NewLimiter(failoverCounter{name: name, state: state}, state, quota.Options{CountTimeout: time.Second, RedisTimeout: time.Second}),
+			Quota:        quota.NewLimiter(counter, state, quota.Options{CountTimeout: time.Second, RedisTimeout: time.Second}),
 			Usage:        usage.NewRecorder(usage.Options{Store: state, Backend: name, WriteTimeout: time.Second, MaxBytes: 4096}),
 			NonStreaming: proxy.NewNonStreamingHandler(address, transport, time.Second),
 			Streaming:    proxy.NewStreamingHandler(address, transport, time.Second),
@@ -286,7 +326,7 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 
 	m := metrics.New(metrics.Options{Backends: state.queues, MaxScrapes: 2, ScrapeTimeout: time.Second})
 	routes := NewHandler(HandlerOptions{
-		Backends: targets, Health: health, Authentication: testAuthenticator(), RequestLimits: testRequestLimits(), Metrics: m,
+		Backends: targets, Health: state, Authentication: testAuthenticator(), RequestLimits: testRequestLimits(), Metrics: m,
 		Limits: ChatLimits{MaxBodyBytes: 4096, MaxTokens: 8, MaxAttempts: attempts, StreamErrorTimeout: time.Second},
 	})
 
@@ -565,7 +605,7 @@ func TestChatFallbackWait(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				routes, state := failoverGateway(t, "transport", 2, 2)
 
-				release, err := state.queues["b"].Acquire(t.Context())
+				release, err := state.queues["b"].Acquire(t.Context(), queue.WaitOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}

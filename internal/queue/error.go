@@ -9,4 +9,6 @@ var (
 	ErrFull = errors.New("inference queue full")
 	// ErrTimeout means a request exhausted its queue wait deadline.
 	ErrTimeout = errors.New("inference queue wait expired")
+	// ErrInterrupted means the selected backend became unavailable while acquiring capacity.
+	ErrInterrupted = errors.New("inference queue wait interrupted")
 )

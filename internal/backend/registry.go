@@ -32,13 +32,14 @@ type State struct {
 }
 
 type entry struct {
-	state     State
-	healthURL string
-	successes int
-	failures  int
+	state       State
+	healthURL   string
+	successes   int
+	failures    int
+	unavailable chan struct{}
 }
 
-// Registry owns health state shared by probe workers and readiness callers.
+// Registry owns health state shared by probe workers, routing, and readiness.
 // Configuration is immutable; the mutex protects health and result streaks.
 type Registry struct {
 	mu      sync.RWMutex
@@ -88,6 +89,21 @@ func NewRegistry(targets []Target, transport http.RoundTripper, options HealthOp
 	return registry, nil
 }
 
+// Availability atomically returns health and a signal closed when that healthy
+// epoch ends. Recovery creates a new signal; old waiters remain interrupted.
+func (r *Registry) Availability(name string) (bool, <-chan struct{}) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	for _, entry := range r.entries {
+		if entry.state.Name == name && entry.state.Healthy {
+			return true, entry.unavailable
+		}
+	}
+
+	return false, nil
+}
+
 // States returns independent snapshots in configuration order.
 func (r *Registry) States() []State {
 	r.mu.RLock()
@@ -120,6 +136,10 @@ func (r *Registry) monitor(ctx context.Context, index int) {
 	defer func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
+
+		if r.entries[index].state.Healthy {
+			close(r.entries[index].unavailable)
+		}
 
 		r.entries[index].state.Healthy = false
 		r.entries[index].successes = 0
@@ -185,6 +205,14 @@ func (r *Registry) record(index int, healthy bool) {
 
 		if backend.failures >= r.options.Failures {
 			backend.state.Healthy = false
+		}
+	}
+
+	if previous != backend.state.Healthy {
+		if backend.state.Healthy {
+			backend.unavailable = make(chan struct{})
+		} else {
+			close(backend.unavailable)
 		}
 	}
 

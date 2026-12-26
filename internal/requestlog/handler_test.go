@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/therealshek/llmgate/internal/auth"
-	"github.com/therealshek/llmgate/internal/backend"
 	"github.com/therealshek/llmgate/internal/gateway"
 	"github.com/therealshek/llmgate/internal/proxy"
 	"github.com/therealshek/llmgate/internal/ratelimit"
@@ -331,6 +330,6 @@ func testTokenQuota() allowTokenQuota { return allowTokenQuota{} }
 
 type logBackendHealth struct{}
 
-func (logBackendHealth) States() []backend.State {
-	return []backend.State{{Name: "primary", Healthy: true}}
+func (logBackendHealth) Availability(name string) (bool, <-chan struct{}) {
+	return name == "primary", nil
 }

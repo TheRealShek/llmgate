@@ -40,7 +40,9 @@ func NewRecorder(options Options) *Recorder {
 
 // Request describes validated chat metadata without retaining the prompt body.
 type Request struct {
-	Attempt     int       // Zero or one is the initial attempt; two appends :attempt-2 to its ID.
+	// Attempt is the backend selection ordinal, including queued-only work.
+	// Selection two appends :attempt-2 to the durable ID.
+	Attempt     int
 	StartedAt   time.Time // Optional attempt start; zero uses client arrival time.
 	Model       string
 	Streaming   bool

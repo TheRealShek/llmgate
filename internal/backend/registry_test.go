@@ -112,12 +112,20 @@ func TestRegistryWorkers(t *testing.T) {
 		}
 	}
 
+	_, healthLost := registry.Availability("fast")
+
 	cancel()
 
 	select {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("Run did not join canceled probes")
+	}
+
+	select {
+	case <-healthLost:
+	default:
+		t.Fatal("stopping registry did not notify waiters")
 	}
 
 	for _, state := range registry.States() {
@@ -254,4 +262,54 @@ func (h *healthTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	<-r.Context().Done()
 
 	return nil, r.Context().Err()
+}
+
+// TestRegistryAvailability checks atomic healthy epochs, thresholded interruption, and recovery signals.
+func TestRegistryAvailability(t *testing.T) {
+	registry := testRegistry(t, "http://localhost", HealthOptions{
+		Interval: time.Second, Timeout: time.Second, Failures: 2, Successes: 1,
+	})
+	if healthy, _ := registry.Availability("primary"); healthy {
+		t.Fatal("initial backend healthy")
+	}
+
+	registry.record(0, true)
+
+	healthy, lost := registry.Availability("primary")
+	if !healthy || lost == nil {
+		t.Fatal("missing healthy epoch")
+	}
+
+	registry.record(0, false)
+
+	select {
+	case <-lost:
+		t.Fatal("interrupted before failure threshold")
+	default:
+	}
+
+	registry.record(0, false)
+
+	select {
+	case <-lost:
+	default:
+		t.Fatal("health loss did not wake waiters")
+	}
+
+	registry.record(0, true)
+
+	healthy, recovered := registry.Availability("primary")
+	if !healthy || recovered == lost {
+		t.Fatal("recovery reused an invalidated epoch")
+	}
+
+	select {
+	case <-recovered:
+		t.Fatal("recovery epoch already closed")
+	default:
+	}
+
+	if healthy, signal := registry.Availability("missing"); healthy || signal != nil {
+		t.Fatal("unknown backend eligible")
+	}
 }

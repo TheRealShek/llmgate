@@ -23,13 +23,15 @@ type ChatLimits struct {
 	// MaxTokens bounds explicit output-token requests and supplies omitted values.
 	// Zero disables token validation and insertion.
 	MaxTokens int64
-	// MaxAttempts bounds backend attempts to one or two; zero uses one.
+	// MaxAttempts bounds backend selections, including queued reroutes, to one or two.
+	// Zero uses one.
 	MaxAttempts int
 	// StreamErrorTimeout bounds terminal SSE error delivery; zero aborts instead.
 	StreamErrorTimeout time.Duration
 }
 
 // TokenQuota admits validated chat against its daily input and output budget.
+// ErrCountingBackendUnavailable must only be returned before a reservation exists.
 type TokenQuota interface {
 	Admit(context.Context, store.Key, []byte) (quota.Admission, error)
 }

@@ -22,6 +22,14 @@ type State struct {
 	Waiting int
 }
 
+// WaitOptions bounds this acquisition by the request's remaining wait budget.
+// Nil signals are disabled; either closed signal interrupts capacity acquisition.
+type WaitOptions struct {
+	Deadline           time.Time
+	BackendUnavailable <-chan struct{}
+	CircuitOpened      <-chan struct{}
+}
+
 type waiter struct {
 	ready   chan struct{}
 	granted bool
@@ -46,6 +54,9 @@ func New(options Options) (*Queue, error) {
 	return &Queue{options: options}, nil
 }
 
+// WaitTimeout returns the immutable per-backend queue-wait limit.
+func (q *Queue) WaitTimeout() time.Duration { return q.options.WaitTimeout }
+
 // Limit returns the maximum number of active and waiting requests together.
 // Options are immutable after construction.
 func (q *Queue) Limit() int {
@@ -60,9 +71,9 @@ func (q *Queue) State() State {
 	return State{Active: q.active, Waiting: q.waiting.Len()}
 }
 
-// Acquire waits for a slot or rejects when full, timed out, or canceled.
+// Acquire waits for a slot or rejects when full, timed out, canceled, or interrupted.
 // Successful callers own an idempotent release function and must defer it.
-func (q *Queue) Acquire(ctx context.Context) (func(), error) {
+func (q *Queue) Acquire(ctx context.Context, options WaitOptions) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -71,7 +82,17 @@ func (q *Queue) Acquire(ctx context.Context) (func(), error) {
 		return nil, ErrUnavailable
 	}
 
+	deadline := time.Now().Add(q.options.WaitTimeout)
+	if !options.Deadline.IsZero() && options.Deadline.Before(deadline) {
+		deadline = options.Deadline
+	}
+
 	q.mu.Lock()
+	if err := waitError(ctx, deadline, options); err != nil {
+		q.mu.Unlock()
+		return nil, err
+	}
+
 	if q.active < q.options.Slots {
 		q.active++
 		q.mu.Unlock()
@@ -87,19 +108,16 @@ func (q *Queue) Acquire(ctx context.Context) (func(), error) {
 
 	pending := &waiter{ready: make(chan struct{})}
 	element := q.waiting.PushBack(pending)
-	deadline := time.Now().Add(q.options.WaitTimeout)
 	q.mu.Unlock()
 
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 
-	var err error
-
 	select {
 	case <-ctx.Done():
-		err = ctx.Err()
 	case <-timer.C:
-		err = ErrTimeout
+	case <-options.BackendUnavailable:
+	case <-options.CircuitOpened:
 	case <-pending.ready:
 	}
 
@@ -108,13 +126,7 @@ func (q *Queue) Acquire(ctx context.Context) (func(), error) {
 
 	// A grant can race cancellation or expiry. Return its slot before rejecting,
 	// so a disconnected or expired waiter cannot consume backend capacity.
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	} else if !time.Now().Before(deadline) {
-		err = ErrTimeout
-	}
-
-	if err != nil {
+	if err := waitError(ctx, deadline, options); err != nil {
 		if pending.granted {
 			q.releaseLocked()
 		} else {
@@ -125,6 +137,25 @@ func (q *Queue) Acquire(ctx context.Context) (func(), error) {
 	}
 
 	return sync.OnceFunc(q.release), nil
+}
+
+func waitError(ctx context.Context, deadline time.Time, options WaitOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if !time.Now().Before(deadline) {
+		return ErrTimeout
+	}
+
+	select {
+	case <-options.BackendUnavailable:
+		return ErrInterrupted
+	case <-options.CircuitOpened:
+		return ErrInterrupted
+	default:
+		return nil
+	}
 }
 
 func (q *Queue) release() {

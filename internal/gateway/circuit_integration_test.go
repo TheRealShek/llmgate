@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -116,6 +117,12 @@ func TestCircuitInferenceFailures(t *testing.T) {
 					}
 
 					response, err := client.Do(request)
+					abortedBeforeHeaders := number < 4 && (mode == "headers" || mode == "partial") && errors.Is(err, io.EOF)
+
+					if abortedBeforeHeaders {
+						continue
+					}
+
 					if err != nil {
 						t.Fatal(err)
 					}

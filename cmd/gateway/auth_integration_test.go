@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/therealshek/llmgate/internal/auth"
-	backendstate "github.com/therealshek/llmgate/internal/backend"
 	"github.com/therealshek/llmgate/internal/gateway"
 	"github.com/therealshek/llmgate/internal/proxy"
 	"github.com/therealshek/llmgate/internal/queue"
@@ -322,6 +321,6 @@ func testInferenceQueue() *queue.Queue {
 // testBackendHealth makes single-backend fixtures healthy without probe workers.
 type testBackendHealth struct{}
 
-func (testBackendHealth) States() []backendstate.State {
-	return []backendstate.State{{Name: "primary", Healthy: true}}
+func (testBackendHealth) Availability(name string) (bool, <-chan struct{}) {
+	return name == "primary", nil
 }

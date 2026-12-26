@@ -87,11 +87,15 @@ func (c *Counter) post(ctx context.Context, path string, body []byte, result any
 
 	response, err := c.transport.RoundTrip(request)
 	if err != nil {
-		return fmt.Errorf("count prompt tokens: %w", ErrUnavailable)
+		return fmt.Errorf("count prompt tokens: %w: %w", ErrCountingBackendUnavailable, ErrUnavailable)
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if response.StatusCode >= 500 && response.StatusCode < 600 {
+			return fmt.Errorf("prompt count response HTTP %d: %w: %w", response.StatusCode, ErrCountingBackendUnavailable, ErrUnavailable)
+		}
+
 		if path == "apply-template" && response.StatusCode == http.StatusBadRequest {
 			return fmt.Errorf("render chat request: %w", ErrInvalidRequest)
 		}
@@ -100,7 +104,11 @@ func (c *Counter) post(ctx context.Context, path string, body []byte, result any
 	}
 
 	data, err := io.ReadAll(io.LimitReader(response.Body, c.maxBytes+1))
-	if err != nil || int64(len(data)) > c.maxBytes {
+	if err != nil {
+		return fmt.Errorf("read prompt count response: %w: %w", ErrCountingBackendUnavailable, ErrUnavailable)
+	}
+
+	if int64(len(data)) > c.maxBytes {
 		return fmt.Errorf("read prompt count response: %w", ErrUnavailable)
 	}
 

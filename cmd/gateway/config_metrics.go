@@ -36,7 +36,6 @@ func loadMetricsConfig(getenv func(string) string) (metricsConfig, error) {
 	}
 
 	cfg.scrapeTimeout, err = envDuration(getenv, "GATEWAY_METRICS_SCRAPE_TIMEOUT", cfg.scrapeTimeout)
-
 	if err != nil {
 		return metricsConfig{}, err
 	}

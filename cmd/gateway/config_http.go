@@ -52,7 +52,6 @@ func loadServerConfig(getenv func(string) string) (serverConfig, error) {
 	}
 
 	cfg.readTimeout, err = envDuration(getenv, "GATEWAY_READ_TIMEOUT", cfg.readTimeout)
-
 	if err != nil {
 		return serverConfig{}, err
 	}
@@ -62,25 +61,21 @@ func loadServerConfig(getenv func(string) string) (serverConfig, error) {
 		"GATEWAY_READ_HEADER_TIMEOUT",
 		cfg.readHeaderTimeout,
 	)
-
 	if err != nil {
 		return serverConfig{}, err
 	}
 
 	cfg.idleTimeout, err = envDuration(getenv, "GATEWAY_IDLE_TIMEOUT", cfg.idleTimeout)
-
 	if err != nil {
 		return serverConfig{}, err
 	}
 
 	cfg.shutdownTimeout, err = envDuration(getenv, "GATEWAY_SHUTDOWN_TIMEOUT", cfg.shutdownTimeout)
-
 	if err != nil {
 		return serverConfig{}, err
 	}
 
 	cfg.shutdownCleanupTimeout, err = envDuration(getenv, "GATEWAY_SHUTDOWN_CLEANUP_TIMEOUT", cfg.shutdownCleanupTimeout)
-
 	if err != nil {
 		return serverConfig{}, err
 	}
@@ -188,13 +183,11 @@ func loadAdminConfig(getenv func(string) string) (adminConfig, error) {
 	}
 
 	cfg.createTimeout, err = envDuration(getenv, "GATEWAY_ADMIN_CREATE_TIMEOUT", cfg.createTimeout)
-
 	if err != nil {
 		return adminConfig{}, err
 	}
 
 	cfg.revokeTimeout, err = envDuration(getenv, "GATEWAY_ADMIN_REVOKE_TIMEOUT", cfg.revokeTimeout)
-
 	if err != nil {
 		return adminConfig{}, err
 	}

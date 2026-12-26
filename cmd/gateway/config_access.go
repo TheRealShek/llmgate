@@ -33,13 +33,11 @@ func loadAuthConfig(getenv func(string) string) (authConfig, error) {
 	var err error
 
 	cfg.keyStoreTimeout, err = envDuration(getenv, "GATEWAY_AUTH_LOOKUP_TIMEOUT", cfg.keyStoreTimeout)
-
 	if err != nil {
 		return authConfig{}, err
 	}
 
 	cfg.cacheTTL, err = envDuration(getenv, "GATEWAY_AUTH_CACHE_TTL", cfg.cacheTTL)
-
 	if err != nil {
 		return authConfig{}, err
 	}
@@ -62,7 +60,6 @@ func loadRateLimitConfig(getenv func(string) string) (rateLimitConfig, error) {
 	var err error
 
 	cfg.checkTimeout, err = envDuration(getenv, "GATEWAY_RATE_LIMIT_TIMEOUT", cfg.checkTimeout)
-
 	if err != nil {
 		return rateLimitConfig{}, err
 	}
@@ -88,13 +85,11 @@ func loadQuotaConfig(getenv func(string) string) (quotaConfig, error) {
 	}
 
 	cfg.promptCountTimeout, err = envDuration(getenv, "GATEWAY_QUOTA_COUNT_TIMEOUT", cfg.promptCountTimeout)
-
 	if err != nil {
 		return quotaConfig{}, err
 	}
 
 	cfg.redisTimeout, err = envDuration(getenv, "GATEWAY_QUOTA_REDIS_TIMEOUT", cfg.redisTimeout)
-
 	if err != nil {
 		return quotaConfig{}, err
 	}

@@ -56,7 +56,6 @@ func loadPostgresConfig(getenv func(string) string) (postgresConfig, error) {
 	}
 
 	cfg.connectTimeout, err = envDuration(getenv, "GATEWAY_DATABASE_CONNECT_TIMEOUT", cfg.connectTimeout)
-
 	if err != nil {
 		return postgresConfig{}, err
 	}
@@ -87,7 +86,6 @@ func loadRedisConfig(getenv func(string) string) (redisConfig, error) {
 	}
 
 	cfg.connectTimeout, err = envDuration(getenv, "GATEWAY_REDIS_CONNECT_TIMEOUT", cfg.connectTimeout)
-
 	if err != nil {
 		return redisConfig{}, err
 	}
@@ -111,7 +109,6 @@ func loadAccountingConfig(getenv func(string) string) (accountingConfig, error) 
 	var err error
 
 	cfg.writeTimeout, err = envDuration(getenv, "GATEWAY_USAGE_WRITE_TIMEOUT", cfg.writeTimeout)
-
 	if err != nil {
 		return accountingConfig{}, err
 	}
@@ -136,7 +133,6 @@ func loadAccountingConfig(getenv func(string) string) (accountingConfig, error) 
 	}
 
 	cfg.flushInterval, err = envDuration(getenv, "GATEWAY_ACCOUNTING_FLUSH_INTERVAL", cfg.flushInterval)
-
 	if err != nil {
 		return accountingConfig{}, err
 	}
@@ -149,19 +145,16 @@ func loadAccountingConfig(getenv func(string) string) (accountingConfig, error) 
 	}
 
 	cfg.retentionPeriod, err = envDuration(getenv, "GATEWAY_ACCOUNTING_RETENTION", cfg.retentionPeriod)
-
 	if err != nil {
 		return accountingConfig{}, err
 	}
 
 	cfg.pruneInterval, err = envDuration(getenv, "GATEWAY_ACCOUNTING_PRUNE_INTERVAL", cfg.pruneInterval)
-
 	if err != nil {
 		return accountingConfig{}, err
 	}
 
 	cfg.ownershipLeaseTimeout, err = envDuration(getenv, "GATEWAY_ACCOUNTING_LEASE_TIMEOUT", cfg.ownershipLeaseTimeout)
-
 	if err != nil {
 		return accountingConfig{}, err
 	}

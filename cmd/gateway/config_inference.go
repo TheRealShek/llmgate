@@ -59,7 +59,6 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 	var err error
 
 	cfg.admission.queueWaitTimeout, err = envDuration(getenv, "GATEWAY_BACKEND_QUEUE_TIMEOUT", cfg.admission.queueWaitTimeout)
-
 	if err != nil {
 		return inferenceConfig{}, err
 	}
@@ -79,7 +78,6 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 	}
 
 	cfg.health.probeInterval, err = envDuration(getenv, "GATEWAY_BACKEND_HEALTH_INTERVAL", cfg.health.probeInterval)
-
 	if err != nil {
 		return inferenceConfig{}, err
 	}
@@ -106,7 +104,6 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 	}
 
 	cfg.health.probeTimeout, err = envDuration(getenv, "GATEWAY_READINESS_TIMEOUT", cfg.health.probeTimeout)
-
 	if err != nil {
 		return inferenceConfig{}, err
 	}
@@ -116,7 +113,6 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 		"GATEWAY_UPSTREAM_CONNECT_TIMEOUT",
 		cfg.connectTimeout,
 	)
-
 	if err != nil {
 		return inferenceConfig{}, err
 	}
@@ -126,7 +122,6 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 		"GATEWAY_UPSTREAM_HEADER_TIMEOUT",
 		cfg.responseHeaderTimeout,
 	)
-
 	if err != nil {
 		return inferenceConfig{}, err
 	}
@@ -136,19 +131,16 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 		"GATEWAY_STREAM_IDLE_TIMEOUT",
 		cfg.streamIdleTimeout,
 	)
-
 	if err != nil {
 		return inferenceConfig{}, err
 	}
 
 	cfg.targets, err = loadBackends(getenv, cfg.admission.defaultActiveSlots, cfg.admission.defaultQueueCapacity)
-
 	if err != nil {
 		return inferenceConfig{}, err
 	}
 
 	cfg.jsonResponseTimeout, err = envDuration(getenv, "GATEWAY_UPSTREAM_TIMEOUT", cfg.jsonResponseTimeout)
-
 	if err != nil {
 		return inferenceConfig{}, err
 	}

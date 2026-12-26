@@ -138,6 +138,8 @@ flowchart LR
 | [`internal/metrics`](../internal/metrics/metrics.go) | Private Prometheus registry, bounded key labels, request observations, TTFT, active streams, and scraping. | Authentication tags identity; the usage observer supplies streaming events. Scraping reads no external dependencies. |
 | [`internal/requestlog`](../internal/requestlog/handler.go) | Request IDs and start/finish logs around handlers. | Normal handler return does not establish successful inference or delivery. |
 | [`internal/api`](../internal/api/error.go) | Shared JSON error envelope and writing it to HTTP responses. | Callers choose the status and error details. |
+| [`cmd/eval`](../cmd/eval/main.go) | CLI for `project`, `run`, and `score` subcommands over frozen eval schedules. | Independent tool; not included in the gateway container image. |
+| [`internal/eval`](../internal/eval/runner.go) | Versioned schedule/projection/manifest/JSONL schemas, strict JSON/SSE parser, open-loop monotonic runner, and offline 3-verdict scorer. | Pure Go stdlib; imports no gateway packages so measurements stay independent. |
 
 ## 3. State and trust boundaries
 

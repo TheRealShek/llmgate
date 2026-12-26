@@ -45,6 +45,22 @@ agent present.
 - Keep reusable error definitions in the owning package's `error.go` and use them
   from callers. HTTP handlers use `api.WriteError` for the shared response format.
 
+## Evaluation harness
+
+- Use `cmd/eval` and `internal/eval` for all new open-loop evaluations and
+  offline scoring (`project`, `run`, `score`). Keep `internal/eval` pure Go
+  stdlib with zero imports from gateway packages so measurements stay
+  independent, and keep `Dockerfile` building only `./cmd/gateway`.
+- Store frozen schedules and body-free projections under `bench/schedules/`, and
+  dated run outputs (`manifest.json`, `results.jsonl`) under `bench/results/`.
+  Never commit API keys, request credentials, or secret-bearing outputs.
+- Keep existing Python scripts under `bench/` unchanged for historical
+  reproduction; do not add new eval runner logic to them.
+- Keep the versioned schema/scorer contracts aligned across `internal/eval`,
+  [docs/decisions.md](docs/decisions.md), and
+  [docs/manual-testing.md](docs/manual-testing.md). Client-only runs cannot
+  certify backend queue-depth, slot, or recovery acceptance criteria.
+
 ## Code comments
 
 - Write comments that show how requests move through the system.

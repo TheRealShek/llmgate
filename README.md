@@ -1,35 +1,20 @@
 # llmgate
 
-`llmgate` is an OpenAI-compatible LLM gateway written in Go. It sits in front of
-inference servers such as llama.cpp and handles API-key authentication,
-request-rate limits, daily token quotas, validation, streaming, cancellation,
-and deadlines. The inference server loads the model and generates tokens.
+A team shares a local language model. When a burst of long prompts fills the
+GPU, how long should a short chat request wait? If a backend dies after the
+first words arrive, can the gateway recover without repeating the answer?
 
-Phase 1 is complete for one backend. Model listing, JSON and streaming chat,
-health checks, request logs, durable Redis accounting with batched Postgres
-delivery, initial Prometheus metrics, and optional operator-local key management
-are implemented and verified.
-Crash recovery, quota-settlement replay, storage guards, and retention complete
-the accounting path. The [final baseline and fault checks](docs/benchmarks.md)
-record the evidence. Compose defines the gateway, pinned CUDA backend, Postgres, Redis, and startup migrations.
+`llmgate` is an OpenAI-compatible Go gateway for llama.cpp. It bounds waiting,
+enforces per-key request and token limits, and accounts for interrupted work.
+Start with the [serving specification](docs/SPEC.md) for the
+workload, failure contract and experiments.
 
-> **Not production-ready.** This is a project under active development.
-> Do not use it in production.
+**Phase 2 is in progress.** The [deployed backend-death check](docs/benchmarks.md#queued-backend-death-check-on-october-29-2026)
+showed queued requests moving to a healthy backend and an interrupted stream
+ending without replay. Sustainable capacity, recovery under sustained load
+and the benefit of prefix affinity and KV-aware routing remain unmeasured.
 
-Phase 2 adds named backends, health-aware least-loaded routing, and a bounded
-inference queue per backend for JSON and SSE chat, with
-[queue metrics](docs/manual-testing.md#prometheus-metrics). Compose supports the
-single-GPU setup and a [mixed GPU/CPU setup](docs/manual-testing.md#mixed-gpucpu-deployment).
-Chat can retry once on a different backend before response
-commitment. Per-backend circuit breakers temporarily exclude repeated inference
-failures and allow one recovery trial after cooldown. See the
-[Phase 2 scope](docs/PROJECT_INTENT.md#phase-2-multiple-backends-and-overload-protection).
-
-The remaining core scope is two-backend failure and overload experiments, one
-diagnostic dashboard, and a measured comparison of least-loaded and prefix-aware
-routing. Workloads follow measured capacity. A vLLM comparison is an optional
-extension after core completion; the [project intent](docs/PROJECT_INTENT.md)
-defines the completion criteria.
+> **Not production-ready.** This is a private, single-host deployment.
 
 ## Quick start
 
@@ -53,10 +38,32 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 
 ## Architecture
 
-![Phase 1 system map](docs/images/phase-1-system-architecture.png)
+```mermaid
+flowchart LR
+    Client["Client (API key)"] --> Pub["Public listener (:8080)"]
+    Scraper["Prometheus scraper"] --> Metrics["GET /v1/metrics"]
+    Op["Operator (admin token)"] -.->|"loopback only (optional)"| Admin["Admin listener (:8082)"]
 
-Models and chat require an API key. Health and readiness are public. The optional
-admin listener binds to loopback and requires a separate operator token.
+    subgraph Gateway["llmgate (single Go process)"]
+        Pub --> Flow["Auth, limits, routing, queues, proxy"]
+        Metrics
+        Admin
+        Workers["Health probes + accounting writer"]
+    end
+
+    Flow -->|"1 to 16 named targets"| Backends["llama.cpp backends"]
+    Flow --> Redis["Redis (limits, quotas, durable queue)"]
+    Workers -->|"GET /health"| Backends
+    Workers -->|"batch flush + recovery"| Postgres["Postgres (keys, usage)"]
+    Workers <-->|"leases + AOF records"| Redis
+    Flow -.->|"auth cache miss"| Postgres
+    Admin -.-> Postgres
+```
+
+Models and chat require an API key. Health, readiness, and metrics are public.
+The optional admin listener binds to loopback and requires a separate operator
+token. See [architecture](docs/architecture.md) for package boundaries and
+request-flow diagrams.
 
 ## Documentation
 
@@ -64,4 +71,4 @@ admin listener binds to loopback and requires a separate operator token.
 - [Architecture, package responsibilities, and code reading order](docs/architecture.md)
 - [Design decisions](docs/decisions.md)
 - [Benchmarks](docs/benchmarks.md)
-- [Project scope and planned work](docs/PROJECT_INTENT.md)
+- [Six-phase roadmap](docs/SPEC.md#six-phase-roadmap)

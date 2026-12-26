@@ -338,8 +338,10 @@ healthy, valid authenticated chat and model-list requests return `503` with
 To check transitions, stop the configured backend and poll readiness until it
 returns 503. Restart it and poll until 200. Look for `backend health changed`
 logs naming `primary`. Allow the configured interval, probe deadline, and result
-thresholds before expecting a transition. This check has unit-test coverage;
-it has not yet been verified against the deployed GPU backend for Phase 2.
+thresholds before expecting a transition. The deployed CPU kill check in
+[benchmarks](benchmarks.md#queued-backend-death-check-on-october-29-2026)
+verified health loss and recovery on a CPU backend; this GPU-backend transition
+check has unit-test coverage but has not yet been run on the deployed GPU.
 
 Without either `GATEWAY_UPSTREAM_URL` or `GATEWAY_BACKENDS`, the gateway still starts if Postgres and Redis
 are reachable. Liveness returns `200`; readiness and authenticated model and
@@ -473,8 +475,11 @@ curl -i http://127.0.0.1:8080/v1/models -H "Authorization: Bearer $API_KEY"
 Expected results:
 
 - Health returns HTTP 200 because the gateway is still running.
-- Readiness returns HTTP 503 because the backend is unavailable.
-- Model listing returns HTTP 502 when the upstream connection fails.
+- Readiness returns HTTP 503 once the background health probe trips its failure
+  threshold (3 consecutive failures by default).
+- Model listing returns HTTP 502 on connection failure before that threshold
+  trips, and HTTP 503 with `error.code: no_backend` once the backend is marked
+  unhealthy.
 
 The earlier Qwen run passed these checks. Repeat them with GLM to verify the
 current setup. Restart the backend with the command in step 1 and wait for
@@ -1239,7 +1244,8 @@ Wait for readiness, then send overlapping authenticated JSON or SSE chats.
 Requests select healthy targets by local assigned request count, rotating ties.
 Scrape metrics and inspect usage to see the selected backend names. Stop one
 server and wait for its health failure threshold: new selections should use the
-remaining healthy server. Existing assignments stay on their original target.
+remaining healthy server. Active assignments stay on their original target;
+queued assignments can move once after detected health loss or a circuit opening.
 Eligible failures can retry once before response commitment; see the
 [failover checks](#bounded-chat-failover). Stop both and wait for the
 threshold: readiness, model listing, and valid authenticated chat should return
@@ -1356,6 +1362,70 @@ The earlier two-CPU smoke check established JSON/SSE routing and cleanup. The
 [mixed GPU/CPU results](benchmarks.md#mixed-gpucpu-routing-check-on-october-29-2026)
 record the subsequent heterogeneous check, workload, raw measurements, and limits.
 
+### Concurrent streaming runner
+
+The existing `bench/single_stream.py` entry point now supports bounded concurrent
+clients; its default remains sequential for historical reproduction commands.
+Prepare a running gateway and a dedicated key with enough request/token allowance,
+then start with a small client count:
+
+```sh
+python3 bench/single_stream.py --gateway-only \
+  --gateway-url http://127.0.0.1:18092 --concurrency 2 \
+  --requests-per-path 20 --warmups-per-path 2 --max-tokens 32 --timeout 120 \
+  > /tmp/llmgate-concurrent-results.json
+```
+
+`--concurrency` accepts 1 to 256. Worker count is capped by the number of requests,
+and no more than that many futures are submitted at once. Above one client, select
+`--gateway-only` or `--direct-only` so direct and gateway traffic do not compete in
+one comparison. Workers are joined before the report is written. Warm-ups remain
+sequential and are excluded from measured throughput. A failed warm-up skips the
+measured batch, writes a report, and returns nonzero.
+
+This is closed-loop load: a finished client starts its next request. It does not
+maintain an independent arrival rate. Reported request/token throughput uses the
+whole measured batch, including its final drain. Missing completion-token counts
+are reported explicitly. Per-request start/finish offsets show overlap; HTTP
+statuses, request IDs, `Retry-After`, and elapsed failure times remain in failed
+samples when available. A committed HTTP 200 stream can still be a failure.
+Any measured failure makes the runner return nonzero while retaining its report.
+`--timeout` bounds socket operations, not total request lifetime.
+
+Join successful request IDs to usage for backend attribution as shown in
+[benchmark reproduction](benchmarks.md#reproduce-the-mixed-run). Queue waiting
+comes from gateway metrics, not a client-side estimate. The
+[concurrent check](benchmarks.md#two-client-mixed-gpucpu-check-on-october-29-2026)
+records that measurement boundary and cleanup evidence. Run the runner tests with:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s bench -p 'test_*.py'
+```
+
+## Queued-request failover
+
+Run deterministic interruption/budget tests and real authenticated JSON/SSE HTTP
+checks without external services:
+
+```sh
+go test -race ./internal/backend ./internal/queue ./internal/router ./internal/gateway \
+  -run 'TestRegistryAvailability|TestRegistryWorkers|TestQueueInterruptedGrant|TestRoutingHealthLoss|TestRoutingWaitBudget|TestCircuitQueuedAssignments|TestQueued|TestQueueBudgetExcludes|TestGrantedWaiterBackendDeath|TestCountingFailoverSelectionLimit'
+```
+
+These check health/circuit wake-up before an active slot releases, racing grants,
+client cancellation, remaining queue time, full/unavailable alternates, the
+single selection budget, metrics, and accounting only on the backend that reaches
+inference. A request moving from A's queue to B uses a durable `:attempt-2` ID,
+with no inference record for A. Inference time does not exhaust an unused queue
+budget. Probe health and generation failures still have their configured
+thresholds; undetected outages can time out before rerouting is possible.
+
+The deployed CPU-process kill check passed for queued JSON and SSE, unavailable
+alternates, recovery, accounting, and idle cleanup. It also covers a slot grant
+beating health detection: transport/read failures and HTTP 5xx while counting
+can reroute before reservation. Shared quota failures remain terminal.
+See the [recorded check and reproduction](benchmarks.md#queued-backend-death-check-on-october-29-2026).
+
 ## Inference circuit breakers
 
 Run the deterministic state and authenticated proxy-flow tests:
@@ -1380,7 +1450,8 @@ not yet been run. See [circuit behavior](architecture.md#circuit-breakers).
 
 ## Bounded chat failover
 
-`GATEWAY_MAX_ATTEMPTS` defaults to `2`; set `1` to disable chat retries. With two
+`GATEWAY_MAX_ATTEMPTS` defaults to `2` backend selections; set `1` to disable
+both queued rerouting and generation retries. With two
 healthy targets, a pre-response transport failure or backend `502`, `503`, or
 `504` can select another backend. No target is tried twice. Normal responses
 stream immediately. Once response headers, informational headers, a body write,
@@ -1395,7 +1466,9 @@ by the daily quota. Inspect delivered usage using the public request ID and its
 `:attempt-2` suffix to distinguish the attempts. The accounting and timing
 boundaries live in [architecture](architecture.md#retry-attempts-and-response-commitment).
 If the alternate is unavailable, full, or times out waiting, expect the original
-upstream error. Counting, quota, and durable-admission failures are not retried.
+upstream error. Malformed counting responses, shared quota, and durable-admission
+failures are not retried. Counting-backend unavailability before reservation can
+use the same remaining selection budget.
 The same upstream and queue deadlines apply independently to each attempt.
 
 Run the deterministic failure checks without external storage or GPUs:
@@ -1500,7 +1573,7 @@ records. The deployed overload check has not yet been run for this slice.
 | `GATEWAY_READINESS_TIMEOUT` | `2s` | Each background backend health-probe deadline |
 | `GATEWAY_BACKEND_SLOTS` | `1` | Local active inference slots, including preparation; match backend `--parallel`. Compose sets this from `LLAMA_PARALLEL` |
 | `GATEWAY_BACKEND_QUEUE_CAPACITY` | `4` | Maximum waiting chat requests; zero rejects immediately when slots are busy |
-| `GATEWAY_BACKEND_QUEUE_TIMEOUT` | `5s` | Maximum queue wait; expires with HTTP 503 before quota or inference |
+| `GATEWAY_BACKEND_QUEUE_TIMEOUT` | `5s` | Cumulative capacity-acquisition budget across backend selections; expires with HTTP 503; generation/accounting time excluded |
 | `GATEWAY_BACKEND_HEALTH_INTERVAL` | `5s` | Probe interval per backend; probes never overlap for the same backend |
 | `GATEWAY_BACKEND_HEALTH_FAILURES` | `3` | Consecutive failures before marking unhealthy; positive integer |
 | `GATEWAY_BACKEND_HEALTH_SUCCESSES` | `2` | Consecutive successes before marking healthy, including startup; positive integer |
@@ -1508,7 +1581,7 @@ records. The deployed overload check has not yet been run for this slice.
 | `GATEWAY_BACKEND_CIRCUIT_COOLDOWN` | `10s` | Positive delay before one chat recovery trial; a failed or neutral trial restarts the delay |
 | `GATEWAY_MAX_BODY_BYTES` | `1048576` | Chat request body limit |
 | `GATEWAY_MAX_TOKENS` | `1024` | Output-token limit and omitted-value default |
-| `GATEWAY_MAX_ATTEMPTS` | `2` | Total chat attempts, 1 or 2; a retry excludes the first backend |
+| `GATEWAY_MAX_ATTEMPTS` | `2` | Total backend selections per chat request, `1` or `2`, shared by queued rerouting and generation retry (`1` disables failover and retry) |
 | `GATEWAY_READ_TIMEOUT` | `10s` | Incoming headers and body read deadline |
 | `GATEWAY_READ_HEADER_TIMEOUT` | `5s` | Incoming header read deadline |
 | `GATEWAY_IDLE_TIMEOUT` | `60s` | Wait for the next request on an idle client connection |

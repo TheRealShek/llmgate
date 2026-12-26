@@ -10,7 +10,7 @@ Keep one concurrent streaming runner; k6 is an optional tool choice.
 The vLLM comparison offers engine-specific learning but adds hardware cost and
 another environment, so it becomes an optional extension after core completion.
 Preserve implemented safety and accounting guarantees. The
-[project intent](PROJECT_INTENT.md) owns scope and acceptance criteria;
+[specification](SPEC.md) owns scope and acceptance criteria;
 [benchmarks](benchmarks.md) owns measurements and reproduction commands.
 
 ## Primary inference model
@@ -50,13 +50,13 @@ Keep CPU execution available for explicit comparisons and machines without a
 usable GPU. Larger contexts, more slots, or other GPU applications may exhaust
 VRAM even though this configuration fits. Recheck memory before increasing
 those limits. The gateway still runs on the CPU and forwards HTTP requests;
-the inference backend owns GPU execution. This remains the single-backend
-Phase 1 setup, separate from the optional post-completion vLLM comparison.
+the inference backend owns GPU execution. This was the initial single-backend
+Phase 1 setup (the later mixed deployment adds a second backend), separate from
+the optional post-completion vLLM comparison.
 
 ## Persistent API-key storage
 
-Use PostgreSQL with versioned SQL migrations through `golang-migrate`, one of
-the migration tools listed in the intent document. Run migrations explicitly
+Use PostgreSQL with versioned SQL migrations through `golang-migrate`. Run migrations explicitly
 instead of changing the schema whenever the gateway starts.
 
 Generate keys from 32 cryptographically random bytes, encode them as URL-safe
@@ -98,7 +98,7 @@ request flow and reasoning; names should make sense without reading the implemen
 ## Documentation scope
 
 Keep setup commands and configuration in the manual testing guide, design
-choices here, and phase requirements in the project intent.
+choices here, and phase requirements in the specification.
 Keep measured results and their raw data in the existing benchmark files.
 Keep the system map in the README and the implemented request flow, package
 responsibilities, code reading order, and state and lifecycle ownership in
@@ -634,7 +634,7 @@ those responsibilities. Do not register global or runtime collectors in this
 slice. See [Prometheus instrumentation guidance](https://prometheus.io/docs/practices/instrumentation/)
 and the [official Go client](https://github.com/prometheus/client_golang).
 
-Export the Phase 1 families from the intent document. Request counters retain
+Export the Phase 1 families from the specification. Request counters retain
 `key`, `backend`, and `status`. Histograms retain the backend label, and the
 active-stream gauge describes proxy work including prefill. Request duration
 includes final accounting, while active streams end before accounting. Reuse
@@ -834,8 +834,9 @@ selects one healthy server without inference admission rather than merging
 catalogs. Prefix/model-aware routing and heterogeneous model pools are outside
 this slice.
 
-Health gates new selections using the existing probe thresholds. Already assigned
-requests, including waiters, stay on their original server. No healthy backend
+Health gates new selections using the existing probe thresholds. Active work
+stays on its original server; queued work can now move under the bounded failover
+policy below. No healthy backend
 returns `503`; full capacity across healthy backends returns `429`. The
 [bounded failover policy](#bounded-failover-with-separate-accounting) extends
 this with a new attempt after eligible pre-response failures.
@@ -848,8 +849,14 @@ maximum of 16 targets and `none` reserved for work without a selected backend.
 
 ## Bounded failover with separate accounting
 
-Allow at most one chat retry on a different healthy backend, configurable down
-to one total attempt. Retry transport failures and `502`/`503`/`504` before
+Allow at most two backend selections per chat, configurable down to one. Queue
+rerouting and generation retry share this budget. When health loss or an open
+circuit interrupts waiting, release that assignment and try one other healthy
+backend. Retrying the known-unavailable backend first would add delay and a third
+selection. Join the alternate queue's tail and preserve remaining acquisition
+time rather than resetting the wait limit. Generation time does not consume the
+queue budget. If no backend is eligible, fail waiting work with `503`; healthy saturation
+keeps `429`. Active requests retain their own cancellation and deadlines. Retry transport failures and `502`/`503`/`504` before
 response commitment. Treat even informational headers and flushes as a boundary.
 Buffering an entire JSON response or delaying SSE headers could permit more
 retries, but would change latency and memory ownership. Keep successful responses
@@ -860,16 +867,24 @@ No response bytes does not prove zero model work. Keep the first allowance
 charged when consumption is uncertain. Recount and reserve afresh for the retry,
 with a separate durable record and reservation identity. Reusing the first
 reservation would omit possible consumption on one backend; automatically
-refunding it would weaken the daily quota. The second attempt may therefore
-return a quota error even after a failed first attempt. Save the first final
-outcome before starting the second; failed handoff stops failover.
+refunding it would weaken the daily quota. A second generated attempt may
+therefore return a quota error even after a failed first generation. A queued-only first selection has no reservation or
+usage record; the alternate still uses selection ordinal two for its durable ID.
+Save the first final outcome before starting the second; failed handoff stops failover.
 
 Keep the public request ID for correlation and suffix the second durable ID with
 `:attempt-2`, rather than adding another schema in this slice. Record retry usage
 from its own attempt start while public duration and TTFT retain the full client
 interval. Initial rate admission and public request counters run once. No retry
-is made for validation, counting, quota, admission, client cancellation, or lost
-accounting ownership.
+is made for validation, malformed counting responses, shared quota, durable
+admission, client cancellation, or lost accounting ownership.
+
+A real backend-kill check exposed a grant-before-health race: an aborted active
+request freed its slot before the probe marked the backend unhealthy. Permit
+prompt-counting transport/read failures and HTTP 5xx to use the same remaining
+selection budget. This happens before reservation, so it creates no first-attempt
+quota charge or usage record. Do not classify shared Redis failures as backend
+unavailability.
 
 After commitment, JSON aborts remain aborts. Interrupted SSE can deliver a
 terminal error event under a write deadline using the existing stream-idle
@@ -892,8 +907,7 @@ probe cannot replace a successful generation trial. Model listing neither closes
 a circuit nor consumes its trial. Readiness keeps its existing probe-only contract.
 
 Record outcomes in completion order and ignore results from older circuit
-generations. Do not cancel active requests when a circuit opens. Recheck queued
-assignments after their slot grant so waiting work does not immediately restart
-traffic to an opened circuit. The [architecture](architecture.md#circuit-breakers)
+generations. Do not cancel active requests when a circuit opens. Interrupt queued assignments when a circuit opens and recheck them after a
+slot grant to cover races. They may move under the shared failover budget. The [architecture](architecture.md#circuit-breakers)
 owns failure classification and cleanup; [configuration](manual-testing.md#configuration)
 owns thresholds and cooldown defaults. Deployed chaos measurements remain pending.

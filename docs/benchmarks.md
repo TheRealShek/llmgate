@@ -3,6 +3,137 @@
 GLM-Edge-4B-Chat Q6_K is the primary model. Normal local inference now uses
 CUDA. Earlier CPU gateway measurements remain historical evidence.
 
+## Queued backend-death check on October 29, 2026
+
+The deployed check killed a disposable real CPU llama.cpp process with JSON and
+SSE waiting behind an active stream. Both queued requests completed on the
+existing GPU backend. The committed CPU stream ended with a terminal error and
+no `[DONE]`; it was not replayed. With the GPU disconnected only from the test
+network, a second CPU kill made queued work return `503`. Restoring connectivity
+and restarting the CPU allowed fresh requests on both backends. The learning
+GPU process stayed running throughout.
+
+The [first real check](../bench/results/2026-10-29-queued-kill-before-fix.json)
+failed: releasing the dead backend's active slot could grant a waiter before the
+health probe noticed the outage. Prompt counting then failed on the dead backend.
+The fix permits counting transport/read failures and HTTP 5xx to select one
+alternate before quota reservation, sharing the existing two-selection limit.
+Malformed counting responses and shared quota failures remain terminal.
+
+The [passing report](../bench/results/2026-10-29-queued-kill-after-fix.json)
+records request outcomes, queue snapshots, container configuration, source hashes,
+and accounting checks. Migrated requests have only GPU `:attempt-2` usage rows;
+the all-unavailable queued request has none. Interrupted or canceled generation
+retains its allowance when usage is unknown. Redis charging matched known usage
+plus those retained allowances. Queues, active streams, and backend slots ended
+idle. A repeat exposed a checker error: it accepted stale healthy probe state
+after restart. The checker now observes the outage before accepting recovery.
+
+This is a functional failure check, not a throughput benchmark. Test probes used
+200ms intervals, one success/failure, and a 500ms timeout; queue acquisition had
+20s and JSON/header deadlines 120s. Counting, Redis, and circuit settings stayed
+at application defaults. It does not establish detection latency under production
+defaults, sustained overload behavior, or physical GPU-process failure handling.
+
+To reproduce, prepare a private environment file using the settings above and
+ports 18092/15433/16380. Use the [GPU-reuse topology](#reproduce-the-mixed-run)
+with project/network `llmgate-kill-check`, but extract this report's override:
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+report = json.loads(Path('bench/results/2026-10-29-queued-kill-after-fix.json').read_text())
+Path('/tmp/llmgate-kill-check.override.yml').write_text(report['compose_override'])
+PY
+PYTHONDONTWRITEBYTECODE=1 python3 bench/queued_failover_check.py \
+  --project llmgate-kill-check --env-file deploy/.env.two-backends \
+  -f deploy/docker-compose.two-backends.yml \
+  -f /tmp/llmgate-kill-check.override.yml \
+  --output /tmp/llmgate-queued-kill.json
+```
+
+Start the isolated storage network, attach the existing GPU with alias
+`reused-gpu`, then start the remaining services with that override before running
+the checker. It requires CPU-first backend configuration and refuses to kill
+anything outside the named project's `backend-cpu` service or with automatic
+restart enabled. Run without other chat traffic. Afterward, detach the GPU from
+the test network and stop the disposable project without deleting volumes.
+
+## Two-client mixed GPU/CPU check on October 29, 2026
+
+The bounded runner completed 20 measured SSE requests with two concurrent clients,
+after two excluded sequential warm-ups. Usage attribution showed 18 measured
+requests on the GPU backend and two on the CPU backend. Client start/finish
+intervals and 100ms gateway gauge samples both reached two overlapping streams.
+All measured responses reached the 32-token cap and ended with `[DONE]`.
+
+| Observed through one gateway | GPU backend | CPU backend |
+| --- | ---: | ---: |
+| Completed measured requests | 18 | 2 |
+| Median client first-content latency | 36.44 ms | 186.49 ms |
+| Median client response time through `[DONE]` | 589.58 ms | 5660.94 ms |
+
+The measured batch took 11.323 seconds: 1.766 successful requests/s and 56.522
+known completion tokens/s over that window, including final drain. Both HTTP
+rejection and measured failure counts were zero in this recorded run. These are
+finite-batch observations, not sustainable-capacity estimates. In particular, two
+CPU samples cannot establish a stable latency distribution; the runner's p95/p99
+nearest-rank values must not be read as reliable tail estimates.
+
+See [raw client intervals, usage, metric samples, and summaries](../bench/results/2026-10-29-concurrent-gpu-cpu.json)
+and [environment, source hashes, and preliminary failure evidence](../bench/results/2026-10-29-concurrent-gpu-cpu.metadata.json).
+Queue-acquisition metric deltas include the two warm-ups: 19 GPU attempts and
+three CPU attempts, with mean acquisition times of 0.0037 ms and 0.0028 ms
+respectively. These include immediate grants, not just time spent waiting. No
+queued requests were seen in the sampled gauges; short peaks could be missed.
+All 22 usage rows completed with known counts. Their 1078 tokens matched Redis
+charging, and queue depths, active streams, and backend slots were idle afterward.
+
+The setup reused the existing GPU process and isolated gateway/storage network,
+with the same model, context, parallel capacity, and thread settings as the
+[mixed sequential check](#mixed-gpucpu-routing-check-on-october-29-2026).
+The CPU governor remained `powersave`; desktop activity and thermals were not
+controlled. The repeated prompt, warm cache, and `max_tokens: 32` workload are
+unchanged. JSON/header deadlines stayed at 120s; quota counting and Redis
+operation deadlines stayed at application defaults.
+
+The router was unchanged. It counted assigned requests, and the slower CPU stayed
+occupied longer while the GPU repeatedly became available. This demonstrates
+automatic selection under overlapping requests, not a device-speed estimate in
+the routing policy. Fixed client concurrency self-throttles as responses slow;
+there was no independent offered arrival rate, sustained overload, or recovery
+experiment in this slice.
+
+A preliminary trial reported two measured failures and two quota-admission
+warnings, with no queue-full or queue-timeout rejections. Its 20 completed usage
+rows, including warm-ups, charged exactly 980 tokens. The verification wrapper
+initially discarded nonzero client output, so full timing samples for that trial
+are unavailable and excluded. The wrapper was corrected to preserve reports;
+limits were not increased for the recorded rerun. The exact failed dependency
+was not determined, and one successful rerun does not resolve that observation.
+
+To reproduce, use the [GPU-reuse topology](#reproduce-the-mixed-run) with a dedicated
+key and no other chat load. The recorded project was `llmgate-concurrent-check`;
+its public override and environment settings are in the metadata. Capture counter
+snapshots around the same runner command:
+
+```sh
+curl -fsS http://127.0.0.1:18092/v1/metrics > /tmp/llmgate-concurrent-before.prom
+python3 bench/single_stream.py --gateway-only \
+  --gateway-url http://127.0.0.1:18092 --concurrency 2 \
+  --requests-per-path 20 --warmups-per-path 2 --max-tokens 32 --timeout 120 \
+  > /tmp/llmgate-concurrent-results.json
+curl -fsS http://127.0.0.1:18092/v1/metrics > /tmp/llmgate-concurrent-after.prom
+```
+
+Inspect the JSON even if the runner returns nonzero. Join request IDs to usage
+before grouping by backend using the earlier reproduction procedure; pre-admission
+failures can have a public request ID without a usage row. Before/after snapshots
+give counter deltas, while gauge peaks require periodic scrapes during the run.
+Check idle cleanup and disconnect the reused GPU before stopping the verification
+project, leaving the learning deployment running.
+
 ## Mixed GPU/CPU routing check on October 29, 2026
 
 One measured gateway served two real llama.cpp backends: the existing CUDA
@@ -478,8 +609,9 @@ The raw `ttft_ms` field measures client-observed first-token latency. Timing
 starts immediately before Python opens the HTTP request and stops when it parses
 the first SSE event with nonempty `delta.content`. It includes client processing
 and local HTTP transport. It does not measure the gateway's internal TTFT,
-which the project intent defines from request arrival to the first SSE data
-write. That metric remains future work.
+which the [specification](SPEC.md#metrics-to-export) measures from request
+arrival until the client-facing writer accepts the first complete nonterminal
+SSE data event.
 
 `total_ms` ends after the client receives `[DONE]` and closes the response.
 `backend_decode_tps` comes from llama.cpp's `timings.predicted_per_second`.

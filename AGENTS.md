@@ -3,7 +3,7 @@
 ## Purpose
 
 `llmgate` is an OpenAI-compatible LLM gateway in Go. Read
-`docs/PROJECT_INTENT.md` before proposing or implementing work. It defines the
+`docs/SPEC.md` before proposing or implementing work. It defines the
 project's scope, phases, request flow, and completion criteria.
 
 Abhishek is learning inference backend engineering by building this project.
@@ -13,9 +13,9 @@ agent present.
 
 ## Scope and decisions
 
-- Follow the current phase in the intent document. Do not implement later phases
+- Follow the current phase in the specification. Do not implement later phases
   early or expand the task without agreement.
-- Use decisions already made in the intent document and `docs/decisions.md`.
+- Use decisions already made in the specification and `docs/decisions.md`.
   Choose routine implementation details yourself and explain consequential ones.
 - Ask when an unresolved choice materially changes behavior, architecture, or
   scope. Give concrete options and a recommendation. Do not manufacture choices
@@ -75,20 +75,32 @@ Each document has a specific job:
 | [README.md](README.md) | Project summary, brief current status, minimal quick start, system map, and guide links. | Detailed setup, configuration tables, code walkthroughs, and feature plans. |
 | [Architecture](docs/architecture.md) | Implemented request flow, package responsibilities and boundaries, code reading order, state ownership, failure behavior, and cleanup. | Setup commands, configuration defaults, decision history, and planned components. |
 | [Manual testing](docs/manual-testing.md) | Setup, configuration reference, operational checks, test commands, expected results, and prerequisites. | Architecture walkthroughs, design rationale, and measurement reports. |
-| [Project intent](docs/PROJECT_INTENT.md) | Goals, non-goals, agreed scope, phases, brief current checkpoint, target architecture, and completion criteria. | Session logs, detailed implementation walkthroughs, and measured results. |
+| [Specification](docs/SPEC.md) | Goals, non-goals, agreed scope, phases, brief current checkpoint, target architecture, and completion criteria. | Session logs, detailed implementation walkthroughs, and measured results. |
 | [Decisions](docs/decisions.md) | Agreed non-obvious choices, alternatives, tradeoffs, and reasons. | Repeated feature descriptions, setup instructions, and task progress. |
 | [Benchmarks](docs/benchmarks.md) | Measurements, workload and environment, reproduction commands, raw-data references, limitations, and labeled historical results. | General setup instructions, unrelated test procedures, and unmeasured claims. |
 | [AGENTS.md](AGENTS.md) | Repository-specific agent workflow, scope, learning goals, and documentation responsibilities. | Language conventions covered by `go-conventions`, product documentation, and progress logs. |
 
-### Keep documents small
+### Keep documents small and aligned
 
+- Keep all project documentation up to date in the same change. Update affected
+  README sections, specs, architecture diagrams, manual tests, decisions, and
+  benchmark notes together.
+- Keep docs binary and simple: state **current** behavior directly and label
+  unbuilt work **Planned (Phase N)**. Replace outdated defaults and explanations
+  instead of layering old and new prose together; keep historical measurements
+  labeled in [docs/benchmarks.md](docs/benchmarks.md) and identify decisions
+  superseded by later choices.
 - Update existing sections first. Add a document or diagram only for a distinct
   reader question that does not fit its existing home. Avoid separate progress,
   planning, or per-feature documents.
 - Summarize only enough to orient the reader, then link to the owning document.
-  The README quick start is a short example after setup, not a second setup guide.
-- Replace stale explanations and remove superseded duplication. Keep historical
-  measurements labeled and identify decisions superseded by later choices.
+  The README stays concise: summary, status line, minimal quick start, compact
+  HLD Mermaid map, and doc links.
+- Keep [docs/architecture.md](docs/architecture.md) strictly top-down:
+  high-level overview (broad HLD of the whole system first), package layout,
+  state and trust boundaries, request and component deep dives in execution
+  order, and planned work last. Update existing sections and diagrams when
+  behavior changes instead of appending chronological phase dumps.
 - Keep package descriptions to responsibility, important boundaries, and a linked
   code entry point. Avoid inventories of files, functions, or types. Keep the code
   reading order focused on one request.
@@ -97,29 +109,33 @@ Each document has a specific job:
   state, cancellation, and ownership. Do not cut those details to meet an
   arbitrary length limit.
 
-### Update and verify
+### Diagrams, updates, and verification
 
 - Update affected documents in the same change. Check architecture for changes to
   responsibilities, request order, dependencies, trust boundaries, state ownership,
   cancellation, or cleanup. Check manual testing for changes to setup,
   configuration, commands, or expected results.
-- Update intent for agreed scope or phase changes, decisions for consequential
+- Update the specification for agreed scope or phase changes, decisions for consequential
   agreed choices, and benchmarks for new or corrected measurements. Update the
   README when its summary, quick start, system map, or navigation changes.
 - Describe implemented behavior from the code and relevant tests. Keep planned
-  behavior in the intent document and distinguish unverified behavior from checked
+  behavior in the specification and distinguish unverified behavior from checked
   results. Every performance claim needs a measurement and reproduction command.
 - Private helper refactors need no documentation change unless they break a code
   link or make an explanation inaccurate. Keep entry-point links current.
-- Give each diagram one question and a clear scope. Treat `.tldraw` files as
-  authoring sources only; never link readers to them. Export a light-mode image
-  with a white background and embed that image in Markdown, refreshing it when
-  its TLDraw source changes. Use purposeful connection labels. Keep service
-  boundaries separate from handler order, and distinguish cancellation from
-  request flow when both appear.
-- Before finishing, check affected claims, commands, defaults, and links against
-  their sources. Preview changed diagrams for rendering and readability. Report
-  checks that could not run.
+- Keep Mermaid diagrams clean and inline in Markdown: use `flowchart` with
+  `subgraph` grouping where it clarifies boundaries, quote labels containing
+  parentheses or brackets, and avoid HTML tags. Give each diagram one question
+  and a clear scope. Keep service boundaries separate from handler order, and
+  distinguish cancellation or background paths from request flow with dashed
+  arrows when both appear. Legacy `.tldraw` and PNG exports under `diagrams/`
+  and `docs/images/` are archived Phase 1 artifacts; do not link current docs
+  to them.
+- Keep docs and code structurally aligned: sync the package layout table
+  against `cmd/` and `internal/`, config defaults against
+  `cmd/gateway/config*.go`, and endpoint/status descriptions against handlers.
+- Before finishing, validate relative links, heading anchors, affected claims,
+  commands, and defaults against their sources. Report checks that could not run.
 
 ## Explain the completed change
 

@@ -36,6 +36,7 @@ type inferenceAdmissionConfig struct {
 	queueWaitTimeout     time.Duration
 }
 
+// loadInferenceConfig resolves shared limits before parsing individual backends.
 func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 	cfg := inferenceConfig{
 		connectTimeout:        5 * time.Second,
@@ -58,6 +59,7 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 
 	var err error
 
+	// Apply queue defaults to targets that omit their own limits.
 	cfg.admission.queueWaitTimeout, err = envDuration(getenv, "GATEWAY_BACKEND_QUEUE_TIMEOUT", cfg.admission.queueWaitTimeout)
 	if err != nil {
 		return inferenceConfig{}, err
@@ -77,6 +79,7 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 		}
 	}
 
+	// Keep probe thresholds separate from failures during inference.
 	cfg.health.probeInterval, err = envDuration(getenv, "GATEWAY_BACKEND_HEALTH_INTERVAL", cfg.health.probeInterval)
 	if err != nil {
 		return inferenceConfig{}, err
@@ -108,6 +111,7 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 		return inferenceConfig{}, err
 	}
 
+	// Bound upstream connection setup and waits for response data.
 	cfg.connectTimeout, err = envDuration(
 		getenv,
 		"GATEWAY_UPSTREAM_CONNECT_TIMEOUT",
@@ -135,6 +139,7 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 		return inferenceConfig{}, err
 	}
 
+	// Resolve targets only after their admission defaults are valid.
 	cfg.targets, err = loadBackends(getenv, cfg.admission.defaultActiveSlots, cfg.admission.defaultQueueCapacity)
 	if err != nil {
 		return inferenceConfig{}, err

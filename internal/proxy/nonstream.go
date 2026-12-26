@@ -10,8 +10,7 @@ import (
 	"github.com/therealshek/llmgate/internal/requestlog"
 )
 
-// NewNonStreamingHandler forwards non-streaming requests to target, a validated, non-nil backend
-// URL.
+// NewNonStreamingHandler forwards requests to a validated, non-nil backend URL.
 // transport sends upstream HTTP requests and is owned by the caller.
 // totalTimeout bounds the entire upstream request, including reading the response body.
 func NewNonStreamingHandler(
@@ -21,7 +20,7 @@ func NewNonStreamingHandler(
 ) http.Handler {
 	forwarder := newForwarder(target, transport)
 
-	// Wrap forwarder so each request receives an upstream timeout context before ServeHTTP runs.
+	// Pass the client request to the shared transport with a per-request deadline.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), totalTimeout)
 		defer cancel()

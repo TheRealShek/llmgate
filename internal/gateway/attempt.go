@@ -46,6 +46,7 @@ func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byt
 
 	var waitBudget router.QueueWaitBudget
 
+	// Reuse the queue wait budget across both selections.
 	for number := 1; number <= h.maxAttempts; number++ {
 		options := attemptOptions{number: number, excluded: excluded, waitBudget: &waitBudget}
 		if number > 1 {
@@ -64,6 +65,7 @@ func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byt
 			reroutePhase = "prompt_count"
 		}
 
+		// A failed selection can switch backends only before the client sees a response.
 		if reroutePhase != "" && number < h.maxAttempts && !delivery.committed.Load() {
 			excluded = result.backend
 			requestlog.Logger(r.Context()).WarnContext(r.Context(), "rerouting chat before inference",
@@ -98,6 +100,7 @@ func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byt
 		}
 
 		lastFailure = result.failure
+		// Once proxying starts, only a retryable failure can justify another generation.
 		if !result.retryable || delivery.committed.Load() || number == h.maxAttempts {
 			if !delivery.final.Load() {
 				writeProxyFailure(delivery, lastFailure)
@@ -113,6 +116,7 @@ func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byt
 	}
 }
 
+// attempt owns one backend assignment from queue admission through outcome recording.
 func (h *chatHandler) attempt(
 	w *deliveryWriter,
 	r *http.Request,
@@ -120,6 +124,7 @@ func (h *chatHandler) attempt(
 	chat chatRequest,
 	options attemptOptions,
 ) (result attemptResult) {
+	// Include queue time in admission metrics even when no slot is granted.
 	waitStarted := time.Now()
 
 	name, assignment, err := h.routing.Acquire(r.Context(), options.excluded, options.waitBudget)
@@ -152,6 +157,7 @@ func (h *chatHandler) attempt(
 		return result
 	}
 
+	// Require an authenticated key before reserving tokens.
 	key, ok := auth.Identity(r.Context())
 	if !ok || target.Quota == nil {
 		writeQuotaError(w, quota.ErrUnavailable)
@@ -173,8 +179,7 @@ func (h *chatHandler) attempt(
 		}
 
 		if !errors.Is(err, quota.ErrInvalidRequest) {
-			var exhausted *quota.Exhausted
-			if !errors.As(err, &exhausted) {
+			if _, ok := errors.AsType[*quota.Exhausted](err); !ok {
 				requestlog.Logger(r.Context()).WarnContext(r.Context(), "token quota admission failed", "key_id", key.ID)
 			}
 		}
@@ -209,6 +214,7 @@ func (h *chatHandler) attempt(
 		cancelRequest()
 	}
 
+	// Persist the reservation identity before sending any prompt bytes.
 	observation, err := target.Usage.Observe(w, request, usage.Request{
 		Model:       model,
 		Streaming:   chat.stream,
@@ -233,12 +239,14 @@ func (h *chatHandler) attempt(
 
 	defer func() {
 		recovered := recover()
+
 		// SSE can carry a terminal error after response commitment. JSON must abort
 		// an incomplete body; writing a second JSON error would corrupt the response.
 		incomplete := recovered == nil && returned && chat.stream && !observation.StreamTerminated()
 
 		backendIncomplete := incomplete && !observation.DeliveryFailed()
-		if (recovered == http.ErrAbortHandler || incomplete) && chat.stream && w.final.Load() && request.Context().Err() == nil {
+		aborted := recovered == http.ErrAbortHandler || incomplete
+		if aborted && chat.stream && w.final.Load() && request.Context().Err() == nil {
 			contentType, _, _ := mime.ParseMediaType(w.Header().Get("Content-Type"))
 			if contentType == "text/event-stream" {
 				returned = false
@@ -295,6 +303,7 @@ func (h *chatHandler) attempt(
 		}
 	}()
 
+	// Observe only bytes accepted by the downstream writer.
 	upstream.ServeHTTP(observation.Writer(), request)
 
 	returned = true
@@ -320,8 +329,10 @@ type deliveryWriter struct {
 	final     atomic.Bool
 }
 
+// Unwrap lets response controllers reach the underlying connection.
 func (w *deliveryWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// WriteHeader disables retries even for informational responses.
 func (w *deliveryWriter) WriteHeader(status int) {
 	w.committed.Store(true)
 
@@ -336,6 +347,7 @@ func (w *deliveryWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+// Write commits an implicit success before forwarding the first body bytes.
 func (w *deliveryWriter) Write(data []byte) (int, error) {
 	if !w.final.Load() {
 		w.WriteHeader(http.StatusOK)
@@ -344,6 +356,7 @@ func (w *deliveryWriter) Write(data []byte) (int, error) {
 	return w.ResponseWriter.Write(data)
 }
 
+// FlushError commits headers before flushing and propagates delivery failures.
 func (w *deliveryWriter) FlushError() error {
 	if !w.final.Load() {
 		w.WriteHeader(http.StatusOK)
@@ -352,4 +365,5 @@ func (w *deliveryWriter) FlushError() error {
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
+// Flush supports handlers that only recognize http.Flusher.
 func (w *deliveryWriter) Flush() { _ = w.FlushError() }

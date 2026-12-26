@@ -665,8 +665,8 @@ func TestAdminParsingCauses(t *testing.T) {
 				}[k]
 			})
 
-			var safeError *configError
-			if !errors.As(err, &safeError) || errors.Unwrap(safeError) == nil {
+			safeError, ok := errors.AsType[*configError](err)
+			if !ok || errors.Unwrap(safeError) == nil {
 				t.Fatal("configuration parsing lost its private cause")
 			}
 

@@ -83,6 +83,7 @@ func Open(ctx context.Context, client *redis.Client, sink Sink, options Options)
 		q.keys = append(q.keys, options.Namespace+suffix)
 	}
 
+	// Verify Redis durability and memory limits before claiming ownership.
 	checkCtx, cancel := context.WithTimeout(ctx, options.Timeout)
 	defer cancel()
 
@@ -107,6 +108,7 @@ func Open(ctx context.Context, client *redis.Client, sink Sink, options Options)
 		return nil, err
 	}
 
+	// Establish a lease before attempting the initial delivery.
 	if err := q.startOwnership(checkCtx); err != nil {
 		return nil, err
 	}
@@ -189,6 +191,7 @@ func (q *Queue) RecordUsage(ctx context.Context, record store.Usage) error {
 	return q.write(ctx, finalizeSource, q.ownerKeys(owner), record.RequestID, admission, payload, emptyFinal, owner)
 }
 
+// padded reserves a fixed Redis slot even when the final outcome is still unknown.
 func padded(record any) (string, error) {
 	payload, err := json.Marshal(record)
 	if err != nil || len(payload) > slotBytes {
@@ -198,6 +201,7 @@ func padded(record any) (string, error) {
 	return string(payload) + strings.Repeat(" ", slotBytes-len(payload)), nil
 }
 
+// write keeps the mutation and durability check on the same Redis connection.
 func (q *Queue) write(ctx context.Context, source string, keys []string, args ...any) error {
 	writeCtx, cancel := context.WithTimeout(ctx, q.options.Timeout)
 	defer cancel()
@@ -232,6 +236,7 @@ func (q *Queue) write(ctx context.Context, source string, keys []string, args ..
 
 // Run flushes bounded batches until canceled; acknowledged queue writes need no shutdown drain.
 func (q *Queue) Run(ctx context.Context) {
+	// Join both background workers before the caller closes shared storage.
 	ownershipCtx, stopOwnership := context.WithCancel(ctx)
 	ownershipDone := make(chan struct{})
 	retentionDone := make(chan struct{})
@@ -253,6 +258,7 @@ func (q *Queue) Run(ctx context.Context) {
 		<-retentionDone
 	}()
 
+	// Poll for pending records and drain consecutive full batches.
 	ticker := time.NewTicker(q.options.FlushInterval)
 	defer ticker.Stop()
 
@@ -321,6 +327,7 @@ func (q *Queue) Flush(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 
+	// Release the lease on every exit, acknowledging records only after settlement.
 	ack := []any{lease, "failed", lifetime.Milliseconds()}
 
 	defer func() {
@@ -332,6 +339,7 @@ func (q *Queue) Flush(ctx context.Context) (int, error) {
 		}
 	}()
 
+	// Recover abandoned attempts before reading the pending batch.
 	if err := q.recoverExpired(ctx); err != nil {
 		return 0, err
 	}
@@ -356,7 +364,8 @@ func (q *Queue) Flush(ctx context.Context) (int, error) {
 		}
 	}
 
-	var records []store.AccountingRecord
+	// Decode each pair and preserve its original bytes for acknowledgment.
+	records := make([]store.AccountingRecord, 0, len(ids))
 
 	for i, id := range ids {
 		values := commands[i].Val()
@@ -365,7 +374,6 @@ func (q *Queue) Flush(ctx context.Context) (int, error) {
 		}
 
 		admission, ok := values[0].(string)
-
 		final, finalOK := values[1].(string)
 		if !ok || !finalOK {
 			return 0, ErrUnavailable
@@ -387,6 +395,7 @@ func (q *Queue) Flush(ctx context.Context) (int, error) {
 		ack = append(ack, id, admission, final)
 	}
 
+	// Commit to Postgres before settling quota so a failed batch remains replayable.
 	if err := q.sink.RecordBatch(ctx, records); err != nil {
 		return 0, fmt.Errorf("persist accounting batch: %w", ErrUnavailable)
 	}
@@ -401,7 +410,9 @@ func (q *Queue) Flush(ctx context.Context) (int, error) {
 			ID: a.ReservationID, KeyID: a.KeyID, Day: a.ReservationDay,
 			PromptTokens: a.PromptTokens, OutputTokens: a.OutputTokens,
 		}
-		if err := quota.NewRedisStore(q.client).Settle(ctx, reservation, quota.Charge(reservation, *record.Usage)); err != nil {
+
+		charge := quota.Charge(reservation, *record.Usage)
+		if err := quota.NewRedisStore(q.client).Settle(ctx, reservation, charge); err != nil {
 			return 0, ErrUnavailable
 		}
 	}

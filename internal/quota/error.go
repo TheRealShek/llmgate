@@ -20,4 +20,5 @@ var (
 // Exhausted reports the wait until the next UTC budget, not guaranteed future admission.
 type Exhausted struct{ RetryAfter time.Duration }
 
+// Error identifies daily quota exhaustion.
 func (e *Exhausted) Error() string { return "daily token quota exhausted" }

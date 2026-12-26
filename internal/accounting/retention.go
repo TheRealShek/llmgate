@@ -6,6 +6,7 @@ import (
 	"time"
 )
 
+// prune removes expired records in bounded batches.
 func (q *Queue) prune(ctx context.Context) error {
 	if !q.StorageReady() {
 		return ErrStorageFull
@@ -29,6 +30,7 @@ func (q *Queue) prune(ctx context.Context) error {
 	return ctx.Err()
 }
 
+// maintainRetention schedules pruning independently of live delivery.
 func (q *Queue) maintainRetention(ctx context.Context) {
 	ticker := time.NewTicker(q.options.PruneInterval)
 	defer ticker.Stop()

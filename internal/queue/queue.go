@@ -82,6 +82,7 @@ func (q *Queue) Acquire(ctx context.Context, options WaitOptions) (func(), error
 		return nil, ErrUnavailable
 	}
 
+	// An alternate inherits at most the time left from the first queue.
 	deadline := time.Now().Add(q.options.WaitTimeout)
 	if !options.Deadline.IsZero() && options.Deadline.Before(deadline) {
 		deadline = options.Deadline
@@ -106,6 +107,7 @@ func (q *Queue) Acquire(ctx context.Context, options WaitOptions) (func(), error
 		return nil, ErrFull
 	}
 
+	// Enqueue under the lock, then wait without blocking slot releases.
 	pending := &waiter{ready: make(chan struct{})}
 	element := q.waiting.PushBack(pending)
 	q.mu.Unlock()
@@ -139,6 +141,7 @@ func (q *Queue) Acquire(ctx context.Context, options WaitOptions) (func(), error
 	return sync.OnceFunc(q.release), nil
 }
 
+// waitError checks cancellation and expiry before backend interruption.
 func waitError(ctx context.Context, deadline time.Time, options WaitOptions) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -165,6 +168,7 @@ func (q *Queue) release() {
 	q.releaseLocked()
 }
 
+// releaseLocked hands a slot directly to the oldest waiter when possible.
 func (q *Queue) releaseLocked() {
 	q.active--
 	if next := q.waiting.Front(); next != nil {

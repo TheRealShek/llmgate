@@ -39,6 +39,7 @@ type handler struct {
 	next    http.Handler
 }
 
+// ServeHTTP forwards the authenticated request only after Redis grants a credit.
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key, ok := auth.Identity(r.Context())
 	if !ok || h.limiter == nil || h.limiter.buckets == nil || h.limiter.timeout <= 0 {
@@ -82,6 +83,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Forward the original context so the Redis timeout cannot end inference.
 	h.next.ServeHTTP(w, r)
 }
 

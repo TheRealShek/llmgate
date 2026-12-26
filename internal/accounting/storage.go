@@ -30,6 +30,7 @@ func (q *Queue) Protect(next http.Handler) http.Handler {
 	})
 }
 
+// checkStorage publishes whether Redis can safely accept more accounting records.
 func (q *Queue) checkStorage(ctx context.Context) error {
 	info, err := q.client.Info(ctx, "persistence").Result()
 	if err != nil {
@@ -41,7 +42,7 @@ func (q *Queue) checkStorage(ctx context.Context) error {
 
 	values := make(map[string]string)
 
-	for _, line := range strings.Split(info, "\n") {
+	for line := range strings.SplitSeq(info, "\n") {
 		if key, value, ok := strings.Cut(strings.TrimSpace(line), ":"); ok {
 			values[key] = value
 		}

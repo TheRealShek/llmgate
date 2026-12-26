@@ -63,6 +63,7 @@ type HandlerOptions struct {
 // Authentication and request limits run before chat validation or forwarding.
 // A missing backend returns 503 after authentication and request admission.
 func NewHandler(options HandlerOptions) http.Handler {
+	// Keep routing order separate from lookup by backend name.
 	targets := make([]router.Target, 0, len(options.Backends))
 	backends := make(map[string]Backend, len(options.Backends))
 	configured := false
@@ -75,6 +76,7 @@ func NewHandler(options HandlerOptions) http.Handler {
 
 	routing := router.New(targets, options.Health, options.CircuitBreaker)
 
+	// Report missing chat capacity before attempting to forward a request.
 	var chat http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		metrics.NoBackend(r.Context())
 		noBackendHandler(w, r)
@@ -104,6 +106,7 @@ func NewHandler(options HandlerOptions) http.Handler {
 	models := options.RequestLimits.Protect(modelsBackend)
 	chat = options.RequestLimits.Protect(chat)
 
+	// Keep operational endpoints outside the authenticated inference routes.
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/healthz", healthHandler)
 

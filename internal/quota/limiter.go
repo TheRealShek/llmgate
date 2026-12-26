@@ -88,6 +88,7 @@ func (l *Limiter) Admit(ctx context.Context, key store.Key, body []byte) (Admiss
 		return Admission{}, fmt.Errorf("validate grace ceiling: %w", ErrInvalidLimit)
 	}
 
+	// Normalize the same generation options that the backend will receive.
 	fields, output, err := prepare(body)
 	if err != nil {
 		return Admission{}, err
@@ -98,6 +99,7 @@ func (l *Limiter) Admit(ctx context.Context, key store.Key, body []byte) (Admiss
 		return Admission{}, fmt.Errorf("encode quota request: %w", ErrInvalidRequest)
 	}
 
+	// Count the rendered prompt before touching shared quota.
 	countCtx, cancel := context.WithTimeout(ctx, l.options.CountTimeout)
 	prompt, err := l.counter.Count(countCtx, normalized)
 	countErr := countCtx.Err()
@@ -112,6 +114,7 @@ func (l *Limiter) Admit(ctx context.Context, key store.Key, body []byte) (Admiss
 		return Admission{}, fmt.Errorf("count deadline: %w", ErrUnavailable)
 	}
 
+	// Reserve input and available output in one Redis operation.
 	reserveCtx, cancel := context.WithTimeout(ctx, l.options.RedisTimeout)
 	reservation, err := l.reservations.Reserve(reserveCtx, Budget{
 		KeyID: key.ID, Limit: key.TokensPerDay, HardLimit: key.TokensPerDay + grace, PromptTokens: prompt, MaxOutputTokens: output,
@@ -163,12 +166,14 @@ func (p *Permit) settle(ctx context.Context, charge int64) {
 	}
 }
 
+// prepare normalizes a single text completion for counting and generation.
 func prepare(body []byte) (map[string]json.RawMessage, int64, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
 		return nil, 0, ErrInvalidRequest
 	}
 
+	// Reject requests that could generate multiple answers against one reservation.
 	for _, name := range []string{"n", "n_cmpl"} {
 		if raw, exists := fields[name]; exists {
 			var n int64
@@ -183,6 +188,7 @@ func prepare(body []byte) (map[string]json.RawMessage, int64, error) {
 		return nil, 0, ErrInvalidRequest
 	}
 
+	// Resolve alternate output limits before counting.
 	for _, alias := range []string{"max_completion_tokens", "n_predict"} {
 		if raw, exists := fields[alias]; exists {
 			var value int64
@@ -224,6 +230,7 @@ func prepare(body []byte) (map[string]json.RawMessage, int64, error) {
 		}
 	}
 
+	// Ask the streaming backend for final usage so unused quota can be refunded.
 	var stream bool
 
 	_ = json.Unmarshal(fields["stream"], &stream)

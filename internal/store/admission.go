@@ -49,6 +49,7 @@ const admissionInsert = `
 		    EXCLUDED.reservation_id, EXCLUDED.reservation_day,
 		    EXCLUDED.reserved_prompt_tokens, EXCLUDED.reserved_output_tokens)`
 
+// admissionArgs maps durable identity and quota fields to SQL parameter order.
 func admissionArgs(record Admission) []any {
 	var (
 		reservation         *string

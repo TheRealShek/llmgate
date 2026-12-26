@@ -87,6 +87,7 @@ func (a *Assignment) RecordOutcome(outcome InferenceOutcome) {
 	}
 }
 
+// openCircuit interrupts waiters and invalidates outcomes from the previous generation.
 func (a *Assignment) openCircuit() {
 	r := a.router
 	c := &r.circuits[a.index]

@@ -209,8 +209,8 @@ func TestListenServersRollback(t *testing.T) {
 
 			bound, err := listenServers(servers)
 
-			var operation *net.OpError
-			if bound != nil || !errors.As(err, &operation) {
+			_, bindFailed := errors.AsType[*net.OpError](err)
+			if bound != nil || !bindFailed {
 				t.Fatalf("partial bind result = %v, error %v", bound, err)
 			}
 
@@ -681,8 +681,8 @@ func TestRequestCleanupDeadline(t *testing.T) {
 
 	select {
 	case err := <-done:
-		var cleanup *requestCleanupError
-		if !errors.As(err, &cleanup) || cleanup.active != 1 || !errors.Is(cleanup, context.DeadlineExceeded) {
+		cleanup, ok := errors.AsType[*requestCleanupError](err)
+		if !ok || cleanup.active != 1 || !errors.Is(cleanup, context.DeadlineExceeded) {
 			t.Fatal("missing bounded cleanup failure", err)
 		}
 	case <-time.After(time.Second):

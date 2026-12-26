@@ -129,6 +129,7 @@ func (r *Registry) Run(ctx context.Context) {
 	workers.Wait()
 }
 
+// monitor serializes probes for one backend until cancellation.
 func (r *Registry) monitor(ctx context.Context, index int) {
 	ticker := time.NewTicker(r.options.Interval)
 	defer ticker.Stop()
@@ -162,6 +163,7 @@ func (r *Registry) monitor(ctx context.Context, index int) {
 	}
 }
 
+// probe bounds one health request independently of the polling interval.
 func (r *Registry) probe(ctx context.Context, healthURL string) bool {
 	ctx, cancel := context.WithTimeout(ctx, r.options.Timeout)
 	defer cancel()
@@ -182,6 +184,7 @@ func (r *Registry) probe(ctx context.Context, healthURL string) bool {
 	return response.StatusCode == http.StatusOK
 }
 
+// record applies consecutive probe thresholds before publishing a health transition.
 func (r *Registry) record(index int, healthy bool) {
 	r.mu.Lock()
 

@@ -129,6 +129,7 @@ const usageInsert = `
 		    EXCLUDED.prompt_tokens, EXCLUDED.completion_tokens, EXCLUDED.observed_sse_chunks,
 		    EXCLUDED.ttft_ms, EXCLUDED.total_ms, EXCLUDED.http_status, EXCLUDED.status, EXCLUDED.created_at, EXCLUDED.recovered)`
 
+// usageArgs keeps single writes and batch inserts in the same parameter order.
 func usageArgs(record Usage) []any {
 	var ttft *float64
 

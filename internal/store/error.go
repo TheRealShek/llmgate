@@ -25,6 +25,11 @@ type databaseError struct {
 	cause    error
 }
 
-func (e *databaseError) Error() string        { return e.category.Error() }
-func (e *databaseError) Unwrap() error        { return e.cause }
+// Error returns only the safe database category.
+func (e *databaseError) Error() string { return e.category.Error() }
+
+// Unwrap preserves the underlying cause for error inspection.
+func (e *databaseError) Unwrap() error { return e.cause }
+
+// Is matches the public failure category.
 func (e *databaseError) Is(target error) bool { return target == e.category }

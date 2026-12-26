@@ -27,6 +27,7 @@ type chatHandler struct {
 	streamErrorTimeout time.Duration
 }
 
+// ServeHTTP validates one client payload before passing it to the attempt loop.
 func (h *chatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The OpenAI chat completions API requires JSON payloads.
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -47,8 +48,7 @@ func (h *chatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	body, err := io.ReadAll(limited)
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeChatError(
 				w,
 				http.StatusRequestEntityTooLarge,
@@ -124,6 +124,7 @@ func parseChatRequest(body []byte) (chatRequest, error) {
 	return chatRequest{fields: fields, stream: stream}, nil
 }
 
+// limitChatTokens preserves a valid explicit cap and supplies the default when absent.
 func limitChatTokens(body []byte, fields map[string]json.RawMessage, limit int64) ([]byte, error) {
 	if limit == 0 {
 		return body, nil
@@ -173,11 +174,11 @@ func writeChatError(w http.ResponseWriter, status int, message, code string) {
 	})
 }
 
+// writeQuotaError exposes a retry delay only for an exhausted daily budget.
 func writeQuotaError(w http.ResponseWriter, err error) {
 	w.Header().Set("Cache-Control", "no-store")
 
-	var exhausted *quota.Exhausted
-	if errors.As(err, &exhausted) {
+	if exhausted, ok := errors.AsType[*quota.Exhausted](err); ok {
 		seconds := int64(exhausted.RetryAfter / time.Second)
 		if exhausted.RetryAfter%time.Second != 0 {
 			seconds++
@@ -201,6 +202,7 @@ func writeQuotaError(w http.ResponseWriter, err error) {
 	})
 }
 
+// writeAdmissionError maps queue and routing failures to public API errors.
 func writeAdmissionError(w http.ResponseWriter, err error) {
 	w.Header().Set("Cache-Control", "no-store")
 

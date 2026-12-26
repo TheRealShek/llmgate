@@ -71,6 +71,7 @@ func (c *Counter) Count(ctx context.Context, body []byte) (int64, error) {
 	return int64(len(*tokenized.Tokens)), nil
 }
 
+// post sends a counting request under the caller’s deadline and bounds the reply.
 func (c *Counter) post(ctx context.Context, path string, body []byte, result any) error {
 	if c == nil || c.transport == nil || c.target.Host == "" || c.maxBytes <= 0 {
 		return fmt.Errorf("configure prompt counter: %w", ErrUnavailable)
@@ -91,6 +92,7 @@ func (c *Counter) post(ctx context.Context, path string, body []byte, result any
 	}
 	defer response.Body.Close()
 
+	// Separate backend outages from rejected counting requests.
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		if response.StatusCode >= 500 && response.StatusCode < 600 {
 			return fmt.Errorf("prompt count response HTTP %d: %w: %w", response.StatusCode, ErrCountingBackendUnavailable, ErrUnavailable)
@@ -103,6 +105,7 @@ func (c *Counter) post(ctx context.Context, path string, body []byte, result any
 		return fmt.Errorf("prompt count response: %w", ErrUnavailable)
 	}
 
+	// Read one extra byte to distinguish an exact fit from a truncated reply.
 	data, err := io.ReadAll(io.LimitReader(response.Body, c.maxBytes+1))
 	if err != nil {
 		return fmt.Errorf("read prompt count response: %w: %w", ErrCountingBackendUnavailable, ErrUnavailable)

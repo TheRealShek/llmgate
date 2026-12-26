@@ -911,3 +911,36 @@ generations. Do not cancel active requests when a circuit opens. Interrupt queue
 slot grant to cover races. They may move under the shared failover budget. The [architecture](architecture.md#circuit-breakers)
 owns failure classification and cleanup; [configuration](manual-testing.md#configuration)
 owns thresholds and cooldown defaults. Deployed chaos measurements remain pending.
+
+## Go open-loop eval foundation
+
+Build the new open-loop evaluation harness in Go (`cmd/eval` and
+`internal/eval`) using only the Go standard library, while keeping the existing
+Python scripts under `bench/` untouched for historical reproduction.
+
+Go enforces hard wall-clock cancellation across DNS, dial, headers, partial
+lines, and endlessly trickling streams through `context.WithDeadline`, handles
+concurrent arrivals without GIL contention, and ships `net/http/httptest` and
+`go test -race` in the same root module with zero new dependencies. Keeping
+`internal/eval` free of gateway package imports ensures the harness measures the
+gateway independently rather than mirroring its parsing bugs. The production
+gateway `Dockerfile` builds only `./cmd/gateway`.
+
+Split evaluation into three decoupled stages over versioned JSON/JSONL files:
+
+1. **Schedule and body-free projection** (`project`): materialize requests with
+   timeline intervals, caller deadlines, and opaque workload/prefix labels; hash
+   the exact schedule bytes (`schedule_sha256`) and strip request bodies for
+   shareable offline re-scoring.
+2. **Open-loop runner** (`run`): pre-resolve DNS, pre-start bounded workers with
+   explicit idle-worker admission (zero hidden queue), prevent automatic POST
+   replay on dropped connections, default to `new_connection` (with `keep_alive`
+   available), keep API keys out of all artifacts, enforce a single monotonic
+   drain deadline, and record integer nanosecond offsets plus separate `usage`
+   and `timings` fields.
+3. **Offline scorer** (`score`): validate artifact integrity, generator validity,
+   and experiment acceptance as three independent verdicts with zero network or
+   model calls. Client-only runs report `fail` when integrity, generator bounds,
+   key limits, or configured caller targets fail, and `insufficient_evidence`
+   when those checks pass without backend queue-depth, slot, and recovery
+   evidence.

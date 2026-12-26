@@ -193,9 +193,11 @@ five streams break and ten answers arrive late. The other 65 finish on time.
 That’s **65% served on time** and **3.25 useful replies per second** (goodput).
 If we only timed the 75 complete answers, we’d miss a quarter of the workload.
 
-Start with single-answer text requests. Use these rules in the runner before
-trusting a comparison. The [current runner](../bench/single_stream.py) checks
-for text and `[DONE]` but doesn’t enforce every rule yet.
+Start with single-answer text requests. Enforce these rules in the
+[open-loop eval runner and offline scorer](../cmd/eval/main.go) before trusting
+a comparison. The historical closed-loop script
+[`bench/single_stream.py`](../bench/single_stream.py) checks for text and
+`[DONE]` only and remains unchanged for earlier baselines.
 
 | What the client sees | How we score it |
 | --- | --- |
@@ -457,10 +459,12 @@ tests or report support the whole phase.
 - [x] Run [concurrent mixed-backend requests](benchmarks.md#two-client-mixed-gpucpu-check-on-october-29-2026)
   and [kill a backend with queued work](benchmarks.md#queued-backend-death-check-on-october-29-2026)
   with and without a reachable alternate.
-- [ ] Add scheduled arrivals to the existing runner. Use a slow test server
-  to verify start times, bounded workers and missed-start accounting.
-- [ ] Verify the [scoring rules](#what-counts-as-success) against hand-scored
-  fixtures and reproduce the report from saved rows.
+- [x] Add an open-loop scheduled-arrival runner ([`cmd/eval`](../cmd/eval/main.go)
+  and [`internal/eval`](../internal/eval/runner.go)). Offline `httptest` tests
+  verify start times, bounded workers, missed-start accounting, and drain
+  cancellation. Historical scripts under `bench/` remain unchanged.
+- [x] Verify the [scoring rules](#what-counts-as-success) against hand-scored
+  fixtures and reproduce the report offline from saved manifest/JSONL rows.
 - [ ] Replay the two callers alone and together. Run the [capacity experiment](#proposed-capacity-experiment)
   and choose a queue bound from measured waiting and timely completions.
 - [ ] Add rate-limit and backend health metrics, Prometheus scraping and

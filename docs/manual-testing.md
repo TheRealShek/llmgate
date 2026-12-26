@@ -1592,6 +1592,45 @@ Oversized chat bodies return `413`, invalid JSON returns `400`, and unsupported
 content types return `415`. Duration settings accept Go values such as `500ms`
 or `30s` and must be positive.
 
+## Open-loop eval runner and offline scorer
+
+The new Go eval CLI (`cmd/eval`) replays frozen schedules without mutating
+historical Python scripts in `bench/`. Generate a body-free scoring projection
+from the example two-caller schedule:
+
+```sh
+go run ./cmd/eval project \
+  -schedule bench/schedules/two-caller-example.schedule.json \
+  -out bench/schedules/two-caller-example.projection.json
+```
+
+Run the schedule against a gateway (reads Bearer key from `LLMGATE_API_KEY` by
+default and never writes the key to output files):
+
+```sh
+LLMGATE_API_KEY="$API_KEY" go run ./cmd/eval run \
+  -schedule bench/schedules/two-caller-example.schedule.json \
+  -target http://127.0.0.1:8080 \
+  -out bench/results/example-run \
+  -max-workers 8 \
+  -connection-policy new_connection
+```
+
+Score saved artifacts offline with zero network or model calls (use `-format json`
+for machine-readable output):
+
+```sh
+go run ./cmd/eval score \
+  -projection bench/schedules/two-caller-example.projection.json \
+  -manifest bench/results/example-run/manifest.json \
+  -results bench/results/example-run/results.jsonl
+```
+
+Client-only runs report `fail` when integrity, generator bounds, key limits, or
+configured caller on-time targets fail. When those pass, acceptance reports
+`insufficient_evidence` until backend queue-depth, slot, and recovery evidence
+are captured alongside the run.
+
 ## Automated tests
 
 For the full Go test suite:

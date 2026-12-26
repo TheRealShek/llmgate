@@ -1,0 +1,656 @@
+package eval
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	chatCompletionsPath = "/v1/chat/completions"
+
+	defaultDialTimeout = 5 * time.Second
+	defaultTLSTimeout  = 5 * time.Second
+)
+
+// RunConfig configures one open-loop evaluation execution against a single target.
+type RunConfig struct {
+	TargetURL        string
+	APIKey           string
+	ConnectionPolicy string
+	MaxWorkers       int
+	RunID            string
+	RepeatID         string
+	Policy           string
+	ExecutionOrder   int
+	ColdWarmState    string
+	ResetEvidence    string
+	ModelRevision    string
+	CodeRevision     string
+	TemplateRevision string
+	Limits           ParseLimits
+	OutputDir        string
+
+	// beforeRequestDo is a package-private hook used by tests to inject post-admission delays.
+	beforeRequestDo func(id string)
+}
+
+// RunResult returns the manifest and rows produced by Run.
+type RunResult struct {
+	Manifest Manifest
+	Rows     []ResultRow
+}
+
+// NormalizeAndValidate validates runner settings and fills default values.
+func (c *RunConfig) NormalizeAndValidate() (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(c.TargetURL))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return nil, fmt.Errorf("%w: target_url must be a valid http or https URL", ErrInvalidConfig)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return nil, fmt.Errorf("%w: unsupported target scheme %q", ErrInvalidConfig, parsed.Scheme)
+	}
+	if parsed.User != nil {
+		return nil, fmt.Errorf("%w: target_url must not contain credentials", ErrInvalidConfig)
+	}
+
+	// Build request URLs from scheme and host only so unexpected paths or queries cannot leak.
+	baseURL := &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
+
+	if c.ConnectionPolicy == "" {
+		c.ConnectionPolicy = ConnectionPolicyNewConnection
+	}
+	if c.ConnectionPolicy != ConnectionPolicyNewConnection && c.ConnectionPolicy != ConnectionPolicyKeepAlive {
+		return nil, fmt.Errorf("%w: unsupported connection_policy %q", ErrInvalidConfig, c.ConnectionPolicy)
+	}
+	if c.MaxWorkers <= 0 {
+		return nil, fmt.Errorf("%w: max_workers must be positive", ErrInvalidConfig)
+	}
+	if c.APIKey != "" && c.APIKey != strings.TrimSpace(c.APIKey) {
+		return nil, fmt.Errorf("%w: api_key must not have leading or trailing whitespace", ErrInvalidConfig)
+	}
+	if c.RunID == "" {
+		c.RunID = newRunID()
+	}
+	c.Limits = c.Limits.normalize()
+
+	return baseURL, nil
+}
+
+// Run executes schedule against a single target using bounded pre-started workers and a monotonic clock.
+// When OutputDir is set, manifest.json and results.jsonl are written atomically before returning.
+func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunConfig) (RunResult, error) {
+	// Phase 1: validate schedule and config, pre-resolve DNS, and build the HTTP client.
+	if err := schedule.Validate(); err != nil {
+		return RunResult{}, err
+	}
+	baseURL, err := cfg.NormalizeAndValidate()
+	if err != nil {
+		return RunResult{}, err
+	}
+
+	endpointURL := baseURL.ResolveReference(&url.URL{Path: chatCompletionsPath}).String()
+	warmupSHA := WarmupDigest(schedule.Warmup)
+
+	transport, err := newEvalTransport(ctx, baseURL, cfg.ConnectionPolicy, cfg.MaxWorkers)
+	if err != nil {
+		return RunResult{}, err
+	}
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	startedAtUTC := time.Now().UTC()
+	manifest := Manifest{
+		ResultSchemaVersion: ResultSchemaVersion,
+		ScoringRuleVersion:  ScoringRuleVersion,
+		RunID:               cfg.RunID,
+		ExperimentID:        schedule.ExperimentID,
+		RepeatID:            cfg.RepeatID,
+		Policy:              cfg.Policy,
+		ExecutionOrder:      cfg.ExecutionOrder,
+		Split:               schedule.Split,
+		Seed:                schedule.Seed,
+		ScheduleSHA256:      scheduleSHA256,
+		WarmupSHA256:        warmupSHA,
+		WarmupCount:         len(schedule.Warmup),
+		TargetURL:           baseURL.String(),
+		ConnectionPolicy:    cfg.ConnectionPolicy,
+		MaxWorkers:          cfg.MaxWorkers,
+		MeasuredWindowMS:    schedule.MeasuredWindowMS,
+		DrainTimeoutMS:      schedule.DrainTimeoutMS,
+		MaxStartDelayMS:     schedule.MaxStartDelayMS,
+		ColdWarmState:       cfg.ColdWarmState,
+		ResetEvidence:       cfg.ResetEvidence,
+		ModelRevision:       cfg.ModelRevision,
+		CodeRevision:        cfg.CodeRevision,
+		TemplateRevision:    cfg.TemplateRevision,
+		StartedAtUTC:        startedAtUTC.Format(time.RFC3339Nano),
+		ScheduledCount:      len(schedule.Requests),
+	}
+
+	// Phase 2: complete warm-up requests sequentially before establishing t0.
+	if err := runWarmup(ctx, client, endpointURL, cfg, schedule.Warmup); err != nil {
+		manifest.FinishedAtUTC = time.Now().UTC().Format(time.RFC3339Nano)
+		manifest.ForcedTermination = ctx.Err() != nil
+		warmupErr := fmt.Errorf("%w: %w", ErrWarmupFailed, err)
+		if cfg.OutputDir != "" {
+			if writeErr := WriteJSON(filepath.Join(cfg.OutputDir, "manifest.json"), manifest); writeErr != nil {
+				return RunResult{Manifest: manifest}, errors.Join(warmupErr, fmt.Errorf("write failed warmup manifest: %w", writeErr))
+			}
+		}
+		return RunResult{Manifest: manifest}, warmupErr
+	}
+	manifest.WarmupCompleted = true
+
+	// Phase 3: prepare dispatch order, pre-encoded payloads, and pre-started workers with zero queue.
+	plan := buildDispatchPlan(schedule.Requests)
+	rows := make([]ResultRow, len(schedule.Requests))
+
+	var activeWorkers atomic.Int64
+	var peakWorkers atomic.Int64
+	var t0 time.Time
+	drainCutoffNS := (schedule.MeasuredWindowMS + schedule.DrainTimeoutMS) * msToNS
+	var runCtx context.Context
+	var cancelRun context.CancelFunc
+
+	idle := make(chan chan dispatchJob, cfg.MaxWorkers)
+	workerChans := make([]chan dispatchJob, cfg.MaxWorkers)
+	var wg sync.WaitGroup
+	wg.Add(cfg.MaxWorkers)
+	for i := range cfg.MaxWorkers {
+		ch := make(chan dispatchJob)
+		workerChans[i] = ch
+		go func(jobCh chan dispatchJob) {
+			defer wg.Done()
+			for {
+				idle <- jobCh
+				job, ok := <-jobCh
+				if !ok {
+					return
+				}
+
+				cur := activeWorkers.Add(1)
+				updateMax(&peakWorkers, cur)
+
+				rows[job.index] = executeRequest(runCtx, client, endpointURL, cfg, t0, drainCutoffNS, job)
+				activeWorkers.Add(-1)
+			}
+		}(ch)
+	}
+
+	// Drain all distinct workers once before starting t0 so no worker lags behind spawn.
+	ready := make([]chan dispatchJob, cfg.MaxWorkers)
+	for i := range cfg.MaxWorkers {
+		ready[i] = <-idle
+	}
+	for _, ch := range ready {
+		idle <- ch
+	}
+
+	// time.Now captures a monotonic clock reading shared across all relative offsets.
+	t0 = time.Now()
+	drainDeadline := t0.Add(time.Duration(drainCutoffNS))
+	runCtx, cancelRun = context.WithDeadline(ctx, drainDeadline)
+	defer cancelRun()
+
+	// Phase 4: dispatch arrivals from monotonic t0 without buffering or catch-up bursts.
+	maxStartDelayNS := schedule.MaxStartDelayMS * msToNS
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
+	for _, entry := range plan {
+		req := schedule.Requests[entry.index]
+		scheduledNS := req.ArrivalMS * msToNS
+		scheduledAt := t0.Add(time.Duration(scheduledNS))
+
+		waitDuration := scheduledAt.Sub(time.Now())
+		if waitDuration > 0 {
+			if timer == nil {
+				timer = time.NewTimer(waitDuration)
+			} else {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(waitDuration)
+			}
+
+			select {
+			case <-timer.C:
+			case <-runCtx.Done():
+			}
+		}
+
+		if runCtx.Err() != nil {
+			reason := MissedStartSchedulerLate
+			if ctx.Err() != nil || errors.Is(runCtx.Err(), context.Canceled) {
+				reason = MissedStartRunCanceled
+			}
+			rows[entry.index] = missedStartRow(cfg.RunID, req, scheduledNS, reason)
+			continue
+		}
+
+		dispatchNS := time.Since(t0).Nanoseconds()
+		if dispatchNS-scheduledNS > maxStartDelayNS {
+			rows[entry.index] = missedStartRow(cfg.RunID, req, scheduledNS, MissedStartSchedulerLate)
+			continue
+		}
+
+		select {
+		case workerCh := <-idle:
+			workerCh <- dispatchJob{
+				index:       entry.index,
+				req:         req,
+				scheduledNS: scheduledNS,
+				dispatchNS:  dispatchNS,
+			}
+		default:
+			rows[entry.index] = missedStartRow(cfg.RunID, req, scheduledNS, MissedStartWorkerExhausted)
+		}
+	}
+
+	// Phase 5: close worker channels after waiting for every in-flight request to finish or hit drainDeadline.
+	for _, ch := range workerChans {
+		close(ch)
+	}
+	wg.Wait()
+
+	manifest.FinishedAtUTC = time.Now().UTC().Format(time.RFC3339Nano)
+	manifest.PeakActiveWorkers = int(peakWorkers.Load())
+	manifest.ForcedTermination = ctx.Err() != nil
+	manifest.ResultCount = len(rows)
+	jsonlBytes, err := MarshalJSONL(rows)
+	if err != nil {
+		return RunResult{Manifest: manifest, Rows: rows}, err
+	}
+	manifest.ResultsSHA256 = SHA256Hex(jsonlBytes)
+
+	if cfg.OutputDir != "" {
+		if err := writeFileAtomically(filepath.Join(cfg.OutputDir, "results.jsonl"), jsonlBytes); err != nil {
+			return RunResult{Manifest: manifest, Rows: rows}, err
+		}
+		if err := WriteJSON(filepath.Join(cfg.OutputDir, "manifest.json"), manifest); err != nil {
+			return RunResult{Manifest: manifest, Rows: rows}, err
+		}
+	}
+
+	return RunResult{Manifest: manifest, Rows: rows}, nil
+}
+
+type dispatchEntry struct {
+	index     int
+	arrivalMS int64
+}
+
+type dispatchJob struct {
+	index       int
+	req         ScheduledRequest
+	scheduledNS int64
+	dispatchNS  int64
+}
+
+// buildDispatchPlan sorts indices by arrival time while keeping schedule order for ties.
+func buildDispatchPlan(requests []ScheduledRequest) []dispatchEntry {
+	plan := make([]dispatchEntry, len(requests))
+	for i, req := range requests {
+		plan[i] = dispatchEntry{index: i, arrivalMS: req.ArrivalMS}
+	}
+	slices.SortStableFunc(plan, func(a, b dispatchEntry) int {
+		if a.arrivalMS < b.arrivalMS {
+			return -1
+		}
+		if a.arrivalMS > b.arrivalMS {
+			return 1
+		}
+		return 0
+	})
+
+	return plan
+}
+
+// newEvalTransport pre-resolves the target host before t0 while preserving TLS ServerName.
+func newEvalTransport(ctx context.Context, baseURL *url.URL, policy string, maxWorkers int) (*http.Transport, error) {
+	host := baseURL.Hostname()
+	port := baseURL.Port()
+	if port == "" {
+		if baseURL.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+
+	dialAddr := net.JoinHostPort(host, port)
+	if net.ParseIP(host) == nil {
+		resolver := &net.Resolver{}
+		resolveCtx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
+		addrs, err := resolver.LookupHost(resolveCtx, host)
+		cancel()
+		if err != nil || len(addrs) == 0 {
+			return nil, fmt.Errorf("%w: resolve target host %q: %v", ErrInvalidConfig, host, err)
+		}
+		dialAddr = net.JoinHostPort(addrs[0], port)
+	}
+
+	dialer := &net.Dialer{
+		Timeout:   defaultDialTimeout,
+		KeepAlive: 30 * time.Second,
+	}
+
+	return &http.Transport{
+		DialContext: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(dialCtx, network, dialAddr)
+		},
+		TLSHandshakeTimeout: defaultTLSTimeout,
+		DisableKeepAlives:   policy == ConnectionPolicyNewConnection,
+		MaxIdleConns:        maxWorkers,
+		MaxIdleConnsPerHost: maxWorkers,
+		MaxConnsPerHost:     maxWorkers,
+		ForceAttemptHTTP2:   false,
+	}, nil
+}
+
+// runWarmup executes warm-up requests sequentially before the measured timeline starts.
+func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg RunConfig, warmup []WarmupRequest) error {
+	for _, w := range warmup {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		reqCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		httpReq, err := newChatRequest(reqCtx, endpointURL, cfg.APIKey, w.Payload)
+		if err != nil {
+			cancel()
+			return fmt.Errorf("warmup %q build request: %w", w.ID, err)
+		}
+
+		resp, err := client.Do(httpReq)
+		if err != nil {
+			kind := classifyTransportErr(reqCtx, err)
+			cancel()
+			return fmt.Errorf("warmup %q request failed: %s", w.ID, kind)
+		}
+
+		stream, _ := parsePayloadStream(w.Payload)
+		var parsed ParsedResponse
+		if resp.StatusCode == http.StatusOK {
+			if stream {
+				parsed = ParseSSEResponse(reqCtx, resp.Body, cfg.Limits, func() int64 { return 0 })
+			} else {
+				parsed = ParseJSONResponse(reqCtx, resp.Body, cfg.Limits)
+			}
+		}
+		_ = resp.Body.Close()
+		cancel()
+
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("warmup %q returned HTTP %d", w.ID, resp.StatusCode)
+		}
+		if parsed.ClientStatus != ClientStatusOK {
+			return fmt.Errorf("warmup %q failed: %s (%s)", w.ID, parsed.ClientStatus, parsed.ProtocolErrorKind)
+		}
+	}
+
+	return nil
+}
+
+// executeRequest sends one POST without automatic replay and captures exact monotonic offsets.
+func executeRequest(ctx context.Context, client *http.Client, endpointURL string, cfg RunConfig, t0 time.Time, drainCutoffNS int64, job dispatchJob) ResultRow {
+	row := ResultRow{
+		RunID:        cfg.RunID,
+		ID:           job.req.ID,
+		Caller:       job.req.Caller,
+		IntervalID:   job.req.IntervalID,
+		Workload:     job.req.Workload,
+		PrefixID:     job.req.PrefixID,
+		PassageGroup: job.req.PassageGroup,
+		Stream:       job.req.Stream,
+		ScheduledNS:  job.scheduledNS,
+		DispatchNS:   ptrInt64(job.dispatchNS),
+	}
+
+	if cfg.beforeRequestDo != nil {
+		cfg.beforeRequestDo(job.req.ID)
+	}
+
+	httpReq, err := newChatRequest(ctx, endpointURL, cfg.APIKey, job.req.Payload)
+	if err != nil {
+		endNS := time.Since(t0).Nanoseconds()
+		row.ActualStartNS = ptrInt64(endNS)
+		row.StartLagNS = ptrInt64(endNS - job.scheduledNS)
+		row.EndNS = ptrInt64(endNS)
+		row.ClientStatus = ClientStatusTransportError
+		row.TransportErrorKind = "build_request_error"
+		return row
+	}
+
+	actualStartNS := time.Since(t0).Nanoseconds()
+	row.ActualStartNS = ptrInt64(actualStartNS)
+	row.StartLagNS = ptrInt64(actualStartNS - job.scheduledNS)
+
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		endNS := time.Since(t0).Nanoseconds()
+		row.EndNS = ptrInt64(max(endNS, actualStartNS))
+		kind := classifyTransportErr(ctx, err)
+		row.TransportErrorKind = kind
+		switch kind {
+		case "deadline_exceeded":
+			row.ClientStatus = ClientStatusTimeout
+		case "canceled":
+			row.ClientStatus = ClientStatusCanceled
+		default:
+			row.ClientStatus = ClientStatusTransportError
+		}
+		return row
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	status := resp.StatusCode
+	row.HTTPStatus = &status
+	row.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey)
+	row.RetryAfter = sanitizeRetryAfter(resp.Header.Get("Retry-After"), cfg.APIKey)
+
+	if status != http.StatusOK {
+		row.ErrorCode = redactIfSecret(ParseErrorCode(resp.Body, cfg.Limits.MaxErrorBodyBytes), cfg.APIKey)
+		endNS := time.Since(t0).Nanoseconds()
+		row.EndNS = ptrInt64(max(endNS, actualStartNS))
+
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			row.ClientStatus = ClientStatusTimeout
+			row.TransportErrorKind = "deadline_exceeded"
+		} else if errors.Is(ctx.Err(), context.Canceled) {
+			row.ClientStatus = ClientStatusCanceled
+			row.TransportErrorKind = "canceled"
+		} else {
+			row.ClientStatus = ClientStatusHTTPError
+		}
+		return row
+	}
+
+	var parsed ParsedResponse
+	if job.req.Stream {
+		parsed = ParseSSEResponse(ctx, resp.Body, cfg.Limits, func() int64 {
+			return max(time.Since(t0).Nanoseconds(), actualStartNS)
+		})
+	} else {
+		parsed = ParseJSONResponse(ctx, resp.Body, cfg.Limits)
+	}
+
+	endNS := time.Since(t0).Nanoseconds()
+	if parsed.LastTextNS != nil && endNS < *parsed.LastTextNS {
+		endNS = *parsed.LastTextNS
+	}
+	row.EndNS = ptrInt64(max(endNS, actualStartNS))
+	row.ClientStatus = parsed.ClientStatus
+	row.ProtocolErrorKind = parsed.ProtocolErrorKind
+	row.TransportErrorKind = parsed.TransportErrorKind
+	row.ErrorCode = redactIfSecret(parsed.ErrorCode, cfg.APIKey)
+	row.FinishReason = redactIfSecret(parsed.FinishReason, cfg.APIKey)
+	row.SawDone = parsed.SawDone
+	row.SawNonemptyText = parsed.SawNonemptyText
+	row.SawTerminalError = parsed.SawTerminalError
+	row.FirstTextNS = parsed.FirstTextNS
+	row.LastTextNS = parsed.LastTextNS
+	row.ContentEventCount = parsed.ContentEventCount
+	row.MaxContentGapNS = parsed.MaxContentGapNS
+	row.PromptTokens = parsed.PromptTokens
+	row.CompletionTokens = parsed.CompletionTokens
+	row.Timings = parsed.Timings
+	row.ResponseBytes = parsed.ResponseBytes
+
+	// A buffered response that finishes parsing after the drain cutoff must be recorded as timed out.
+	if row.ClientStatus == ClientStatusOK && *row.EndNS > drainCutoffNS {
+		row.ClientStatus = ClientStatusTimeout
+		row.TransportErrorKind = "deadline_exceeded"
+	}
+
+	return row
+}
+
+// noReplayBody hides Seek/GetBody so net/http cannot silently replay a POST on a stale connection.
+type noReplayBody struct {
+	r io.Reader
+}
+
+func (b noReplayBody) Read(p []byte) (int, error) { return b.r.Read(p) }
+func (noReplayBody) Close() error                 { return nil }
+
+func newChatRequest(ctx context.Context, endpointURL, apiKey string, payload []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, noReplayBody{r: bytes.NewReader(payload)})
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = int64(len(payload))
+	req.GetBody = nil
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+
+	return req, nil
+}
+
+func missedStartRow(runID string, req ScheduledRequest, scheduledNS int64, reason string) ResultRow {
+	return ResultRow{
+		RunID:             runID,
+		ID:                req.ID,
+		Caller:            req.Caller,
+		IntervalID:        req.IntervalID,
+		Workload:          req.Workload,
+		PrefixID:          req.PrefixID,
+		PassageGroup:      req.PassageGroup,
+		Stream:            req.Stream,
+		ScheduledNS:       scheduledNS,
+		ClientStatus:      ClientStatusMissedStart,
+		MissedStartReason: reason,
+	}
+}
+
+func classifyTransportErr(ctx context.Context, err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "deadline_exceeded"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return "canceled"
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "network_timeout"
+	}
+
+	return "transport_error"
+}
+
+func redactIfSecret(value, apiKey string) string {
+	if value == "" {
+		return ""
+	}
+	if apiKey != "" && strings.Contains(value, apiKey) {
+		return ""
+	}
+
+	return value
+}
+
+func sanitizeRequestID(value, apiKey string) string {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 128 {
+		return ""
+	}
+	if apiKey != "" && strings.Contains(value, apiKey) {
+		return ""
+	}
+	for _, r := range value {
+		isLower := r >= 'a' && r <= 'z'
+		isUpper := r >= 'A' && r <= 'Z'
+		isDigit := r >= '0' && r <= '9'
+		if !isLower && !isUpper && !isDigit && r != '_' && r != '-' && r != '.' && r != ':' {
+			return ""
+		}
+	}
+
+	return value
+}
+
+func sanitizeRetryAfter(value, apiKey string) string {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 64 {
+		return ""
+	}
+	if apiKey != "" && strings.Contains(value, apiKey) {
+		return ""
+	}
+	if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= 0 {
+		return value
+	}
+	if _, err := http.ParseTime(value); err == nil {
+		return value
+	}
+
+	return ""
+}
+
+func updateMax(target *atomic.Int64, value int64) {
+	for {
+		cur := target.Load()
+		if value <= cur || target.CompareAndSwap(cur, value) {
+			return
+		}
+	}
+}
+
+func ptrInt64(v int64) *int64 { return &v }
+
+func newRunID() string {
+	var raw [4]byte
+	_, _ = rand.Read(raw[:])
+	return strconv.FormatInt(time.Now().UTC().UnixNano(), 36) + "-" + hex.EncodeToString(raw[:])
+}

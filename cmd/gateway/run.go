@@ -24,6 +24,7 @@ import (
 	"github.com/therealshek/llmgate/internal/usage"
 )
 
+// run owns the command or server lifetime, including shutdown of shared dependencies.
 func run(ctx context.Context) error {
 	// When CLI arguments are supplied, execute the one-off admin utility (such as
 	// key generation) and exit. Running with no arguments starts the HTTP gateway server.

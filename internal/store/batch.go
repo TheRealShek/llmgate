@@ -16,6 +16,7 @@ type AccountingRecord struct {
 // RecordBatch pipelines inserts inside one synchronous transaction.
 // An empty batch checks database availability without creating a transaction.
 func (s *UsageStore) RecordBatch(ctx context.Context, records []AccountingRecord) error {
+	// Reject mismatched admission and outcome identities before opening a transaction.
 	for _, record := range records {
 		if !record.Admission.Valid() {
 			return fmt.Errorf("validate accounting batch admission: %w", ErrInvalidAdmission)
@@ -39,6 +40,7 @@ func (s *UsageStore) RecordBatch(ctx context.Context, records []AccountingRecord
 		return s.pool.Ping(ctx)
 	}
 
+	// Keep all rows in one durable transaction.
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin accounting batch: %w", err)
@@ -58,6 +60,7 @@ func (s *UsageStore) RecordBatch(ctx context.Context, records []AccountingRecord
 		}
 	}
 
+	// Check every result before committing the batch.
 	results := tx.SendBatch(ctx, batch)
 	defer func() { _ = results.Close() }()
 

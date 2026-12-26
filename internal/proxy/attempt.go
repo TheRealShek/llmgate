@@ -43,6 +43,7 @@ type attemptBody struct {
 	attempt *Attempt
 }
 
+// Read records upstream body failures separately from client write errors.
 func (b *attemptBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && err != io.EOF {

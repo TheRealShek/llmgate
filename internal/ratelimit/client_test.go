@@ -83,8 +83,8 @@ func TestRedisStartupDeadline(t *testing.T) {
 		t.Fatal("Redis startup exceeded its bounded deadline")
 	}
 
-	var timeout net.Error
-	if !errors.As(err, &timeout) || !timeout.Timeout() {
+	timeout, ok := errors.AsType[net.Error](err)
+	if !ok || !timeout.Timeout() {
 		t.Fatal("private timeout cause was not preserved", err)
 	}
 }

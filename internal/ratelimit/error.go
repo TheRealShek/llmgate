@@ -19,6 +19,11 @@ type redisError struct {
 	cause    error
 }
 
-func (e *redisError) Error() string        { return e.category.Error() }
-func (e *redisError) Unwrap() error        { return e.cause }
+// Error returns only the safe Redis category.
+func (e *redisError) Error() string { return e.category.Error() }
+
+// Unwrap preserves the underlying cause for error inspection.
+func (e *redisError) Unwrap() error { return e.cause }
+
+// Is matches the public failure category.
 func (e *redisError) Is(target error) bool { return target == e.category }

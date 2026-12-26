@@ -65,6 +65,7 @@ func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadat
 		return nil, ErrUnavailable
 	}
 
+	// Keep the original arrival time unless this attempt has its own start.
 	started := metadata.StartedAt
 	if started.IsZero() {
 		started = requestlog.Started(request.Context())
@@ -83,6 +84,7 @@ func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadat
 		return nil, ErrUnavailable
 	}
 
+	// Give a second selection a distinct durable identity.
 	if metadata.Attempt == 2 {
 		id += ":attempt-2"
 	}
@@ -100,6 +102,7 @@ func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadat
 		return nil, ErrUnavailable
 	}
 
+	// Fail closed if the reservation cannot be recorded before inference.
 	admitCtx, cancel := context.WithTimeout(request.Context(), r.options.WriteTimeout)
 	defer cancel()
 
@@ -114,6 +117,7 @@ func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadat
 		return nil, ErrUnavailable
 	}
 
+	// Only admitted attempts receive a response observer.
 	observed := &observer{
 		streaming: metadata.Streaming, maxBytes: r.options.MaxBytes,
 		firstLine: true, first: metadata.FirstData,

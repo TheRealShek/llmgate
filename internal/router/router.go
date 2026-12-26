@@ -4,6 +4,7 @@ package router
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -57,8 +58,10 @@ func New(targets []Target, health Health, options CircuitOptions) *Router {
 	}
 
 	return &Router{
-		targets: append([]Target(nil), targets...), health: health,
-		assigned: make([]int, len(targets)), circuits: circuits,
+		targets:        slices.Clone(targets),
+		health:         health,
+		assigned:       make([]int, len(targets)),
+		circuits:       circuits,
 		circuitOptions: options,
 	}
 }
@@ -88,6 +91,7 @@ func (r *Router) Acquire(ctx context.Context, excluded string, budget *QueueWait
 
 	waitStarted := time.Now()
 
+	// Count the assignment under the selection lock so concurrent callers see it.
 	r.mu.Lock()
 
 	index, unavailable, err := r.choose(true, excluded)
@@ -112,6 +116,7 @@ func (r *Router) Acquire(ctx context.Context, excluded string, budget *QueueWait
 		return r.targets[index].Name, nil, queue.ErrUnavailable
 	}
 
+	// Wait outside the router lock and charge elapsed time to the shared budget.
 	if !budget.initialized {
 		budget.remaining = admission.WaitTimeout()
 		budget.initialized = true
@@ -132,6 +137,7 @@ func (r *Router) Acquire(ctx context.Context, excluded string, budget *QueueWait
 		return r.targets[index].Name, nil, err
 	}
 
+	// A grant may race a circuit opening or a failed health probe.
 	r.mu.Lock()
 	assignment.releaseSlot = release
 	stale := assignment.generation != r.circuits[index].generation
@@ -151,6 +157,7 @@ func (r *Router) Acquire(ctx context.Context, excluded string, budget *QueueWait
 	return r.targets[index].Name, assignment, nil
 }
 
+// choose runs under the router lock and rotates the starting point for ties.
 func (r *Router) choose(bounded bool, excluded string) (int, <-chan struct{}, error) {
 	if r.health == nil {
 		return -1, nil, ErrNoBackend
@@ -162,6 +169,7 @@ func (r *Router) choose(bounded bool, excluded string) (int, <-chan struct{}, er
 
 	healthy := false
 
+	// Compare eligible targets in rotation order.
 	for offset := range r.targets {
 		index := (r.next + offset) % len(r.targets)
 
@@ -188,6 +196,7 @@ func (r *Router) choose(bounded bool, excluded string) (int, <-chan struct{}, er
 		}
 	}
 
+	// Distinguish exhausted capacity from a lack of usable backends.
 	if selected < 0 {
 		if healthy {
 			return -1, nil, queue.ErrFull

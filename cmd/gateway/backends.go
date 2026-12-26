@@ -23,6 +23,7 @@ func loadBackends(getenv func(string) string, slots, capacity int) ([]backendCon
 		return nil, fmt.Errorf("configure backend capacity: requires positive slots and nonnegative queue capacity with representable total")
 	}
 
+	// Preserve the single-server configuration when no list is supplied.
 	raw := getenv("GATEWAY_BACKENDS")
 
 	legacy := getenv("GATEWAY_UPSTREAM_URL")
@@ -47,6 +48,7 @@ func loadBackends(getenv func(string) string, slots, capacity int) ([]backendCon
 		return nil, fmt.Errorf("validate GATEWAY_BACKENDS: exceeds 64 KiB")
 	}
 
+	// Decode exactly one bounded list before applying per-backend overrides.
 	var definitions []struct {
 		Name          string `json:"name"`
 		URL           string `json:"url"`
@@ -65,6 +67,7 @@ func loadBackends(getenv func(string) string, slots, capacity int) ([]backendCon
 		return nil, fmt.Errorf("validate GATEWAY_BACKENDS: requires one array of 1 to 16 backends")
 	}
 
+	// Resolve queue limits and reject duplicate routing identities.
 	targets := make([]backendConfig, 0, len(definitions))
 
 	names := make(map[string]bool, len(definitions))
@@ -115,6 +118,7 @@ func validBackendName(name string) bool {
 	return true
 }
 
+// parseUpstreamURL restricts targets to HTTP origins without embedded credentials.
 func parseUpstreamURL(raw string) (*url.URL, error) {
 	upstream, err := url.Parse(raw)
 	if err != nil {

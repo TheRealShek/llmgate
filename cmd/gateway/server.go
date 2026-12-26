@@ -58,6 +58,7 @@ type requestDrain struct {
 	done    chan struct{}
 }
 
+// track admits requests until shutdown and counts them through handler cleanup.
 func (d *requestDrain) track(next http.Handler) http.Handler {
 	if next == nil {
 		next = http.DefaultServeMux
@@ -96,6 +97,7 @@ func (d *requestDrain) finish() {
 	}
 }
 
+// stop closes admission before checking whether the last handler has returned.
 func (d *requestDrain) stop() {
 	d.mu.Lock()
 	defer d.mu.Unlock()

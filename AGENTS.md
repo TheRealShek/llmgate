@@ -26,7 +26,6 @@ agent present.
 ## Workflow and reviews
 
 - Follow `go-conventions` for all Go code.
-- Do not use the `code-review` skill.
 - Do not commit or push unless Abhishek explicitly requests that action. Completing
   a coding task does not authorize a commit. When a push is requested, push to
   `main` unless instructed otherwise.

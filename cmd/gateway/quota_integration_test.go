@@ -170,8 +170,13 @@ func TestDailyQuotaFlow(t *testing.T) {
 			}
 
 			_ = response.Body.Close()
-			if (err != nil && !tt.aborted) || response.StatusCode != 200 || !bytes.Contains(data, []byte("generated text")) {
+
+			if err != nil || response.StatusCode != 200 || !bytes.Contains(data, []byte("generated text")) {
 				t.Fatal("quota discarded response", response.StatusCode, string(data), err)
+			}
+
+			if (tt.partial || tt.aborted) && !bytes.Contains(data, []byte("event: error\n")) {
+				t.Fatal("interrupted stream missing terminal error")
 			}
 
 			expected := int64(20) + tt.grace/5
@@ -313,7 +318,7 @@ func quotaTestGateway(t *testing.T, address string, grace int64) (*httptest.Serv
 		Authentication: auth.NewAuthenticator(keys, auth.Options{LookupTimeout: time.Second, CacheTTL: time.Minute, CacheCapacity: 16}),
 		RequestLimits:  testRequestLimits(),
 
-		Limits: gateway.ChatLimits{MaxBodyBytes: 1024, MaxTokens: 128},
+		Limits: gateway.ChatLimits{MaxBodyBytes: 1024, MaxTokens: 128, StreamErrorTimeout: time.Second},
 	})
 	public := httptest.NewServer(requestlog.NewHandler(m.Observe(routes), slog.New(slog.NewJSONHandler(io.Discard, nil))))
 	t.Cleanup(public.Close)

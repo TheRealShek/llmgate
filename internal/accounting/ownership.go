@@ -24,7 +24,9 @@ type activeRequest struct {
 }
 
 func (q *Queue) ownerKeys(owner string) []string {
-	keys := append([]string(nil), q.keys...)
+	keys := make([]string, len(q.keys), len(q.keys)+2)
+	copy(keys, q.keys)
+
 	return append(keys, q.options.Namespace+":owner:"+owner, q.options.Namespace+":requests:"+owner)
 }
 
@@ -35,6 +37,7 @@ func (q *Queue) currentOwner() string {
 	return q.owner
 }
 
+// startOwnership publishes the local owner only after Redis accepts its lease.
 func (q *Queue) startOwnership(ctx context.Context) error {
 	owner := rand.Text()
 	if err := q.write(ctx, ownerSource, q.ownerKeys(owner), "create", owner, q.options.LeaseTimeout.Milliseconds()); err != nil {
@@ -48,6 +51,7 @@ func (q *Queue) startOwnership(ctx context.Context) error {
 	return nil
 }
 
+// register ties cancellation to the lease that admitted this attempt.
 func (q *Queue) register(id, owner string, cancel context.CancelFunc) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -67,6 +71,7 @@ func (q *Queue) register(id, owner string, cancel context.CancelFunc) error {
 	return nil
 }
 
+// forget ignores late cleanup from a previous owner.
 func (q *Queue) forget(id, owner string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -76,6 +81,7 @@ func (q *Queue) forget(id, owner string) {
 	}
 }
 
+// loseOwnership detaches the active set before invoking cancellation callbacks.
 func (q *Queue) loseOwnership() {
 	q.mu.Lock()
 	requests := q.active
@@ -88,6 +94,7 @@ func (q *Queue) loseOwnership() {
 	}
 }
 
+// cancelActive snapshots callbacks so cancellation runs outside the queue lock.
 func (q *Queue) cancelActive() {
 	q.mu.Lock()
 
@@ -102,6 +109,7 @@ func (q *Queue) cancelActive() {
 	}
 }
 
+// maintainOwnership renews the lease and stops work that loses its owner.
 func (q *Queue) maintainOwnership(ctx context.Context) {
 	ticker := time.NewTicker(q.options.LeaseTimeout / 3)
 	defer ticker.Stop()
@@ -141,6 +149,7 @@ func (q *Queue) maintainOwnership(ctx context.Context) {
 	}
 }
 
+// recoverExpired prepares interrupted outcomes for a bounded batch from one expired owner.
 func (q *Queue) recoverExpired(ctx context.Context) error {
 	values, err := q.client.Eval(ctx, expiredSource, q.keys, q.options.Namespace, q.options.BatchSize).StringSlice()
 	if err != nil {
@@ -152,14 +161,19 @@ func (q *Queue) recoverExpired(ctx context.Context) error {
 	}
 
 	owner := values[0]
-	args := []any{owner}
+	ids := values[1:]
 
+	args := make([]any, 1, 1+4*len(ids))
+	args[0] = owner
+
+	// Use Redis time for a common recovery timestamp.
 	now, err := q.client.Time(ctx).Result()
 	if err != nil {
 		return ErrUnavailable
 	}
 
-	for _, id := range values[1:] {
+	// Keep the original bytes so Redis can reject a stale recovery write.
+	for _, id := range ids {
 		fields, err := q.client.HMGet(ctx, q.keys[0], "a:"+id, "f:"+id).Result()
 		if err != nil || len(fields) != 2 || fields[0] == nil || fields[1] == nil {
 			return ErrUnavailable
@@ -189,5 +203,6 @@ func (q *Queue) recoverExpired(ctx context.Context) error {
 		args = append(args, id, admission, final, outcome)
 	}
 
+	// Recheck ownership atomically with the outcome updates.
 	return q.write(ctx, recoverSource, q.ownerKeys(owner), args...)
 }

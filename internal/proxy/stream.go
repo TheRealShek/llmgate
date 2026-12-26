@@ -21,6 +21,7 @@ func NewStreamingHandler(
 	idleTimeout time.Duration,
 ) http.Handler {
 	forwarder := newForwarder(target, transport)
+
 	// ReverseProxy copies backend body bytes to the client. Immediate flushing lets
 	// the client receive each copied chunk while backend generation is still running.
 	forwarder.FlushInterval = -1
@@ -33,6 +34,7 @@ type streamHandler struct {
 	idleTimeout time.Duration
 }
 
+// ServeHTTP forwards a validated stream with request-local cancellation.
 func (h *streamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The validated chat request enters from the gateway. Keep client cancellation
 	// and let a stalled upstream read cancel this request without limiting total stream time.
@@ -57,11 +59,13 @@ type idleTransport struct {
 	idleTimeout time.Duration
 }
 
+// RoundTrip wraps the backend body so each read has its own idle deadline.
 func (t *idleTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	response, err := t.base.RoundTrip(r)
 	if err != nil {
 		return response, err
 	}
+
 	// The transport returns backend headers and a body reader. ReverseProxy reads
 	// through this wrapper before flushing those bytes to the gateway client.
 	response.Body = &idleBody{
@@ -79,12 +83,14 @@ type idleBody struct {
 	idleTimeout time.Duration
 }
 
+// Read cancels the upstream request if this read stalls.
 func (b *idleBody) Read(p []byte) (int, error) {
 	finished := make(chan struct{})
 	timer := time.AfterFunc(b.idleTimeout, func() {
 		b.cancel()
 		close(finished)
 	})
+
 	// Stop the timer after every read. If its callback started, wait for completion
 	// so this request never leaves a cancellation callback behind.
 	defer func() {

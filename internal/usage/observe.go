@@ -16,8 +16,10 @@ type responseWriter struct {
 	writeErr error
 }
 
+// Unwrap exposes the original writer to response controllers.
 func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// WriteHeader remembers the first non-informational status for accounting.
 func (w *responseWriter) WriteHeader(status int) {
 	if status >= 200 && w.status == 0 {
 		w.status = status
@@ -26,6 +28,7 @@ func (w *responseWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+// Write feeds only bytes accepted by the downstream writer to the observer.
 func (w *responseWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
@@ -49,6 +52,7 @@ func (w *responseWriter) FlushError() error {
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
+// Flush preserves streaming delivery through the accounting wrapper.
 func (w *responseWriter) Flush() { _ = w.FlushError() }
 
 type observer struct {
@@ -73,6 +77,7 @@ type observer struct {
 	completion *int64
 }
 
+// feed buffers bounded JSON or assembles SSE lines across arbitrary writes.
 func (o *observer) feed(p []byte, at time.Time) {
 	if !o.streaming {
 		if o.overflow {
@@ -115,6 +120,7 @@ func (o *observer) feed(p []byte, at time.Time) {
 	}
 }
 
+// finishLine consumes one SSE field or dispatches the event at a blank line.
 func (o *observer) finishLine(at time.Time) {
 	line := o.line
 	if o.firstLine {
@@ -124,6 +130,7 @@ func (o *observer) finishLine(at time.Time) {
 
 	defer func() { o.line = o.line[:0]; o.lineFull = false }()
 
+	// A truncated line must never be mistaken for an event boundary.
 	if len(line) == 0 && !o.lineFull {
 		o.finishEvent(at)
 		return
@@ -138,6 +145,7 @@ func (o *observer) finishLine(at time.Time) {
 		value = value[1:]
 	}
 
+	// Combine data fields before interpreting the event payload.
 	if bytes.Equal(field, []byte("data")) {
 		if o.hasData && !o.eventFull {
 			if len(o.data) < o.maxBytes {
@@ -160,6 +168,7 @@ func (o *observer) finishLine(at time.Time) {
 	}
 }
 
+// finishEvent distinguishes terminal markers from timed data events.
 func (o *observer) finishEvent(at time.Time) {
 	defer func() {
 		o.data = o.data[:0]
@@ -194,6 +203,7 @@ func (o *observer) finishEvent(at time.Time) {
 	}
 }
 
+// inspectJSON extracts backend errors and usage without retaining response text.
 func (o *observer) inspectJSON(body []byte) {
 	var response struct {
 		Usage json.RawMessage `json:"usage"`

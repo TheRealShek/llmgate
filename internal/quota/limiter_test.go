@@ -191,15 +191,15 @@ func TestPermitAccounting(t *testing.T) {
 		prompt, completion *int64
 		want               int64
 	}{
-		{name: "completed", status: store.UsageCompleted, prompt: ptr(10), completion: ptr(3), want: 13},
-		{name: "zero output", status: store.UsageCompleted, prompt: ptr(10), completion: ptr(0), want: 10},
+		{name: "completed", status: store.UsageCompleted, prompt: new(int64(10)), completion: new(int64(3)), want: 13},
+		{name: "zero output", status: store.UsageCompleted, prompt: new(int64(10)), completion: new(int64(0)), want: 10},
 		{name: "unknown", status: store.UsageCompleted, want: -1},
-		{name: "canceled", status: store.UsageCanceled, prompt: ptr(10), completion: ptr(3), want: -1},
+		{name: "canceled", status: store.UsageCanceled, prompt: new(int64(10)), completion: new(int64(3)), want: -1},
 		{name: "failed", status: store.UsageFailed, want: -1},
 		{name: "interrupted", status: store.UsageInterrupted, want: -1},
-		{name: "undercounted prompt", status: store.UsageCompleted, prompt: ptr(9), completion: ptr(3), want: 30},
-		{name: "excess usage", status: store.UsageCompleted, prompt: ptr(10), completion: ptr(30), want: 40},
-		{name: "overflow", status: store.UsageCompleted, prompt: ptr(maxExact), completion: ptr(1), want: -1},
+		{name: "undercounted prompt", status: store.UsageCompleted, prompt: new(int64(9)), completion: new(int64(3)), want: 30},
+		{name: "excess usage", status: store.UsageCompleted, prompt: new(int64(10)), completion: new(int64(30)), want: 40},
+		{name: "overflow", status: store.UsageCompleted, prompt: new(maxExact), completion: new(int64(1)), want: -1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
@@ -248,8 +248,6 @@ func TestSettlementFailure(t *testing.T) {
 	})
 }
 
-func ptr(n int64) *int64 { return &n }
-
 // TestQuotaConstruction checks absent dependencies and unsafe integer limits fail closed.
 func TestQuotaConstruction(t *testing.T) {
 	for _, limiter := range []*Limiter{nil, NewLimiter(nil, nil, Options{})} {
@@ -275,8 +273,8 @@ func TestQuotaDenial(t *testing.T) {
 		Options{CountTimeout: time.Second, RedisTimeout: time.Second})
 	_, err := limiter.Admit(t.Context(), store.Key{ID: 1, TokensPerDay: 10}, []byte(chatBody))
 
-	var exhausted *Exhausted
-	if !errors.As(err, &exhausted) || exhausted.RetryAfter != time.Hour {
+	exhausted, ok := errors.AsType[*Exhausted](err)
+	if !ok || exhausted.RetryAfter != time.Hour {
 		t.Fatal(err)
 	}
 }

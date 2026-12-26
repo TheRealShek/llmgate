@@ -14,6 +14,7 @@ import (
 	"github.com/therealshek/llmgate/internal/requestlog"
 )
 
+// newForwarder keeps gateway credentials and retry decisions on the client side of the proxy.
 func newForwarder(target *url.URL, transport http.RoundTripper) *httputil.ReverseProxy {
 	// Copy the URL value so caller mutations do not change backend.
 	backend := *target
@@ -70,13 +71,13 @@ func handleUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
 
 	status := http.StatusBadGateway
 
-	var timeoutError net.Error
-	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeoutError) && timeoutError.Timeout()) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		status = http.StatusGatewayTimeout
+	} else if networkErr, ok := errors.AsType[net.Error](err); ok && networkErr.Timeout() {
 		status = http.StatusGatewayTimeout
 	}
 
-	var responseError *responseStatusError
-	if errors.As(err, &responseError) {
+	if responseError, ok := errors.AsType[*responseStatusError](err); ok {
 		status = responseError.status
 	}
 

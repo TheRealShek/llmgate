@@ -31,6 +31,7 @@ func (a *Authenticator) cachedKey(hash [sha256.Size]byte, now time.Time) (store.
 	return entry.key, true
 }
 
+// cacheKey avoids extending an existing entry when concurrent lookups finish.
 func (a *Authenticator) cacheKey(hash [sha256.Size]byte, key store.Key, expiresAt, now time.Time) {
 	if _, cached := a.cachedKey(hash, now); cached || !now.Before(expiresAt) {
 		return

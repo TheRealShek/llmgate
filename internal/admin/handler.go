@@ -69,6 +69,7 @@ type keyHandler struct {
 	revokeTimeout time.Duration
 }
 
+// authorize compares fixed-size token hashes without exposing the operator token.
 func (h *keyHandler) authorize(w http.ResponseWriter, r *http.Request) bool {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
@@ -92,6 +93,7 @@ func (h *keyHandler) authorize(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// createKey returns the secret once, after storage confirms insertion.
 func (h *keyHandler) createKey(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 
@@ -112,6 +114,7 @@ func (h *keyHandler) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Bound the body before decoding untrusted key options.
 	limited := http.MaxBytesReader(w, r.Body, h.maxBodyBytes)
 	defer limited.Close()
 
@@ -122,8 +125,7 @@ func (h *keyHandler) createKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeError(w, http.StatusRequestEntityTooLarge,
 				"request body exceeds the size limit", "body_too_large")
 		} else {
@@ -139,6 +141,7 @@ func (h *keyHandler) createKey(w http.ResponseWriter, r *http.Request) {
 		TokensPerDay   int64  `json:"tokens_per_day"`
 	}
 
+	// Require one JSON object with only supported fields.
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 
@@ -191,6 +194,7 @@ func (h *keyHandler) createKey(w http.ResponseWriter, r *http.Request) {
 
 	requestlog.Logger(r.Context()).InfoContext(r.Context(), "admin key created", "key_id", key.ID)
 
+	// Only the successful creation response carries the plaintext secret.
 	result := struct {
 		ID             int64     `json:"id"`
 		Name           string    `json:"name"`
@@ -217,6 +221,7 @@ func (h *keyHandler) createKey(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// revokeKey validates the operator and key ID before requesting revocation.
 func (h *keyHandler) revokeKey(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 
@@ -229,6 +234,7 @@ func (h *keyHandler) revokeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reject malformed IDs before starting the storage deadline.
 	rawID := r.PathValue("id")
 
 	id, err := strconv.ParseInt(rawID, 10, 64)

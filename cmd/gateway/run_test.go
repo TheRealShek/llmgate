@@ -57,8 +57,8 @@ func TestRunCommandDispatch(t *testing.T) {
 			}
 
 			if tt.wantParsingCause {
-				var safeError *keyCreateError
-				if !errors.As(err, &safeError) || errors.Unwrap(safeError) == nil {
+				safeError, ok := errors.AsType[*keyCreateError](err)
+				if !ok || errors.Unwrap(safeError) == nil {
 					t.Fatal("run did not preserve the key-create parsing cause")
 				}
 			}

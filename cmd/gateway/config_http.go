@@ -35,6 +35,7 @@ type adminConfig struct {
 	revokeTimeout       time.Duration
 }
 
+// loadServerConfig separates connection deadlines from shutdown budgets.
 func loadServerConfig(getenv func(string) string) (serverConfig, error) {
 	cfg := serverConfig{
 		address:                ":8080",
@@ -51,6 +52,7 @@ func loadServerConfig(getenv func(string) string) (serverConfig, error) {
 		cfg.address = val
 	}
 
+	// Bound client reads without setting a total streaming response deadline.
 	cfg.readTimeout, err = envDuration(getenv, "GATEWAY_READ_TIMEOUT", cfg.readTimeout)
 	if err != nil {
 		return serverConfig{}, err
@@ -70,6 +72,7 @@ func loadServerConfig(getenv func(string) string) (serverConfig, error) {
 		return serverConfig{}, err
 	}
 
+	// Give forced cleanup a separate budget after graceful shutdown.
 	cfg.shutdownTimeout, err = envDuration(getenv, "GATEWAY_SHUTDOWN_TIMEOUT", cfg.shutdownTimeout)
 	if err != nil {
 		return serverConfig{}, err
@@ -116,6 +119,7 @@ func loadChatConfig(getenv func(string) string) (chatConfig, error) {
 	return cfg, nil
 }
 
+// loadAdminConfig requires loopback access and credentials when the listener is enabled.
 func loadAdminConfig(getenv func(string) string) (adminConfig, error) {
 	cfg := adminConfig{
 		address:             "127.0.0.1:8082",
@@ -140,6 +144,7 @@ func loadAdminConfig(getenv func(string) string) (adminConfig, error) {
 		cfg.address = val
 	}
 
+	// Validate the operator token and bind address before opening a listener.
 	if cfg.enabled {
 		cfg.token = getenv("GATEWAY_ADMIN_TOKEN")
 		if len(cfg.token) < 32 || len(cfg.token) > 256 {
@@ -182,6 +187,7 @@ func loadAdminConfig(getenv func(string) string) (adminConfig, error) {
 		}
 	}
 
+	// Bound storage work separately from the incoming request size.
 	cfg.createTimeout, err = envDuration(getenv, "GATEWAY_ADMIN_CREATE_TIMEOUT", cfg.createTimeout)
 	if err != nil {
 		return adminConfig{}, err

@@ -45,6 +45,7 @@ type Metrics struct {
 // New creates request and admission metrics without global registration or background work.
 // Startup validates all limits before construction.
 func New(options Options) *Metrics {
+	// Use a private registry so gateway instances do not share collectors.
 	m := &Metrics{
 		registry: prometheus.NewRegistry(), keys: make(map[int64]string), backends: make(map[string]bool),
 		keyCapacity: options.KeyCapacity, scrapeTimeout: options.ScrapeTimeout,
@@ -82,6 +83,7 @@ func New(options Options) *Metrics {
 	m.rejected.WithLabelValues("no_backend")
 	m.registry.MustRegister(m.queueWait, m.rejected)
 
+	// Register queue observations only for configured backend names.
 	for name, admission := range options.Backends {
 		m.backends[name] = true
 		m.duration.WithLabelValues(name)
@@ -98,6 +100,7 @@ func New(options Options) *Metrics {
 		}
 	}
 
+	// Expose initial series before the first request arrives.
 	m.requests.WithLabelValues("none", "none", "200")
 	m.duration.WithLabelValues("none")
 	m.scrape = promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{
@@ -247,6 +250,7 @@ func FirstData(ctx context.Context, at time.Time) {
 	}
 }
 
+// keyLabel bounds the number of distinct key IDs exported to Prometheus.
 func (m *Metrics) keyLabel(id int64) string {
 	if id <= 0 {
 		return "none"
@@ -276,8 +280,10 @@ type responseWriter struct {
 	status atomic.Int32
 }
 
+// Unwrap exposes the underlying writer to response controllers.
 func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// WriteHeader records the first final status while forwarding all headers.
 func (w *responseWriter) WriteHeader(status int) {
 	if status >= 200 || status == http.StatusSwitchingProtocols {
 		w.status.CompareAndSwap(0, int32(status))
@@ -286,11 +292,13 @@ func (w *responseWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+// Write accounts for an implicit success when the body arrives first.
 func (w *responseWriter) Write(data []byte) (int, error) {
 	w.status.CompareAndSwap(0, http.StatusOK)
 	return w.ResponseWriter.Write(data)
 }
 
+// FlushError records implicit success only after the underlying flush succeeds.
 func (w *responseWriter) FlushError() error {
 	err := http.NewResponseController(w.ResponseWriter).Flush()
 	if err == nil {
@@ -300,4 +308,5 @@ func (w *responseWriter) FlushError() error {
 	return err
 }
 
+// Flush preserves http.Flusher support for streaming handlers.
 func (w *responseWriter) Flush() { _ = w.FlushError() }

@@ -76,6 +76,7 @@ func Identity(ctx context.Context) (store.Key, bool) {
 	return key, ok
 }
 
+// ServeHTTP authenticates one bearer token and forwards a revocable request.
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {

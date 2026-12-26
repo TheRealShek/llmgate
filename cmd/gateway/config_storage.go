@@ -93,6 +93,7 @@ func loadRedisConfig(getenv func(string) string) (redisConfig, error) {
 	return cfg, nil
 }
 
+// loadAccountingConfig bounds durable staging, delivery and retention.
 func loadAccountingConfig(getenv func(string) string) (accountingConfig, error) {
 	cfg := accountingConfig{
 		writeTimeout:          2 * time.Second,
@@ -128,6 +129,7 @@ func loadAccountingConfig(getenv func(string) string) (accountingConfig, error) 
 		}
 	}
 
+	// A delivery batch must fit within the pending record limit.
 	if cfg.batchSize > cfg.maxPendingAttempts {
 		return accountingConfig{}, fmt.Errorf("validate accounting batch size: exceeds pending capacity")
 	}
@@ -144,6 +146,7 @@ func loadAccountingConfig(getenv func(string) string) (accountingConfig, error) 
 		}
 	}
 
+	// Bound historical retention independently of active request ownership.
 	cfg.retentionPeriod, err = envDuration(getenv, "GATEWAY_ACCOUNTING_RETENTION", cfg.retentionPeriod)
 	if err != nil {
 		return accountingConfig{}, err
@@ -159,6 +162,7 @@ func loadAccountingConfig(getenv func(string) string) (accountingConfig, error) 
 		return accountingConfig{}, err
 	}
 
+	// Guard duration arithmetic before comparing lease and renewal budgets.
 	if cfg.writeTimeout > time.Duration(1<<63-1)/8 || cfg.flushInterval > time.Duration(1<<63-1)/8 {
 		return accountingConfig{}, fmt.Errorf("validate accounting intervals: duration too large")
 	}

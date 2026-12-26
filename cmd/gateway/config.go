@@ -28,6 +28,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		err error
 	)
 
+	// Validate each subsystem before constructing any clients or listeners.
 	cfg.admin, err = loadAdminConfig(getenv)
 	if err != nil {
 		return config{}, err
@@ -83,6 +84,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 
+	// The admin write budget must also cover time spent reading the request.
 	if cfg.admin.enabled && cfg.server.readTimeout+max(cfg.admin.createTimeout, cfg.admin.revokeTimeout) <= 0 {
 		return config{}, fmt.Errorf("validate admin write timeout: read and operation timeouts are too large together")
 	}
@@ -90,6 +92,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 	return cfg, nil
 }
 
+// envDuration uses the default only for an unset or empty setting.
 func envDuration(
 	getenv func(string) string,
 	key string,

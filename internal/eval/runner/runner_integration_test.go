@@ -178,11 +178,20 @@ func TestRunCalibrationFastServer(t *testing.T) {
 }
 
 func TestRunEvidenceSidecarAnchoredToT0(t *testing.T) {
+	polled := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/metrics":
 			_, _ = fmt.Fprint(w, "gateway_active_streams 1\ngateway_queue_depth 0\n")
+			select {
+			case polled <- struct{}{}:
+			default:
+			}
 		default:
+			select {
+			case <-polled:
+			case <-r.Context().Done():
+			}
 			writeSSEOK(w)
 		}
 	}))

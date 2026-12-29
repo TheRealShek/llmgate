@@ -184,3 +184,15 @@ func TestParseRates(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateRejectsExcessiveRequestCount(t *testing.T) {
+	_, err := Generate(Config{
+		Profile:      ProfileSweep,
+		Seed:         1,
+		Rates:        []float64{1e18},
+		StepDuration: time.Second,
+	})
+	if !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for excessive request count, got %v", err)
+	}
+}

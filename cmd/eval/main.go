@@ -78,16 +78,16 @@ func runGenerate(args []string) error {
 		return fmt.Errorf("generate requires -out")
 	}
 	if *projectionOut != "" {
-		absOut, err := filepath.Abs(*outPath)
+		resolvedOut, err := resolveOutputPath(*outPath)
 		if err != nil {
 			return fmt.Errorf("resolve -out path: %w", err)
 		}
-		absProj, err := filepath.Abs(*projectionOut)
+		resolvedProj, err := resolveOutputPath(*projectionOut)
 		if err != nil {
 			return fmt.Errorf("resolve -projection-out path: %w", err)
 		}
-		if filepath.Clean(absOut) == filepath.Clean(absProj) {
-			return fmt.Errorf("-out and -projection-out must be different paths (%s)", filepath.Clean(absOut))
+		if resolvedOut == resolvedProj {
+			return fmt.Errorf("-out and -projection-out must be different paths (%s)", resolvedOut)
 		}
 	}
 
@@ -302,4 +302,29 @@ func runScore(args []string) error {
 		return fmt.Errorf("%w: %s", score.ErrIntegrityFailed, strings.Join(report.Integrity.Reasons, "; "))
 	}
 	return nil
+}
+
+// resolveOutputPath resolves symlinks on existing target files or parent directories so aliases match.
+func resolveOutputPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved), nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+
+	dir, base := filepath.Split(abs)
+	resolvedDir, err := filepath.EvalSymlinks(filepath.Clean(dir))
+	if err == nil {
+		return filepath.Join(resolvedDir, base), nil
+	}
+	if !os.IsNotExist(err) {
+		return "", err
+	}
+	return abs, nil
 }

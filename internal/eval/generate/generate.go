@@ -43,6 +43,9 @@ const (
 	DefaultE2EAssistant = 20 * time.Second
 	// DefaultDrainTimeout is the default post-window drain timeout.
 	DefaultDrainTimeout = 30 * time.Second
+
+	// maxGeneratedRequests bounds in-memory schedule generation to prevent slice allocation panics.
+	maxGeneratedRequests = 1_000_000
 	// DefaultMaxStartDelay is the default maximum allowed dispatch lag.
 	DefaultMaxStartDelay = 100 * time.Millisecond
 )
@@ -248,12 +251,12 @@ func Generate(cfg Config) (schema.Schedule, error) {
 		if math.IsNaN(rawCount) || math.IsInf(rawCount, 0) || rawCount < 1 {
 			return schema.Schedule{}, fmt.Errorf("%w: interval %q rate %g over %s rounds to %v requests (must be at least 1)", ErrInvalidConfig, iv.ID, iv.TargetRPS, cfg.StepDuration, rawCount)
 		}
-		if rawCount > float64(math.MaxInt) {
-			return schema.Schedule{}, fmt.Errorf("%w: interval %q request count overflows int", ErrInvalidConfig, iv.ID)
+		if rawCount > float64(maxGeneratedRequests) {
+			return schema.Schedule{}, fmt.Errorf("%w: interval %q request count %g exceeds limit %d", ErrInvalidConfig, iv.ID, rawCount, maxGeneratedRequests)
 		}
 		count := int(rawCount)
-		if totalRequests > math.MaxInt-count {
-			return schema.Schedule{}, fmt.Errorf("%w: total request count overflows int", ErrInvalidConfig)
+		if totalRequests > maxGeneratedRequests-count {
+			return schema.Schedule{}, fmt.Errorf("%w: total request count exceeds limit %d", ErrInvalidConfig, maxGeneratedRequests)
 		}
 		counts[i] = count
 		totalRequests += count

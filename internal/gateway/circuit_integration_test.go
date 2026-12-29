@@ -227,3 +227,25 @@ func TestCircuitFlushFailure(t *testing.T) {
 		t.Fatal("client flush failure changed the circuit streak", state.generation)
 	}
 }
+
+func TestCircuitBackendErrorDuringFlushFailure(t *testing.T) {
+	for _, mode := range []string{"backend error", "JSON error"} {
+		t.Run(mode, func(t *testing.T) {
+			routes, state := failoverGateway(t, mode, 1, 1)
+			stream := mode == "backend error"
+			for range 4 {
+				serveCircuitChat(t, routes, stream, &failedFlushClient{httptest.NewRecorder()})
+			}
+
+			if len(state.finals) != 3 {
+				t.Fatal("flush failure masked backend errors", state.generation)
+			}
+
+			for _, final := range state.finals {
+				if final.Status != store.UsageInterrupted {
+					t.Fatal("lost delivery failure", final.Status)
+				}
+			}
+		})
+	}
+}

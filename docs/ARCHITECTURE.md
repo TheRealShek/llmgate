@@ -311,7 +311,8 @@ transport errors, upstream HTTP 5xx responses, body-read errors, malformed
 bounded JSON responses, JSON or SSE errors, and SSE EOF without a terminal
 marker. A completed 2xx response resets the streak. Client or ownership
 cancellation, failed client writes or flushes, HTTP 4xx responses, token-counting
-errors, quota failures, and accounting failures are neutral.
+errors, quota failures, and accounting failures are neutral. An explicit backend
+error still counts if client delivery also fails.
 
 At the failure threshold, the circuit opens and new selections exclude it.
 After cooldown, selection may reserve one chat recovery trial (half-open);
@@ -415,6 +416,7 @@ The requested model is NULL when absent or unsuitable for bounded text storage.
 
 The gateway requests identity encoding for chat. If a backend compresses a
 2xx response anyway, the gateway returns 502 without replaying the request.
+Final HTTP errors retain their status and encoded body without added SSE events.
 SSE framing reserves space for `[DONE]` and `event: error` even at small
 metadata limits. The last `event` field sets the event type.
 

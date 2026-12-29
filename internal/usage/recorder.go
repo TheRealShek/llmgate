@@ -140,6 +140,10 @@ func (o *Observation) StreamTerminated() bool {
 	return o.writer.observer.done || o.writer.observer.failed
 }
 
+// BackendError reports an explicit JSON or SSE error even if delivery also failed.
+// A partial client write alone cannot establish that the backend sent invalid JSON.
+func (o *Observation) BackendError() bool { return o.writer.observer.failed }
+
 // DeliveryFailed reports a client write or flush error, which must not penalize the backend.
 func (o *Observation) DeliveryFailed() bool { return o.writer.deliveryFailed.Load() }
 
@@ -169,7 +173,7 @@ func (o *Observation) Finish(ctx context.Context, returned bool) store.Usage {
 		record.Status = store.UsageCanceled
 	case !returned || o.DeliveryFailed():
 		record.Status = store.UsageInterrupted
-	case writer.status < 200 || writer.status >= 300 || observed.failed:
+	case writer.status < 200 || writer.status >= 300 || observed.failed || observed.malformed:
 		record.Status = store.UsageFailed
 	case record.Streaming && !observed.done:
 		record.Status = store.UsageInterrupted

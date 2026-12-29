@@ -82,6 +82,7 @@ type observer struct {
 	firstLine  bool
 	done       bool
 	failed     bool
+	malformed  bool
 	chunks     int64
 	firstData  *time.Time
 	first      func(time.Time)
@@ -226,7 +227,7 @@ func (o *observer) inspectJSON(body []byte) {
 	if err := json.Unmarshal(body, &response); err != nil || response == nil {
 		// SSE data fields may contain plain text. A JSON completion must be an object.
 		if !o.streaming {
-			o.failed = true
+			o.malformed = true
 		}
 
 		o.prompt, o.completion = nil, nil

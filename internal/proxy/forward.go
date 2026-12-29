@@ -59,6 +59,10 @@ func newForwarder(target *url.URL, transport http.RoundTripper) *httputil.Revers
 					}
 				}
 
+				if response.StatusCode < 200 || response.StatusCode >= 300 {
+					return nil
+				}
+
 				for _, encoding := range response.Header.Values("Content-Encoding") {
 					if !strings.EqualFold(encoding, "identity") {
 						return errResponseEncoding

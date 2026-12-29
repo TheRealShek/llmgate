@@ -264,7 +264,7 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 				status = http.StatusServiceUnavailable
 			case "504":
 				status = http.StatusGatewayTimeout
-			case "400":
+			case "400", "gzip error":
 				status = http.StatusBadRequest
 			}
 		}
@@ -276,6 +276,13 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 		if streaming {
 			contentType = "text/event-stream"
 			payload = "data: " + payload + "\n\ndata: [DONE]\n\n"
+		}
+
+		if mode == "gzip error" {
+			payload = `{"error":{"message":"bad input"}}`
+			if streaming {
+				payload = "event: error\ndata: " + payload + "\n\n"
+			}
 		}
 
 		var body io.ReadCloser = io.NopCloser(strings.NewReader(payload))
@@ -304,7 +311,7 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 		}
 
 		response := &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {contentType}}, Body: body, ContentLength: -1, Request: r}
-		if mode == "forced gzip" || (mode == "gzip" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")) {
+		if mode == "forced gzip" || mode == "gzip error" || (mode == "gzip" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")) {
 			var compressed bytes.Buffer
 			encoder := gzip.NewWriter(&compressed)
 			_, _ = io.WriteString(encoder, payload)
@@ -778,7 +785,7 @@ func TestModelsEarlyHints(t *testing.T) {
 
 func TestChatCompression(t *testing.T) {
 	for _, stream := range []bool{false, true} {
-		for _, mode := range []string{"gzip", "forced gzip"} {
+		for _, mode := range []string{"gzip", "forced gzip", "gzip error"} {
 			t.Run(fmt.Sprintf("stream=%t/%s", stream, mode), func(t *testing.T) {
 				routes, state := failoverGateway(t, mode, 2, 2)
 				server := httptest.NewServer(routes)
@@ -805,6 +812,15 @@ func TestChatCompression(t *testing.T) {
 
 				state.mu.Lock()
 				defer state.mu.Unlock()
+
+				if mode == "gzip error" {
+					if response.StatusCode != 400 || !bytes.Contains(body, []byte("bad input")) ||
+						len(state.finals) != 1 || state.finals[0].HTTPStatus != 400 || state.finals[0].Status != store.UsageFailed {
+						t.Fatal("lost backend error", response.StatusCode, string(body), state.finals)
+					}
+
+					return
+				}
 
 				if len(state.finals) != 1 || state.finals[0].HTTPStatus != 200 {
 					t.Fatal("lost or replayed generation", state.finals)

@@ -123,7 +123,16 @@ func (l *Limiter) Admit(ctx context.Context, key store.Key, body []byte) (Admiss
 
 	cancel()
 
-	if err != nil || reserveErr != nil {
+	if err != nil {
+		return Admission{}, fmt.Errorf("reserve daily quota: %w", ErrUnavailable)
+	}
+
+	permit := &Permit{reservation: reservation, reservations: l.reservations, timeout: l.options.RedisTimeout}
+	if reserveErr != nil {
+		if reservation.ID != "" {
+			permit.Release(ctx)
+		}
+
 		return Admission{}, fmt.Errorf("reserve daily quota: %w", ErrUnavailable)
 	}
 
@@ -135,10 +144,11 @@ func (l *Limiter) Admit(ctx context.Context, key store.Key, body []byte) (Admiss
 
 	capped, err := json.Marshal(fields)
 	if err != nil {
+		permit.Release(ctx)
 		return Admission{}, fmt.Errorf("encode quota cap: %w", ErrUnavailable)
 	}
 
-	return Admission{Body: capped, Permit: &Permit{reservation: reservation, reservations: l.reservations, timeout: l.options.RedisTimeout}}, nil
+	return Admission{Body: capped, Permit: permit}, nil
 }
 
 // Finish reconciles completed responses; uncertain outcomes retain the full reservation.

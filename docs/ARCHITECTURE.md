@@ -157,9 +157,9 @@ flowchart LR
 
 For `POST /v1/chat/completions`, middleware runs in this exact order. Public
 probes (`/v1/healthz`, `/v1/readyz`) and scrapes (`/v1/metrics`) bypass storage
-guards, authentication, rate limiting, and inference queues. `GET /v1/models`
-authenticates and spends a request credit, then selects a healthy backend
-without entering a queue or reserving token quota.
+guards, authentication, rate limiting, and inference queues. GET and HEAD on
+`/v1/models` pass the storage guard, authenticate and spend a request credit,
+then select a healthy backend without queueing or reserving token quota.
 
 ```mermaid
 flowchart TD
@@ -389,10 +389,17 @@ Redis. A prompt leaving no room for one output token is rejected with `429`.
 Alternative generation-limit aliases are normalized into one capped
 `max_tokens`, and streams request final usage.
 
+Token IDs must be integers from 0 through 2,147,483,647. Only an empty
+rendered prompt can have an empty token list. Malformed counts fail without retry.
+
 Before generation starts, a failed durable admission releases the unused
-allowance with a zero charge. Completed responses with valid usage refund
-unused output. Uncertain outcomes retain the full allowance while releasing the
-pending marker. Failed final handoff leaves the marker pending. Late settlement
+allowance with a zero charge. If the store confirms admission after cancellation
+or timeout, the recorder uses a fresh write deadline to close it as canceled.
+The queued outcome marks generation as skipped so delivery and permit release
+both settle at zero, whichever reaches Redis first.
+
+Completed responses with valid usage refund unused output. Uncertain outcomes
+retain the full allowance while releasing the pending marker. Failed final handoff leaves the marker pending. Late settlement
 cannot refund a new day's account. Quota grace percentage
 (`GATEWAY_QUOTA_GRACE_PERCENT`, `0`-`100`) is shared across keys.
 
@@ -428,8 +435,8 @@ admission health; a stalled or dead writer loses health after
 and measure admission-to-recovery time rather than observed inference duration.
 
 A storage guard runs before protected routes can write rate-limit state. When
-AOF writes fail or the AOF admission threshold is reached, it rejects models and
-chat with `503` and cancels active generation while preserving ownership so
+AOF writes fail or the AOF admission threshold is reached, it rejects models (GET and HEAD)
+and chat with `503` and cancels active generation while preserving ownership so
 reserved final slots can still be filled. Local Redis AOF does not protect
 against disk loss or stale-replica failover.
 
@@ -539,6 +546,12 @@ Active non-obvious choices that shape the system:
 
 Defaults are validated by subsystem in `cmd/gateway/config*.go`. Durations accept Go values (`500ms`, `30s`) and must be positive.
 
+`key-create` reads only the Postgres settings, `GATEWAY_AUTH_LOOKUP_TIMEOUT`
+and `GATEWAY_QUOTA_GRACE_PERCENT`. Use the gateway’s grace setting when
+provisioning keys. Request limits, daily tokens including rounded-down grace,
+and the output cap must each be between 1 and 9,007,199,254,740,991 so Redis
+Lua can represent them exactly.
+
 | Environment variable | Default | Controls |
 | --- | --- | --- |
 | `GATEWAY_DATABASE_URL` | Required | PostgreSQL connection URL |
@@ -575,7 +588,7 @@ Defaults are validated by subsystem in `cmd/gateway/config*.go`. Durations accep
 | `GATEWAY_ADMIN_REVOKE_TIMEOUT` | `2s` | Admin revoke deadline |
 | `GATEWAY_ADDR` | `:8080` | Public listener address |
 | `GATEWAY_UPSTREAM_URL` | Unset | Single backend URL (`primary`); exclusive with `GATEWAY_BACKENDS` |
-| `GATEWAY_BACKENDS` | Unset | JSON array of 1–16 named backends |
+| `GATEWAY_BACKENDS` | Unset | JSON array of 1–16 backends with unique names and normalized URLs (scheme, host, port and base path, without DNS lookup) |
 | `GATEWAY_UPSTREAM_TIMEOUT` | `30s` | Total upstream deadline per model-list/JSON-chat attempt |
 | `GATEWAY_UPSTREAM_CONNECT_TIMEOUT` | `5s` | TCP connect + TLS handshake deadline |
 | `GATEWAY_UPSTREAM_HEADER_TIMEOUT` | `30s` | Upstream response-header wait |

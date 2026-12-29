@@ -32,18 +32,14 @@ type CreateKeyParams struct {
 	Name           string
 	RequestsPerMin int64
 	TokensPerDay   int64
-	GracePercent   int64 // Shared policy at provisioning time, never stored per key.
 }
 
 // Valid checks the label and both limits before generating a secret.
 func (p CreateKeyParams) Valid() bool {
 	name := strings.TrimSpace(p.Name)
-	if name == "" || len(name) > 128 || p.RequestsPerMin <= 0 || p.RequestsPerMin > MaxExactLimit ||
-		p.TokensPerDay <= 0 || p.TokensPerDay > MaxExactLimit || p.GracePercent < 0 || p.GracePercent > 100 {
-		return false
-	}
-
-	return p.TokensPerDay+p.TokensPerDay*p.GracePercent/100 <= MaxExactLimit
+	return name != "" && len(name) <= 128 &&
+		p.RequestsPerMin > 0 && p.RequestsPerMin <= MaxExactLimit &&
+		p.TokensPerDay > 0 && p.TokensPerDay <= MaxExactLimit
 }
 
 // KeyStore creates, looks up, and revokes keys using a caller-owned pool.

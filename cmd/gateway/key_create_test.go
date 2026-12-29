@@ -93,19 +93,6 @@ func TestCreateKeyOptions(t *testing.T) {
 	})
 }
 
-func TestCreateKeyGrace(t *testing.T) {
-	err := createKey(t.Context(), []string{"-name", "test", "-tokens-per-day", "4503599627370496"}, new(bytes.Buffer), func(key string) string {
-		if key != "GATEWAY_QUOTA_GRACE_PERCENT" {
-			t.Errorf("unexpected configuration lookup %s", key)
-		}
-
-		return "100"
-	})
-	if !errors.Is(err, store.ErrInvalidKeyOptions) {
-		t.Fatalf("inexact daily limit with grace: %v", err)
-	}
-}
-
 func TestCreateKeyCanceled(t *testing.T) {
 	var output bytes.Buffer
 
@@ -119,7 +106,7 @@ func TestCreateKeyCanceled(t *testing.T) {
 
 		switch k {
 		case "GATEWAY_DATABASE_MAX_CONNS", "GATEWAY_DATABASE_CONNECT_TIMEOUT",
-			"GATEWAY_AUTH_LOOKUP_TIMEOUT", "GATEWAY_QUOTA_GRACE_PERCENT":
+			"GATEWAY_AUTH_LOOKUP_TIMEOUT":
 			return ""
 		default:
 			t.Errorf("key-create read unrelated setting %s", k)

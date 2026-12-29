@@ -70,22 +70,9 @@ func loadRateLimitConfig(getenv func(string) string) (rateLimitConfig, error) {
 	return cfg, nil
 }
 
-func loadGracePercent(getenv func(string) string) (int64, error) {
-	value := getenv("GATEWAY_QUOTA_GRACE_PERCENT")
-	if value == "" {
-		return 0, nil
-	}
-
-	percent, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || percent < 0 || percent > 100 {
-		return 0, fmt.Errorf("validate GATEWAY_QUOTA_GRACE_PERCENT: requires an integer from 0 to 100")
-	}
-
-	return percent, nil
-}
-
 func loadQuotaConfig(getenv func(string) string) (quotaConfig, error) {
 	cfg := quotaConfig{
+		gracePercent:          0,
 		promptCountTimeout:    2 * time.Second,
 		redisTimeout:          500 * time.Millisecond,
 		maxCountResponseBytes: 8 << 20,
@@ -93,9 +80,11 @@ func loadQuotaConfig(getenv func(string) string) (quotaConfig, error) {
 
 	var err error
 
-	cfg.gracePercent, err = loadGracePercent(getenv)
-	if err != nil {
-		return quotaConfig{}, err
+	if value := getenv("GATEWAY_QUOTA_GRACE_PERCENT"); value != "" {
+		cfg.gracePercent, err = strconv.ParseInt(value, 10, 64)
+		if err != nil || cfg.gracePercent < 0 || cfg.gracePercent > 100 {
+			return quotaConfig{}, fmt.Errorf("validate GATEWAY_QUOTA_GRACE_PERCENT: requires an integer from 0 to 100")
+		}
 	}
 
 	cfg.promptCountTimeout, err = envDuration(getenv, "GATEWAY_QUOTA_COUNT_TIMEOUT", cfg.promptCountTimeout)

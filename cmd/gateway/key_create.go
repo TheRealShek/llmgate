@@ -45,16 +45,6 @@ func createKey(ctx context.Context, args []string, output io.Writer, getenv func
 		return fmt.Errorf("validate key-create options: %w", store.ErrInvalidKeyOptions)
 	}
 
-	grace, err := loadGracePercent(getenv)
-	if err != nil {
-		return fmt.Errorf("load key-create config: %w", err)
-	}
-
-	params.GracePercent = grace
-	if !params.Valid() {
-		return fmt.Errorf("validate key-create options: %w", store.ErrInvalidKeyOptions)
-	}
-
 	timeout, err := loadKeyStoreTimeout(getenv)
 	if err != nil {
 		return fmt.Errorf("load key-create config: %w", err)

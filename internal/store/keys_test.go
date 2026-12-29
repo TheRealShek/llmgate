@@ -23,19 +23,12 @@ func TestCreateKeyValidation(t *testing.T) {
 		t.Fatal("exact limits rejected")
 	}
 
-	boundary.GracePercent = 1
-	boundary.TokensPerDay = 8918019064099992
-	if !boundary.Valid() {
-		t.Fatal("exact limit with rounded grace rejected")
-	}
-
 	for _, params := range []CreateKeyParams{
 		{Name: "", RequestsPerMin: 1, TokensPerDay: 1},
 		{Name: " \t", RequestsPerMin: 1, TokensPerDay: 1},
 		{Name: strings.Repeat("a", 129), RequestsPerMin: 1, TokensPerDay: 1},
 		{Name: "alice", RequestsPerMin: 1 << 53, TokensPerDay: 1},
 		{Name: "alice", RequestsPerMin: 1, TokensPerDay: 1 << 53},
-		{Name: "alice", RequestsPerMin: 1, TokensPerDay: 1 << 52, GracePercent: 100},
 		{Name: "alice", RequestsPerMin: 0, TokensPerDay: 1},
 		{Name: "alice", RequestsPerMin: -1, TokensPerDay: 1},
 		{Name: "alice", RequestsPerMin: 1, TokensPerDay: 0},

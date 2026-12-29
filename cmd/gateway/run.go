@@ -205,7 +205,6 @@ func run(ctx context.Context) error {
 			Keys:          keys,
 			Revoker:       authentication,
 			Token:         cfg.admin.token,
-			GracePercent:  cfg.quota.gracePercent,
 			MaxBodyBytes:  cfg.admin.maxRequestBodyBytes,
 			CreateTimeout: cfg.admin.createTimeout,
 			RevokeTimeout: cfg.admin.revokeTimeout,

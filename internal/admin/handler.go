@@ -35,6 +35,7 @@ type HandlerOptions struct {
 	Keys          KeyCreator
 	Revoker       KeyRevoker
 	Token         string
+	GracePercent  int64
 	MaxBodyBytes  int64
 	CreateTimeout time.Duration
 	RevokeTimeout time.Duration
@@ -48,6 +49,7 @@ func NewHandler(options HandlerOptions) http.Handler {
 		revoker:       options.Revoker,
 		tokenHash:     sha256.Sum256([]byte(options.Token)),
 		configured:    options.Token != "",
+		gracePercent:  options.GracePercent,
 		maxBodyBytes:  options.MaxBodyBytes,
 		createTimeout: options.CreateTimeout,
 		revokeTimeout: options.RevokeTimeout,
@@ -64,6 +66,7 @@ type keyHandler struct {
 	revoker       KeyRevoker
 	tokenHash     [sha256.Size]byte
 	configured    bool
+	gracePercent  int64
 	maxBodyBytes  int64
 	createTimeout time.Duration
 	revokeTimeout time.Duration
@@ -159,9 +162,9 @@ func (h *keyHandler) createKey(w http.ResponseWriter, r *http.Request) {
 		Name:           strings.TrimSpace(input.Name),
 		RequestsPerMin: input.RequestsPerMin,
 		TokensPerDay:   input.TokensPerDay,
+		GracePercent:   h.gracePercent,
 	}
-	if params.Name == "" || len(params.Name) > 128 ||
-		params.RequestsPerMin <= 0 || params.TokensPerDay <= 0 {
+	if !params.Valid() {
 		writeError(w, http.StatusBadRequest, "invalid key name or limits", "invalid_key_options")
 		return
 	}

@@ -9,9 +9,10 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/therealshek/llmgate/internal/store"
 )
 
-const maxExact = int64(1<<53 - 1)
+const maxExact = store.MaxExactLimit
 
 //go:embed reserve.lua
 var reserveSource string

@@ -88,6 +88,8 @@ func TestAdminInputValidation(t *testing.T) {
 		limit                   int64
 		status                  int
 	}{
+		{name: "daily limit plus grace", body: `{"name":"client","requests_per_min":1,"tokens_per_day":4503599627370496}`, contentType: "application/json", status: 400},
+		{name: "inexact daily limit", body: `{"name":"client","requests_per_min":1,"tokens_per_day":9007199254740992}`, contentType: "application/json", status: 400},
 		{name: "missing content type", body: validBody, status: 415},
 		{
 			name:        "wrong content type",
@@ -163,7 +165,7 @@ func TestAdminInputValidation(t *testing.T) {
 			r.Header.Set("Content-Type", tt.contentType)
 
 			w := httptest.NewRecorder()
-			NewHandler(HandlerOptions{Keys: keys, Token: testToken, MaxBodyBytes: limit, CreateTimeout: time.Second}).ServeHTTP(w, r)
+			NewHandler(HandlerOptions{Keys: keys, Token: testToken, GracePercent: 100, MaxBodyBytes: limit, CreateTimeout: time.Second}).ServeHTTP(w, r)
 
 			if w.Code != tt.status {
 				t.Fatalf("status = %d, want %d", w.Code, tt.status)

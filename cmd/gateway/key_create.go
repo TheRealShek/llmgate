@@ -41,25 +41,40 @@ func createKey(ctx context.Context, args []string, output io.Writer, getenv func
 	}
 
 	params.Name = strings.TrimSpace(params.Name)
-	if params.Name == "" || len(params.Name) > 128 || params.RequestsPerMin <= 0 || params.TokensPerDay <= 0 {
+	if !params.Valid() {
 		return fmt.Errorf("validate key-create options: %w", store.ErrInvalidKeyOptions)
 	}
 
-	cfg, err := loadConfig(getenv)
+	grace, err := loadGracePercent(getenv)
 	if err != nil {
 		return fmt.Errorf("load key-create config: %w", err)
 	}
 
-	pool, err := store.OpenPool(ctx, cfg.postgres.url, store.PoolLimits{
-		MaxConns:       cfg.postgres.maxConnections,
-		ConnectTimeout: cfg.postgres.connectTimeout,
+	params.GracePercent = grace
+	if !params.Valid() {
+		return fmt.Errorf("validate key-create options: %w", store.ErrInvalidKeyOptions)
+	}
+
+	timeout, err := loadKeyStoreTimeout(getenv)
+	if err != nil {
+		return fmt.Errorf("load key-create config: %w", err)
+	}
+
+	cfg, err := loadPostgresConfig(getenv)
+	if err != nil {
+		return fmt.Errorf("load key-create config: %w", err)
+	}
+
+	pool, err := store.OpenPool(ctx, cfg.url, store.PoolLimits{
+		MaxConns:       cfg.maxConnections,
+		ConnectTimeout: cfg.connectTimeout,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize key-create database: %w", err)
 	}
 	defer pool.Close()
 
-	operationCtx, cancel := context.WithTimeout(ctx, cfg.auth.keyStoreTimeout)
+	operationCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	key, secret, err := store.NewKeyStore(pool).CreateKey(operationCtx, params)

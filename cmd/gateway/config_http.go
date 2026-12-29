@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"strconv"
 	"time"
+
+	"github.com/therealshek/llmgate/internal/store"
 )
 
 // serverConfig owns the public address, shared HTTP limits, and shutdown budgets.
@@ -104,8 +106,8 @@ func loadChatConfig(getenv func(string) string) (chatConfig, error) {
 
 	if val := getenv("GATEWAY_MAX_TOKENS"); val != "" {
 		cfg.maxOutputTokens, err = strconv.ParseInt(val, 10, 64)
-		if err != nil || cfg.maxOutputTokens <= 0 {
-			return chatConfig{}, fmt.Errorf("validate GATEWAY_MAX_TOKENS: requires a positive integer")
+		if err != nil || cfg.maxOutputTokens <= 0 || cfg.maxOutputTokens > store.MaxExactLimit {
+			return chatConfig{}, fmt.Errorf("validate GATEWAY_MAX_TOKENS: requires 1 to %d", store.MaxExactLimit)
 		}
 	}
 

@@ -246,4 +246,21 @@ func TestSSEResponse(t *testing.T) {
 			t.Fatal("SSEResponse blocked after [DONE] with trailing bytes")
 		}
 	})
+
+	t.Run("CRLF DONE enforces exact MaxResponseBytes boundary", func(t *testing.T) {
+		stream := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n"
+
+		exact := SSEResponse(context.Background(), strings.NewReader(stream), Limits{MaxResponseBytes: int64(len(stream))}, makeClock(10))
+		if exact.ClientStatus != schema.ClientStatusOK || !exact.SawDone {
+			t.Fatalf("expected ok at exact CRLF limit, got %+v", exact)
+		}
+		if exact.ResponseBytes != int64(len(stream)) {
+			t.Fatalf("ResponseBytes=%d, want %d", exact.ResponseBytes, len(stream))
+		}
+
+		over := SSEResponse(context.Background(), strings.NewReader(stream), Limits{MaxResponseBytes: int64(len(stream) - 1)}, makeClock(10))
+		if over.ClientStatus != schema.ClientStatusProtocolError || over.ProtocolErrorKind != "response_too_large" {
+			t.Fatalf("expected response_too_large one byte over CRLF limit, got %+v", over)
+		}
+	})
 }

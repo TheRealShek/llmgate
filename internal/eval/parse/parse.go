@@ -351,6 +351,16 @@ func (p *sseParser) feedChunk(chunk []byte) {
 		chunk = chunk[idx+1:]
 		p.finishLine()
 		p.skipLF = term == '\r'
+		if p.res.SawDone && p.skipLF && len(chunk) > 0 && chunk[0] == '\n' {
+			p.skipLF = false
+			if p.res.ResponseBytes >= p.limits.MaxResponseBytes {
+				p.res.ResponseBytes = p.limits.MaxResponseBytes + 1
+				p.protocolErr = "response_too_large"
+				return
+			}
+			p.res.ResponseBytes++
+			chunk = chunk[1:]
+		}
 	}
 }
 

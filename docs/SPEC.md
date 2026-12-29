@@ -128,7 +128,9 @@ it has committed to that answer and can’t start over.
 | Slot granted just before failure detection | A counting transport/read error or HTTP 5xx may use the same alternate. A malformed count cannot. |
 | Generation transport failure or upstream 502/503/504 before commitment | Finish the failed attempt's accounting before a possible retry. If no alternate can enter, preserve the upstream failure. |
 | Headers sent, informational response forwarded, body written or writer flushed | No replay, even before visible text. For interrupted SSE try a bounded terminal error. A truncated stream without `[DONE]` is a failure even with HTTP 200. |
-| Disconnect or local revocation | Cancel pending or upstream work and release capacity. Verify actual decoding stops separately. |
+| Client disconnect | Cancel pending or upstream work and release capacity. Verify actual decoding stops separately. |
+| Local revocation or accounting ownership loss | Cancel work. Before final headers, return `401` for revocation or `503` for lost ownership. Abort a committed response. |
+| Downstream write or flush stalls | Bound each operation by the stream idle timeout. Abort delivery, cancel generation, and release capacity. |
 | Redis unavailable or durable admission unsafe | Fail closed with `503` before generation. Changing inference servers cannot repair shared storage. |
 | Postgres unavailable | Unexpired cache entries can still authenticate. Misses cannot. Detected delivery failure pauses new chat even for cached keys. |
 

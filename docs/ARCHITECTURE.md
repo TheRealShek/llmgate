@@ -389,11 +389,12 @@ Redis. A prompt leaving no room for one output token is rejected with `429`.
 Alternative generation-limit aliases are normalized into one capped
 `max_tokens`, and streams request final usage.
 
-Before generation starts, a failed durable admission releases the unused
-allowance with a zero charge. Completed responses with valid usage refund
-unused output. Uncertain outcomes retain the full allowance while releasing the
-pending marker. Failed final handoff leaves the marker pending. Late settlement
-cannot refund a new day's account. Quota grace percentage
+Before generation, cancellation racing a confirmed reservation or a failed
+durable admission triggers a zero-charge refund under an independent Redis
+deadline. An ambiguous reserve error cannot authorize a refund. Completed
+responses with valid usage refund unused output. Uncertain outcomes retain
+the full allowance while releasing the pending marker. Failed final handoff
+leaves the marker pending. Late settlement cannot refund a new day's account. Quota grace percentage
 (`GATEWAY_QUOTA_GRACE_PERCENT`, `0`-`100`) is shared across keys.
 
 #### Usage records and missing information
@@ -420,6 +421,13 @@ revocation), and `interrupted` (abort, writer failure, or SSE EOF without
 200. Final handoff uses `context.WithoutCancel` with its own timeout so client
 cancellation cannot skip accounting.
 
+The owner keeps failed final writes in its bounded active set and retries up to
+one batch per poll before checking shared health. Redis checks the owner,
+admission bytes and existing final on every retry. A gateway attempt that exits
+without handing off a final becomes eligible for interrupted recovery only
+after its cleanup finishes. Canceling the admission context alone leaves live
+work untouched. If the owner dies, lease expiry still recovers blank slots.
+
 When no records or expired owners need attention, fresh shared health skips
 redundant writer leases and Postgres probes. Once half the health lifetime has
 elapsed, an empty batch probes Postgres. A failed delivery clears shared
@@ -429,9 +437,10 @@ and measure admission-to-recovery time rather than observed inference duration.
 
 A storage guard runs before protected routes can write rate-limit state. When
 AOF writes fail or the AOF admission threshold is reached, it rejects models and
-chat with `503` and cancels active generation while preserving ownership so
-reserved final slots can still be filled. Local Redis AOF does not protect
-against disk loss or stale-replica failover.
+chat with `503` and cancels active generation. While Redis still accepts durable
+writes, the gateway renews the existing lease and retries reserved finals even
+at the admission threshold. Delivery resumes when storage is healthy. Local
+Redis AOF does not protect against disk loss or stale-replica failover.
 
 ### 4.5 Response lifetime, cancellation, startup, and metrics
 
@@ -440,16 +449,21 @@ against disk loss or stale-replica failover.
 JSON forwarding uses a total upstream deadline, including body reads.
 Streaming uses connection, response-header, and idle-body-read limits, with no
 total stream deadline. An idle limit bounds each wait for backend bytes, not
-time between model tokens. Reverse-proxy flushing happens immediately; bounded
-metadata parsing never stalls or fails inference on oversized payloads.
+time between model tokens. The same idle budget starts fresh on each proxied
+downstream write and flush, including JSON and models. A delivery failure
+cancels the upstream request and leaves the circuit neutral. The proxy flushes
+immediately, and oversized metadata stops observation without stopping inference.
 
 Before commitment, a transport timeout retries or returns `504`; other
 transport failures return `502`. After commitment, JSON copy failures abort;
 SSE copy failures or EOF without `[DONE]` attempt one terminal `event: error`
 under a write deadline equal to the stream-idle budget, without appending
 `[DONE]` or restarting generation. If deadline setup or delivery fails, the
-connection aborts. Client disconnects, idle timeouts, and local revocation
-cancel HTTP work; backend decoding stop must be verified separately.
+connection aborts. Before final headers, local revocation returns `401` even
+during rate limiting, queueing or model forwarding. Lost accounting ownership
+returns `503`. Both abort an already committed response. Disconnects and forced
+connection closure stop work without sending an error. Backend decoding stop
+must be verified separately.
 
 #### Prometheus measurement boundaries
 
@@ -579,7 +593,7 @@ Defaults are validated by subsystem in `cmd/gateway/config*.go`. Durations accep
 | `GATEWAY_UPSTREAM_TIMEOUT` | `30s` | Total upstream deadline per model-list/JSON-chat attempt |
 | `GATEWAY_UPSTREAM_CONNECT_TIMEOUT` | `5s` | TCP connect + TLS handshake deadline |
 | `GATEWAY_UPSTREAM_HEADER_TIMEOUT` | `30s` | Upstream response-header wait |
-| `GATEWAY_STREAM_IDLE_TIMEOUT` | `30s` | Upstream stream read wait / terminal SSE error bound |
+| `GATEWAY_STREAM_IDLE_TIMEOUT` | `30s` | Upstream stream read gap, each downstream write or flush, and terminal SSE delivery |
 | `GATEWAY_READINESS_TIMEOUT` | `2s` | Health probe deadline |
 | `GATEWAY_BACKEND_SLOTS` | `1` | Local active slots per backend (match `--parallel`) |
 | `GATEWAY_BACKEND_QUEUE_CAPACITY` | `4` | Max waiting chat requests per backend |

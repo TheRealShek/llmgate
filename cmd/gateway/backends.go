@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 )
@@ -115,22 +114,18 @@ func loadBackends(getenv func(string) string, slots, capacity int) ([]backendCon
 func backendEndpoint(target *url.URL) string {
 	host := target.Hostname()
 	if addr, err := netip.ParseAddr(host); err == nil {
-		host = addr.Unmap().String()
+		host = addr.String()
 	} else {
-		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		host = strings.ToLower(host)
 	}
 
-	port := target.Port()
-	if port == "" {
-		port = "80"
-		if target.Scheme == "https" {
-			port = "443"
-		}
-	} else {
-		port = strings.TrimLeft(port, "0")
+	port := strings.TrimLeft(target.Port(), "0")
+	if (target.Scheme == "http" && port == "80") || (target.Scheme == "https" && port == "443") {
+		port = ""
 	}
 
-	return target.Scheme + "://" + net.JoinHostPort(host, port) + path.Clean("/"+target.Path)
+	base := strings.TrimSuffix(target.EscapedPath(), "/")
+	return target.Scheme + "://" + net.JoinHostPort(host, port) + base
 }
 
 func validBackendName(name string) bool {

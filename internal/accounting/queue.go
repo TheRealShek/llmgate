@@ -165,7 +165,7 @@ func (q *Queue) RecordAdmission(ctx context.Context, record store.Admission, can
 
 	// An ambiguous reply may have left a reserved slot. WithAttempt waits for
 	// the unused allowance refund before making that slot eligible for recovery.
-	if !errors.Is(err, ErrUnavailable) {
+	if !errors.Is(err, errUnconfirmed) {
 		q.forget(record.RequestID, owner)
 	} else if done == nil {
 		q.deferFinal(record.RequestID, owner, "")
@@ -262,7 +262,7 @@ func (q *Queue) write(ctx context.Context, source string, keys []string, args ..
 
 	result, err := conn.Eval(writeCtx, source, keys, args...).Int64()
 	if err != nil {
-		return ErrUnavailable
+		return errUnconfirmed
 	}
 
 	switch result {
@@ -279,7 +279,7 @@ func (q *Queue) write(ctx context.Context, source string, keys []string, args ..
 	// The same reserved connection is essential: WAITAOF covers its preceding writes.
 	flushed, err := conn.WaitAOF(writeCtx, 1, 0, q.options.Timeout).Result()
 	if err != nil || len(flushed) != 2 || flushed[0] != 1 {
-		return ErrUnavailable
+		return errUnconfirmed
 	}
 
 	return nil

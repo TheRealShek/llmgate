@@ -169,6 +169,10 @@ func TestQueueDeliveryFailure(t *testing.T) {
 		t.Fatal("database failure did not stop admission", err)
 	}
 
+	if len(q.active) != 1 {
+		t.Fatalf("explicit rejection retained retry capacity: tracked %d attempts, want 1", len(q.active))
+	}
+
 	if err := q.RecordUsage(t.Context(), u); err != nil {
 		t.Fatal("outage blocked active request's final slot", err)
 	}

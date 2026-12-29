@@ -1,6 +1,9 @@
 package accounting
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 var (
 	// ErrStorageFull means the AOF admission budget is exhausted.
@@ -9,6 +12,8 @@ var (
 	ErrOwnershipLost = errors.New("accounting ownership lost")
 	// ErrUnavailable means durable recording or its database delivery is unavailable.
 	ErrUnavailable = errors.New("durable accounting unavailable")
+	// errUnconfirmed means Redis may have applied a write before the reply was lost.
+	errUnconfirmed = fmt.Errorf("unconfirmed Redis write: %w", ErrUnavailable)
 	// ErrFull means all reserved accounting slots are occupied.
 	ErrFull = errors.New("durable accounting queue full")
 	// ErrConflict means a request identity already has different immutable accounting.

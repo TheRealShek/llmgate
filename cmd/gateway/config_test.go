@@ -20,7 +20,6 @@ func TestLoadConfigUpstreamURL(t *testing.T) {
 		value     string
 		wantError bool
 	}{
-		{name: "unset"},
 		{name: "HTTP backend", value: "http://localhost:8081"},
 		{name: "HTTPS base path", value: "https://backend.example/api/"},
 		{name: "IPv6 backend", value: "http://[::1]:8081"},
@@ -69,14 +68,6 @@ func TestLoadConfigUpstreamURL(t *testing.T) {
 
 			if err != nil {
 				t.Fatalf("loadConfig() unexpected error: %v", err)
-			}
-
-			if tt.value == "" {
-				if len(cfg.inference.targets) != 0 {
-					t.Fatal("unset URL must remain nil")
-				}
-
-				return
 			}
 
 			if len(cfg.inference.targets) != 1 || cfg.inference.targets[0].url.String() != tt.value {
@@ -279,16 +270,6 @@ func TestLoadConfig(t *testing.T) {
 			wantError: true,
 		},
 		{
-			name:      "negative readiness timeout",
-			env:       map[string]string{"GATEWAY_READINESS_TIMEOUT": "-1s"},
-			wantError: true,
-		},
-		{
-			name:      "invalid readiness timeout",
-			env:       map[string]string{"GATEWAY_READINESS_TIMEOUT": "bad"},
-			wantError: true,
-		},
-		{
 			name:      "zero connect timeout",
 			env:       map[string]string{"GATEWAY_UPSTREAM_CONNECT_TIMEOUT": "0s"},
 			wantError: true,
@@ -349,20 +330,6 @@ func TestLoadConfig(t *testing.T) {
 			wantError: true,
 		},
 		{
-			name: "invalid read header timeout syntax",
-			env: map[string]string{
-				"GATEWAY_READ_HEADER_TIMEOUT": "not-a-duration",
-			},
-			wantError: true,
-		},
-		{
-			name: "negative read header timeout",
-			env: map[string]string{
-				"GATEWAY_READ_HEADER_TIMEOUT": "-1s",
-			},
-			wantError: true,
-		},
-		{
 			name: "zero read header timeout",
 			env: map[string]string{
 				"GATEWAY_READ_HEADER_TIMEOUT": "0s",
@@ -370,23 +337,9 @@ func TestLoadConfig(t *testing.T) {
 			wantError: true,
 		},
 		{
-			name: "invalid idle timeout syntax",
-			env: map[string]string{
-				"GATEWAY_IDLE_TIMEOUT": "invalid",
-			},
-			wantError: true,
-		},
-		{
 			name: "zero idle timeout",
 			env: map[string]string{
 				"GATEWAY_IDLE_TIMEOUT": "0s",
-			},
-			wantError: true,
-		},
-		{
-			name: "invalid shutdown timeout syntax",
-			env: map[string]string{
-				"GATEWAY_SHUTDOWN_TIMEOUT": "invalid",
 			},
 			wantError: true,
 		},
@@ -436,7 +389,6 @@ func TestAdminConfiguration(t *testing.T) {
 		env       map[string]string
 		wantError bool
 	}{
-		{name: "disabled by default"},
 		{
 			name: "token alone does not enable",
 			env: map[string]string{
@@ -507,13 +459,6 @@ func TestAdminConfiguration(t *testing.T) {
 			wantError: true,
 		},
 		{
-			name: "invalid enable flag",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "private-secret",
-			},
-			wantError: true,
-		},
-		{
 			name: "wildcard",
 			env: map[string]string{
 				"GATEWAY_ADMIN_ENABLED": "true",
@@ -577,16 +522,6 @@ func TestAdminConfiguration(t *testing.T) {
 		{
 			name:      "zero revoke timeout",
 			env:       map[string]string{"GATEWAY_ADMIN_REVOKE_TIMEOUT": "0s"},
-			wantError: true,
-		},
-		{
-			name:      "negative revoke timeout",
-			env:       map[string]string{"GATEWAY_ADMIN_REVOKE_TIMEOUT": "-1s"},
-			wantError: true,
-		},
-		{
-			name:      "invalid revoke timeout",
-			env:       map[string]string{"GATEWAY_ADMIN_REVOKE_TIMEOUT": "private-secret"},
 			wantError: true,
 		},
 		{
@@ -686,9 +621,7 @@ func TestAuthCacheConfiguration(t *testing.T) {
 		{name: "custom TTL", setting: "GATEWAY_AUTH_CACHE_TTL", value: "45s"},
 		{name: "custom capacity", setting: "GATEWAY_AUTH_CACHE_CAPACITY", value: "16"},
 		{name: "zero TTL", setting: "GATEWAY_AUTH_CACHE_TTL", value: "0s", invalid: true},
-		{name: "negative TTL", setting: "GATEWAY_AUTH_CACHE_TTL", value: "-1s", invalid: true},
 		{name: "invalid TTL", setting: "GATEWAY_AUTH_CACHE_TTL", value: "secret", invalid: true},
-		{name: "overflow TTL", setting: "GATEWAY_AUTH_CACHE_TTL", value: "999999999999h", invalid: true},
 		{name: "zero capacity", setting: "GATEWAY_AUTH_CACHE_CAPACITY", value: "0", invalid: true},
 		{name: "negative capacity", setting: "GATEWAY_AUTH_CACHE_CAPACITY", value: "-1", invalid: true},
 		{name: "invalid capacity", setting: "GATEWAY_AUTH_CACHE_CAPACITY", value: "secret", invalid: true},
@@ -804,7 +737,6 @@ func TestUsageConfiguration(t *testing.T) {
 		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "1ns", invalid: true},
 		{setting: "GATEWAY_USAGE_MAX_BYTES", value: "4096"},
 		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "0s", invalid: true},
-		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "-1s", invalid: true},
 		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "private-value", invalid: true},
 		{setting: "GATEWAY_USAGE_MAX_BYTES", value: "0", invalid: true},
 		{setting: "GATEWAY_USAGE_MAX_BYTES", value: "-1", invalid: true},

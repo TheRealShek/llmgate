@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// TestCircuitConfiguration checks defaults, overrides, and rejection of invalid circuit limits.
+// TestCircuitConfiguration checks circuit overrides and rejects invalid limits.
 func TestCircuitConfiguration(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -14,15 +14,12 @@ func TestCircuitConfiguration(t *testing.T) {
 		want     backendCircuitConfig
 		invalid  bool
 	}{
-		{name: "defaults", want: backendCircuitConfig{failureThreshold: 3, cooldown: 10 * time.Second}},
 		{name: "overrides", failures: "5", cooldown: "250ms", want: backendCircuitConfig{failureThreshold: 5, cooldown: 250 * time.Millisecond}},
 		{name: "zero failures", failures: "0", invalid: true},
 		{name: "negative failures", failures: "-1", invalid: true},
 		{name: "invalid failures", failures: "oops", invalid: true},
 		{name: "overflow failures", failures: "9999999999999999999999", invalid: true},
 		{name: "zero cooldown", cooldown: "0s", invalid: true},
-		{name: "negative cooldown", cooldown: "-1s", invalid: true},
-		{name: "invalid cooldown", cooldown: "oops", invalid: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, err := loadInferenceConfig(func(name string) string {

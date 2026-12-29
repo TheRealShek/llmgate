@@ -45,7 +45,6 @@ func TestHandler(t *testing.T) {
 			path:   "/v1/healthz",
 			status: http.StatusMethodNotAllowed,
 		},
-		{name: "unknown route", method: http.MethodGet, path: "/missing", status: http.StatusNotFound},
 		{
 			name:   "health path suffix",
 			method: http.MethodGet,

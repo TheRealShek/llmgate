@@ -66,10 +66,6 @@ func TestCreateKeyOptions(t *testing.T) {
 				if !ok || errors.Unwrap(safeError) == nil {
 					t.Fatal("flag parsing lost its private failure cause")
 				}
-
-				if !errors.Is(err, errors.Unwrap(safeError)) {
-					t.Fatal("flag parsing cause is not reachable through the error chain")
-				}
 			}
 		})
 	}

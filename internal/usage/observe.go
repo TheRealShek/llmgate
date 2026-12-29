@@ -61,12 +61,6 @@ func (w *responseWriter) FlushError() error {
 // Flush preserves streaming delivery through the accounting wrapper.
 func (w *responseWriter) Flush() { _ = w.FlushError() }
 
-// Keep just enough framing for a BOM and terminal field even at tiny metadata limits.
-const (
-	terminalMarker = "[DONE]"
-	minLineBytes   = len("\xef\xbb\xbfdata: " + terminalMarker)
-)
-
 type observer struct {
 	streaming  bool
 	maxBytes   int
@@ -109,6 +103,8 @@ func (o *observer) feed(p []byte, at time.Time) {
 		return
 	}
 
+	// Even the smallest metadata budget must fit a BOM and a terminal SSE field.
+	limit := max(o.maxBytes, len("\xef\xbb\xbfdata: [DONE]"))
 	for _, char := range p {
 		if o.skipLF {
 			o.skipLF = false
@@ -119,13 +115,13 @@ func (o *observer) feed(p []byte, at time.Time) {
 		}
 
 		if char == '\r' || char == '\n' {
-			o.finishLine(at)
+			o.finishLine(at, limit)
 			o.skipLF = char == '\r'
 
 			continue
 		}
 
-		if len(o.line) < max(o.maxBytes, minLineBytes) {
+		if len(o.line) < limit {
 			o.line = append(o.line, char)
 		} else {
 			o.lineFull = true
@@ -134,7 +130,7 @@ func (o *observer) feed(p []byte, at time.Time) {
 }
 
 // finishLine consumes one SSE field or dispatches the event at a blank line.
-func (o *observer) finishLine(at time.Time) {
+func (o *observer) finishLine(at time.Time, limit int) {
 	line := o.line
 	if o.firstLine {
 		line = bytes.TrimPrefix(line, []byte{0xef, 0xbb, 0xbf})
@@ -158,28 +154,27 @@ func (o *observer) finishLine(at time.Time) {
 		value = value[1:]
 	}
 
-	// Combine data fields before interpreting the event payload.
-	if bytes.Equal(field, []byte("data")) {
-		limit := max(o.maxBytes, len(terminalMarker))
-
-		if o.hasData && !o.eventFull {
-			if len(o.data) < limit {
-				o.data = append(o.data, '\n')
-			} else {
-				o.eventFull = true
-			}
-		}
-
-		o.hasData = true
-		if o.lineFull || len(value) > limit-len(o.data) {
-			o.eventFull = true
-		}
-
-		if !o.eventFull {
-			o.data = append(o.data, value...)
-		}
-	} else if bytes.Equal(field, []byte("event")) {
+	switch string(field) {
+	case "event":
 		o.eventErr = !o.lineFull && bytes.Equal(value, []byte("error"))
+	case "data":
+		// Joined data fields include one newline between values.
+		remaining := limit - len(o.data)
+		if o.hasData {
+			remaining--
+		}
+
+		if o.eventFull || o.lineFull || len(value) > remaining {
+			o.hasData, o.eventFull = true, true
+			return
+		}
+
+		if o.hasData {
+			o.data = append(o.data, '\n')
+		}
+
+		o.data = append(o.data, value...)
+		o.hasData = true
 	}
 }
 
@@ -194,7 +189,7 @@ func (o *observer) finishEvent(at time.Time) {
 		return
 	}
 
-	if !o.eventFull && bytes.Equal(bytes.TrimSpace(o.data), []byte(terminalMarker)) {
+	if !o.eventFull && bytes.Equal(bytes.TrimSpace(o.data), []byte("[DONE]")) {
 		o.done = true
 		return
 	}

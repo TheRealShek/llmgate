@@ -246,7 +246,6 @@ func (h *chatHandler) attempt(
 		streamResponse := chat.stream && outcome.UpstreamStatus() < 300
 		incomplete := recovered == nil && returned && streamResponse && !observation.StreamTerminated()
 
-		backendIncomplete := incomplete && !observation.DeliveryFailed()
 		aborted := recovered == http.ErrAbortHandler || incomplete
 		if aborted && streamResponse && w.final.Load() && request.Context().Err() == nil {
 			contentType, _, _ := mime.ParseMediaType(w.Header().Get("Content-Type"))
@@ -278,15 +277,15 @@ func (h *chatHandler) attempt(
 
 		if request.Context().Err() == nil {
 			successStatus := record.HTTPStatus >= 200 && record.HTTPStatus < 300
-			backendError := backendIncomplete || observation.BackendError() || record.Status == store.UsageFailed
+			backendError := observation.BackendError() || record.Status == store.UsageFailed
+			prematureEOF := incomplete && !observation.DeliveryFailed()
 
 			switch {
-			case outcome.BackendFailed() || record.HTTPStatus >= 500:
+			case outcome.BackendFailed() || record.HTTPStatus >= 500,
+				successStatus && (backendError || prematureEOF):
 				assignment.RecordOutcome(router.InferenceFailed)
-			case returned && record.Status == store.UsageCompleted:
+			case record.Status == store.UsageCompleted:
 				assignment.RecordOutcome(router.InferenceSucceeded)
-			case successStatus && backendError:
-				assignment.RecordOutcome(router.InferenceFailed)
 			}
 		}
 

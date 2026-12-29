@@ -300,8 +300,10 @@ func (h *chatHandler) attempt(
 			backendError := observation.BackendError() || record.Status == store.UsageFailed
 			prematureEOF := incomplete && !observation.DeliveryFailed()
 
+			// A failed downstream flush can cancel a pending upstream read.
+			transportFailed := request.Context().Err() == nil && outcome.BackendFailed()
 			switch {
-			case outcome.BackendFailed() || record.HTTPStatus >= 500,
+			case transportFailed || record.HTTPStatus >= 500,
 				successStatus && (backendError || prematureEOF):
 				assignment.RecordOutcome(router.InferenceFailed)
 			case record.Status == store.UsageCompleted:

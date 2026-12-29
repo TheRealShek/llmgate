@@ -224,7 +224,7 @@ func TestCircuitFlushFailure(t *testing.T) {
 		serveCircuitChat(t, routes, true, httptest.NewRecorder())
 	}
 
-	state.mode = "success"
+	state.mode = "waiting for first token"
 	serveCircuitChat(t, routes, true, &failedFlushClient{ResponseRecorder: httptest.NewRecorder()})
 	if len(state.finals) != 3 || state.finals[2].Status != store.UsageInterrupted {
 		t.Fatal("failed flush did not interrupt usage", state.finals)

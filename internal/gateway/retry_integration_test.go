@@ -167,6 +167,15 @@ func (c failoverCounter) Count(context.Context, []byte) (int64, error) {
 	return 5, nil
 }
 
+type waitingBody <-chan struct{}
+
+func (b waitingBody) Read([]byte) (int, error) {
+	<-b
+	return 0, context.Canceled
+}
+
+func (waitingBody) Close() error { return nil }
+
 type brokenResponse struct{ first io.Reader }
 
 func (b *brokenResponse) Read(p []byte) (int, error) {
@@ -290,6 +299,8 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 
 		if failing {
 			switch mode {
+			case "waiting for first token":
+				body = waitingBody(r.Context().Done())
 			case "partial", "headers":
 				prefix := ""
 				if mode == "partial" {

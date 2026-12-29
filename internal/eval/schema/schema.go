@@ -1,4 +1,4 @@
-package eval
+package schema
 
 import (
 	"bufio"
@@ -53,8 +53,9 @@ const (
 	// MissedStartRunCanceled means the run context was canceled before dispatch.
 	MissedStartRunCanceled = "run_canceled"
 
-	msToNS            = int64(1_000_000)
-	maxSafeDurationMS = math.MaxInt64 / msToNS
+	// MSToNS converts integer millisecond offsets and deadlines to nanoseconds.
+	MSToNS            = int64(1_000_000)
+	maxSafeDurationMS = math.MaxInt64 / MSToNS
 
 	// maxJSONLRowBytes bounds one JSONL result line loaded by the offline scorer.
 	maxJSONLRowBytes = 1 << 20
@@ -114,7 +115,7 @@ type ScheduledRequest struct {
 	E2EDeadlineMS  *int64          `json:"e2e_deadline_ms,omitempty"`
 	Payload        json.RawMessage `json:"payload"`
 
-	// Stream is derived from Payload during validation so schedule and body cannot disagree.
+	// Stream is derived from Payload during ParseSchedule so schedule and body cannot disagree.
 	Stream bool `json:"-"`
 }
 
@@ -251,6 +252,20 @@ func WarmupDigest(warmup []WarmupRequest) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// IsValidSHA256 reports whether s is a 64-character lowercase hexadecimal SHA-256 digest.
+func IsValidSHA256(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // LoadSchedule reads, parses, and validates a schedule JSON file along with its byte SHA-256.
 func LoadSchedule(path string) (Schedule, string, error) {
 	raw, err := os.ReadFile(path)
@@ -266,7 +281,7 @@ func LoadSchedule(path string) (Schedule, string, error) {
 	return schedule, SHA256Hex(raw), nil
 }
 
-// ParseSchedule strictly decodes and validates schedule JSON bytes.
+// ParseSchedule strictly decodes, validates, and derives per-request Stream flags from schedule JSON bytes.
 func ParseSchedule(raw []byte) (Schedule, error) {
 	var schedule Schedule
 	if err := decodeStrictJSON(raw, &schedule); err != nil {
@@ -277,44 +292,36 @@ func ParseSchedule(raw []byte) (Schedule, error) {
 		return Schedule{}, err
 	}
 
+	// Derive Stream after pure validation so the payload remains the single source of truth.
+	for i := range schedule.Requests {
+		stream, _ := ParsePayloadStream(schedule.Requests[i].Payload)
+		schedule.Requests[i].Stream = stream
+	}
+
 	return schedule, nil
 }
 
-// Validate checks schema version, timeline bounds, references, uniqueness, and request payloads.
-func (s *Schedule) Validate() error {
-	// Phase 1: check schema versions, identifiers, and representable duration bounds.
-	if s.SchemaVersion != ScheduleSchemaVersion {
-		return fmt.Errorf("%w: schedule_schema_version=%d", ErrUnsupportedSchema, s.SchemaVersion)
-	}
-	if s.ScoringRuleVersion != ScoringRuleVersion {
-		return fmt.Errorf("%w: scoring_rule_version=%d", ErrUnsupportedSchema, s.ScoringRuleVersion)
-	}
-	if strings.TrimSpace(s.ExperimentID) == "" {
-		return fmt.Errorf("%w: experiment_id is required", ErrInvalidSchedule)
-	}
-	if strings.TrimSpace(s.Split) == "" {
-		return fmt.Errorf("%w: split is required", ErrInvalidSchedule)
-	}
-	if s.MeasuredWindowMS <= 0 || s.MeasuredWindowMS > maxSafeDurationMS {
-		return fmt.Errorf("%w: measured_window_ms out of range", ErrInvalidSchedule)
-	}
-	if s.DrainTimeoutMS < 0 || s.DrainTimeoutMS > maxSafeDurationMS-s.MeasuredWindowMS {
-		return fmt.Errorf("%w: drain_timeout_ms out of range", ErrInvalidSchedule)
-	}
-	if s.MaxStartDelayMS < 0 || s.MaxStartDelayMS > maxSafeDurationMS {
-		return fmt.Errorf("%w: max_start_delay_ms out of range", ErrInvalidSchedule)
-	}
-
-	// Phase 2: validate timeline intervals and caller SLO definitions.
-	intervals, err := validateIntervals(s.Intervals, s.MeasuredWindowMS, ErrInvalidSchedule)
+// Validate checks schema version, timeline bounds, references, uniqueness, and request payloads without mutating s.
+func (s Schedule) Validate() error {
+	// Phase 1: check header versions, identifiers, bounds, intervals, and caller SLOs.
+	intervals, err := validateTimelineHeader(timelineHeader{
+		schemaVersion:      s.SchemaVersion,
+		expectedVersion:    ScheduleSchemaVersion,
+		versionField:       "schedule_schema_version",
+		scoringRuleVersion: s.ScoringRuleVersion,
+		experimentID:       s.ExperimentID,
+		split:              s.Split,
+		measuredWindowMS:   s.MeasuredWindowMS,
+		drainTimeoutMS:     s.DrainTimeoutMS,
+		maxStartDelayMS:    s.MaxStartDelayMS,
+		intervals:          s.Intervals,
+		callers:            s.Callers,
+	}, ErrInvalidSchedule)
 	if err != nil {
 		return err
 	}
-	if err := validateCallers(s.Callers, ErrInvalidSchedule); err != nil {
-		return err
-	}
 
-	// Phase 3: validate warm-up requests and payloads.
+	// Phase 2: validate warm-up requests and payloads.
 	warmupIDs := make(map[string]struct{}, len(s.Warmup))
 	for i := range s.Warmup {
 		req := &s.Warmup[i]
@@ -329,12 +336,12 @@ func (s *Schedule) Validate() error {
 		if _, ok := s.Callers[req.Caller]; !ok {
 			return fmt.Errorf("%w: warmup %q references unknown caller %q", ErrInvalidSchedule, req.ID, req.Caller)
 		}
-		if _, err := parsePayloadStream(req.Payload); err != nil {
+		if _, err := ParsePayloadStream(req.Payload); err != nil {
 			return fmt.Errorf("%w: warmup %q payload: %w", ErrInvalidSchedule, req.ID, err)
 		}
 	}
 
-	// Phase 4: validate scheduled requests, references, stream flags, and effective deadlines.
+	// Phase 3: validate scheduled requests, references, payload stream flags, and effective deadlines.
 	if len(s.Requests) == 0 {
 		return fmt.Errorf("%w: at least one scheduled request is required", ErrInvalidSchedule)
 	}
@@ -342,35 +349,29 @@ func (s *Schedule) Validate() error {
 	reqIDs := make(map[string]struct{}, len(s.Requests))
 	for i := range s.Requests {
 		req := &s.Requests[i]
-		if strings.TrimSpace(req.ID) == "" {
-			return fmt.Errorf("%w: requests[%d] id is required", ErrInvalidSchedule, i)
-		}
-		if _, dup := reqIDs[req.ID]; dup {
-			return fmt.Errorf("%w: duplicate request id %q", ErrInvalidSchedule, req.ID)
-		}
-		reqIDs[req.ID] = struct{}{}
-
-		callerSLO, ok := s.Callers[req.Caller]
-		if !ok {
-			return fmt.Errorf("%w: request %q references unknown caller %q", ErrInvalidSchedule, req.ID, req.Caller)
-		}
-		interval, ok := intervals[req.IntervalID]
-		if !ok {
-			return fmt.Errorf("%w: request %q references unknown interval %q", ErrInvalidSchedule, req.ID, req.IntervalID)
-		}
-		if req.ArrivalMS < interval.StartMS || req.ArrivalMS >= interval.EndMS {
-			return fmt.Errorf("%w: request %q arrival_ms=%d outside interval %q [%d, %d)",
-				ErrInvalidSchedule, req.ID, req.ArrivalMS, interval.ID, interval.StartMS, interval.EndMS)
+		stream, err := ParsePayloadStream(req.Payload)
+		if err != nil && strings.TrimSpace(req.ID) != "" {
+			if _, ok := s.Callers[req.Caller]; ok {
+				if iv, ok := intervals[req.IntervalID]; ok && req.ArrivalMS >= iv.StartMS && req.ArrivalMS < iv.EndMS {
+					return fmt.Errorf("%w: request %q payload: %w", ErrInvalidSchedule, req.ID, err)
+				}
+			}
 		}
 
-		stream, err := parsePayloadStream(req.Payload)
+		if err := validateRequestRef(requestRef{
+			index:          i,
+			id:             req.ID,
+			caller:         req.Caller,
+			intervalID:     req.IntervalID,
+			arrivalMS:      req.ArrivalMS,
+			stream:         stream,
+			ttftDeadlineMS: req.TTFTDeadlineMS,
+			e2eDeadlineMS:  req.E2EDeadlineMS,
+		}, reqIDs, s.Callers, intervals, ErrInvalidSchedule); err != nil {
+			return err
+		}
 		if err != nil {
 			return fmt.Errorf("%w: request %q payload: %w", ErrInvalidSchedule, req.ID, err)
-		}
-		req.Stream = stream
-
-		if err := validateDeadlines(req.ID, stream, callerSLO, req.TTFTDeadlineMS, req.E2EDeadlineMS, ErrInvalidSchedule); err != nil {
-			return err
 		}
 	}
 
@@ -381,6 +382,11 @@ func (s *Schedule) Validate() error {
 func BuildProjection(schedule Schedule, scheduleSHA256 string) Projection {
 	requests := make([]ProjectionRequest, 0, len(schedule.Requests))
 	for _, req := range schedule.Requests {
+		stream := req.Stream
+		if parsed, err := ParsePayloadStream(req.Payload); err == nil {
+			stream = parsed
+		}
+
 		requests = append(requests, ProjectionRequest{
 			ID:             req.ID,
 			Caller:         req.Caller,
@@ -389,7 +395,7 @@ func BuildProjection(schedule Schedule, scheduleSHA256 string) Projection {
 			Workload:       req.Workload,
 			PrefixID:       req.PrefixID,
 			PassageGroup:   req.PassageGroup,
-			Stream:         req.Stream,
+			Stream:         stream,
 			TTFTDeadlineMS: req.TTFTDeadlineMS,
 			E2EDeadlineMS:  req.E2EDeadlineMS,
 		})
@@ -432,48 +438,37 @@ func LoadProjection(path string) (Projection, error) {
 	return proj, nil
 }
 
-// Validate checks schema version, timeline bounds, uniqueness, and caller deadlines.
-func (p *Projection) Validate() error {
-	if p.SchemaVersion != ProjectionSchemaVersion {
-		return fmt.Errorf("%w: projection_schema_version=%d", ErrUnsupportedSchema, p.SchemaVersion)
-	}
-	if p.ScoringRuleVersion != ScoringRuleVersion {
-		return fmt.Errorf("%w: scoring_rule_version=%d", ErrUnsupportedSchema, p.ScoringRuleVersion)
-	}
-	if !isValidSHA256(p.ScheduleSHA256) {
+// Validate checks schema version, timeline bounds, uniqueness, and caller deadlines without mutating p.
+func (p Projection) Validate() error {
+	if !IsValidSHA256(p.ScheduleSHA256) && p.SchemaVersion == ProjectionSchemaVersion && p.ScoringRuleVersion == ScoringRuleVersion {
 		return fmt.Errorf("%w: schedule_sha256 must be a 64-character lowercase hex SHA-256 digest", ErrInvalidProjection)
 	}
-	if strings.TrimSpace(p.ExperimentID) == "" {
-		return fmt.Errorf("%w: experiment_id is required", ErrInvalidProjection)
+
+	intervals, err := validateTimelineHeader(timelineHeader{
+		schemaVersion:      p.SchemaVersion,
+		expectedVersion:    ProjectionSchemaVersion,
+		versionField:       "projection_schema_version",
+		scoringRuleVersion: p.ScoringRuleVersion,
+		experimentID:       p.ExperimentID,
+		split:              p.Split,
+		measuredWindowMS:   p.MeasuredWindowMS,
+		drainTimeoutMS:     p.DrainTimeoutMS,
+		maxStartDelayMS:    p.MaxStartDelayMS,
+		intervals:          p.Intervals,
+		callers:            p.Callers,
+	}, ErrInvalidProjection)
+	if err != nil {
+		return err
 	}
-	if strings.TrimSpace(p.Split) == "" {
-		return fmt.Errorf("%w: split is required", ErrInvalidProjection)
-	}
-	if p.MeasuredWindowMS <= 0 || p.MeasuredWindowMS > maxSafeDurationMS {
-		return fmt.Errorf("%w: measured_window_ms out of range", ErrInvalidProjection)
-	}
-	if p.DrainTimeoutMS < 0 || p.DrainTimeoutMS > maxSafeDurationMS-p.MeasuredWindowMS {
-		return fmt.Errorf("%w: drain_timeout_ms out of range", ErrInvalidProjection)
-	}
-	if p.MaxStartDelayMS < 0 || p.MaxStartDelayMS > maxSafeDurationMS {
-		return fmt.Errorf("%w: max_start_delay_ms out of range", ErrInvalidProjection)
-	}
+
 	if p.WarmupCount < 0 {
 		return fmt.Errorf("%w: warmup_count must be non-negative", ErrInvalidProjection)
 	}
-	if !isValidSHA256(p.WarmupSHA256) {
+	if !IsValidSHA256(p.WarmupSHA256) {
 		return fmt.Errorf("%w: warmup_sha256 must be a 64-character lowercase hex SHA-256 digest", ErrInvalidProjection)
 	}
 	if p.WarmupCount == 0 && p.WarmupSHA256 != WarmupDigest(nil) {
 		return fmt.Errorf("%w: warmup_sha256 does not match empty warmup digest", ErrInvalidProjection)
-	}
-
-	intervals, err := validateIntervals(p.Intervals, p.MeasuredWindowMS, ErrInvalidProjection)
-	if err != nil {
-		return err
-	}
-	if err := validateCallers(p.Callers, ErrInvalidProjection); err != nil {
-		return err
 	}
 	if len(p.Requests) == 0 {
 		return fmt.Errorf("%w: at least one request is required", ErrInvalidProjection)
@@ -481,27 +476,16 @@ func (p *Projection) Validate() error {
 
 	seen := make(map[string]struct{}, len(p.Requests))
 	for i, req := range p.Requests {
-		if strings.TrimSpace(req.ID) == "" {
-			return fmt.Errorf("%w: requests[%d] id is required", ErrInvalidProjection, i)
-		}
-		if _, dup := seen[req.ID]; dup {
-			return fmt.Errorf("%w: duplicate request id %q", ErrInvalidProjection, req.ID)
-		}
-		seen[req.ID] = struct{}{}
-
-		callerSLO, ok := p.Callers[req.Caller]
-		if !ok {
-			return fmt.Errorf("%w: request %q references unknown caller %q", ErrInvalidProjection, req.ID, req.Caller)
-		}
-		interval, ok := intervals[req.IntervalID]
-		if !ok {
-			return fmt.Errorf("%w: request %q references unknown interval %q", ErrInvalidProjection, req.ID, req.IntervalID)
-		}
-		if req.ArrivalMS < interval.StartMS || req.ArrivalMS >= interval.EndMS {
-			return fmt.Errorf("%w: request %q arrival_ms=%d outside interval %q [%d, %d)",
-				ErrInvalidProjection, req.ID, req.ArrivalMS, interval.ID, interval.StartMS, interval.EndMS)
-		}
-		if err := validateDeadlines(req.ID, req.Stream, callerSLO, req.TTFTDeadlineMS, req.E2EDeadlineMS, ErrInvalidProjection); err != nil {
+		if err := validateRequestRef(requestRef{
+			index:          i,
+			id:             req.ID,
+			caller:         req.Caller,
+			intervalID:     req.IntervalID,
+			arrivalMS:      req.ArrivalMS,
+			stream:         req.Stream,
+			ttftDeadlineMS: req.TTFTDeadlineMS,
+			e2eDeadlineMS:  req.E2EDeadlineMS,
+		}, seen, p.Callers, intervals, ErrInvalidProjection); err != nil {
 			return err
 		}
 	}
@@ -524,14 +508,18 @@ func LoadManifest(path string) (Manifest, error) {
 	return manifest, nil
 }
 
-// LoadResults reads, strictly decodes every JSONL row in path, and returns the exact file SHA-256.
+// LoadResults streams path once, hashing raw bytes via io.TeeReader while strictly decoding JSONL rows.
 func LoadResults(path string) ([]ResultRow, string, error) {
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, "", fmt.Errorf("read results %s: %w", path, err)
 	}
+	defer func() { _ = f.Close() }()
 
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	hasher := sha256.New()
+	reader := io.TeeReader(f, hasher)
+
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxJSONLRowBytes)
 
 	var rows []ResultRow
@@ -554,7 +542,7 @@ func LoadResults(path string) ([]ResultRow, string, error) {
 		return nil, "", fmt.Errorf("%w: scan results %s: %w", ErrInvalidArtifact, path, err)
 	}
 
-	return rows, SHA256Hex(raw), nil
+	return rows, hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 // WriteJSON writes v as indented JSON to path, creating parent directories when needed.
@@ -565,7 +553,7 @@ func WriteJSON(path string, v any) error {
 	}
 	data = append(data, '\n')
 
-	return writeFileAtomically(path, data)
+	return WriteFileAtomically(path, data)
 }
 
 // MarshalJSONL encodes rows as newline-delimited JSON bytes without HTML escaping.
@@ -589,15 +577,15 @@ func WriteJSONL(path string, rows []ResultRow) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := writeFileAtomically(path, data); err != nil {
+	if err := WriteFileAtomically(path, data); err != nil {
 		return "", err
 	}
 
 	return SHA256Hex(data), nil
 }
 
-// writeFileAtomically writes via a sibling temp file and renames it into place.
-func writeFileAtomically(path string, data []byte) error {
+// WriteFileAtomically writes data via a sibling temp file and renames it into place.
+func WriteFileAtomically(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create dir %s: %w", dir, err)
@@ -634,6 +622,36 @@ func writeFileAtomically(path string, data []byte) error {
 	return nil
 }
 
+// ParsePayloadStream verifies the request body is a non-null JSON object and extracts its stream flag.
+func ParsePayloadStream(raw json.RawMessage) (bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false, fmt.Errorf("payload must be a non-null JSON object")
+	}
+
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return false, fmt.Errorf("payload must be a JSON object")
+	}
+
+	rawStream, ok := obj["stream"]
+	if !ok {
+		return false, nil
+	}
+
+	streamTrimmed := bytes.TrimSpace(rawStream)
+	if bytes.Equal(streamTrimmed, []byte("null")) {
+		return false, fmt.Errorf("payload stream field must be a boolean")
+	}
+
+	var stream bool
+	if err := json.Unmarshal(streamTrimmed, &stream); err != nil {
+		return false, fmt.Errorf("payload stream field must be a boolean: %w", err)
+	}
+
+	return stream, nil
+}
+
 // decodeStrictJSON rejects unknown fields and trailing JSON tokens.
 func decodeStrictJSON(raw []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -649,6 +667,90 @@ func decodeStrictJSON(raw []byte, dst any) error {
 	}
 
 	return nil
+}
+
+type timelineHeader struct {
+	schemaVersion      int
+	expectedVersion    int
+	versionField       string
+	scoringRuleVersion int
+	experimentID       string
+	split              string
+	measuredWindowMS   int64
+	drainTimeoutMS     int64
+	maxStartDelayMS    int64
+	intervals          []Interval
+	callers            map[string]CallerSLO
+}
+
+func validateTimelineHeader(h timelineHeader, sentinel error) (map[string]Interval, error) {
+	if h.schemaVersion != h.expectedVersion {
+		return nil, fmt.Errorf("%w: %s=%d", ErrUnsupportedSchema, h.versionField, h.schemaVersion)
+	}
+	if h.scoringRuleVersion != ScoringRuleVersion {
+		return nil, fmt.Errorf("%w: scoring_rule_version=%d", ErrUnsupportedSchema, h.scoringRuleVersion)
+	}
+	if strings.TrimSpace(h.experimentID) == "" {
+		return nil, fmt.Errorf("%w: experiment_id is required", sentinel)
+	}
+	if strings.TrimSpace(h.split) == "" {
+		return nil, fmt.Errorf("%w: split is required", sentinel)
+	}
+	if h.measuredWindowMS <= 0 || h.measuredWindowMS > maxSafeDurationMS {
+		return nil, fmt.Errorf("%w: measured_window_ms out of range", sentinel)
+	}
+	if h.drainTimeoutMS < 0 || h.drainTimeoutMS > maxSafeDurationMS-h.measuredWindowMS {
+		return nil, fmt.Errorf("%w: drain_timeout_ms out of range", sentinel)
+	}
+	if h.maxStartDelayMS < 0 || h.maxStartDelayMS > maxSafeDurationMS {
+		return nil, fmt.Errorf("%w: max_start_delay_ms out of range", sentinel)
+	}
+
+	intervals, err := validateIntervals(h.intervals, h.measuredWindowMS, sentinel)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCallers(h.callers, sentinel); err != nil {
+		return nil, err
+	}
+
+	return intervals, nil
+}
+
+type requestRef struct {
+	index          int
+	id             string
+	caller         string
+	intervalID     string
+	arrivalMS      int64
+	stream         bool
+	ttftDeadlineMS *int64
+	e2eDeadlineMS  *int64
+}
+
+func validateRequestRef(ref requestRef, seen map[string]struct{}, callers map[string]CallerSLO, intervals map[string]Interval, sentinel error) error {
+	if strings.TrimSpace(ref.id) == "" {
+		return fmt.Errorf("%w: requests[%d] id is required", sentinel, ref.index)
+	}
+	if _, dup := seen[ref.id]; dup {
+		return fmt.Errorf("%w: duplicate request id %q", sentinel, ref.id)
+	}
+	seen[ref.id] = struct{}{}
+
+	callerSLO, ok := callers[ref.caller]
+	if !ok {
+		return fmt.Errorf("%w: request %q references unknown caller %q", sentinel, ref.id, ref.caller)
+	}
+	interval, ok := intervals[ref.intervalID]
+	if !ok {
+		return fmt.Errorf("%w: request %q references unknown interval %q", sentinel, ref.id, ref.intervalID)
+	}
+	if ref.arrivalMS < interval.StartMS || ref.arrivalMS >= interval.EndMS {
+		return fmt.Errorf("%w: request %q arrival_ms=%d outside interval %q [%d, %d)",
+			sentinel, ref.id, ref.arrivalMS, interval.ID, interval.StartMS, interval.EndMS)
+	}
+
+	return validateDeadlines(ref.id, ref.stream, callerSLO, ref.ttftDeadlineMS, ref.e2eDeadlineMS, sentinel)
 }
 
 // validateIntervals ensures intervals are unique, non-empty, non-overlapping, and within measuredWindowMS.
@@ -739,48 +841,4 @@ func validateDeadlines(id string, stream bool, slo CallerSLO, ttftOverride, e2eO
 	}
 
 	return nil
-}
-
-// parsePayloadStream verifies the request body is a non-null JSON object and extracts its stream flag.
-func parsePayloadStream(raw json.RawMessage) (bool, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return false, fmt.Errorf("payload must be a non-null JSON object")
-	}
-
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
-		return false, fmt.Errorf("payload must be a JSON object")
-	}
-
-	rawStream, ok := obj["stream"]
-	if !ok {
-		return false, nil
-	}
-
-	streamTrimmed := bytes.TrimSpace(rawStream)
-	if bytes.Equal(streamTrimmed, []byte("null")) {
-		return false, fmt.Errorf("payload stream field must be a boolean")
-	}
-
-	var stream bool
-	if err := json.Unmarshal(streamTrimmed, &stream); err != nil {
-		return false, fmt.Errorf("payload stream field must be a boolean: %w", err)
-	}
-
-	return stream, nil
-}
-
-// isValidSHA256 reports whether s is a 64-character lowercase hexadecimal SHA-256 digest.
-func isValidSHA256(s string) bool {
-	if len(s) != sha256.Size*2 {
-		return false
-	}
-	for _, r := range s {
-		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
-			return false
-		}
-	}
-
-	return true
 }

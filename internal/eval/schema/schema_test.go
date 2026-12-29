@@ -1,7 +1,9 @@
-package eval
+package schema
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -29,9 +31,23 @@ func TestParseScheduleValidation(t *testing.T) {
 		t.Fatalf("expected stream flag derived as true")
 	}
 
-	proj := BuildProjection(sched, SHA256Hex([]byte(valid)))
+	// Validate must stay pure and leave caller structs untouched.
+	unparsed := sched
+	unparsed.Requests = append([]ScheduledRequest(nil), sched.Requests...)
+	unparsed.Requests[0].Stream = false
+	if err := unparsed.Validate(); err != nil {
+		t.Fatalf("expected Validate to accept payload with stream=true, got %v", err)
+	}
+	if unparsed.Requests[0].Stream {
+		t.Fatalf("expected Validate not to mutate Request.Stream")
+	}
+
+	proj := BuildProjection(unparsed, SHA256Hex([]byte(valid)))
 	if err := proj.Validate(); err != nil {
 		t.Fatalf("expected valid projection, got %v", err)
+	}
+	if !proj.Requests[0].Stream {
+		t.Fatalf("expected BuildProjection to derive stream=true from payload")
 	}
 	if proj.WarmupCount != 1 || proj.WarmupSHA256 == "" {
 		t.Fatalf("unexpected warmup metadata: count=%d sha=%q", proj.WarmupCount, proj.WarmupSHA256)
@@ -123,5 +139,40 @@ func TestParseScheduleValidation(t *testing.T) {
 	badProj.ScheduleSHA256 = "x"
 	if !errors.Is(badProj.Validate(), ErrInvalidProjection) {
 		t.Fatalf("expected invalid schedule_sha256 rejected")
+	}
+}
+
+func TestLoadResultsHashesRawBytesWhileStreaming(t *testing.T) {
+	rows := []ResultRow{
+		{RunID: "r1", ID: "req-1", Caller: "dev", IntervalID: "i1", ClientStatus: ClientStatusOK},
+		{RunID: "r1", ID: "req-2", Caller: "dev", IntervalID: "i1", ClientStatus: ClientStatusMissedStart},
+	}
+	encoded, err := MarshalJSONL(rows)
+	if err != nil {
+		t.Fatalf("MarshalJSONL: %v", err)
+	}
+	withBlank := append([]byte("\n"), encoded...)
+	path := filepath.Join(t.TempDir(), "results.jsonl")
+	if err := os.WriteFile(path, withBlank, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	got, sha, err := LoadResults(path)
+	if err != nil {
+		t.Fatalf("LoadResults: %v", err)
+	}
+	if len(got) != 2 || got[0].ID != "req-1" || got[1].ID != "req-2" {
+		t.Fatalf("unexpected rows: %+v", got)
+	}
+	if want := SHA256Hex(withBlank); sha != want {
+		t.Fatalf("sha=%s, want %s", sha, want)
+	}
+
+	badPath := filepath.Join(t.TempDir(), "bad.jsonl")
+	if err := os.WriteFile(badPath, []byte(`{"id":"ok"}`+"\n"+`{bad}`+"\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile bad: %v", err)
+	}
+	if _, _, err := LoadResults(badPath); !errors.Is(err, ErrInvalidArtifact) {
+		t.Fatalf("got err=%v, want ErrInvalidArtifact", err)
 	}
 }

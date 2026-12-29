@@ -1,10 +1,12 @@
-package eval
+package score
 
 import (
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/therealshek/llmgate/internal/eval/schema"
 )
 
 const (
@@ -107,9 +109,9 @@ type Report struct {
 }
 
 // Score validates saved artifacts offline and computes the three independent verdicts.
-func Score(proj Projection, manifest Manifest, rows []ResultRow, resultsSHA256 string) Report {
+func Score(proj schema.Projection, manifest schema.Manifest, rows []schema.ResultRow, resultsSHA256 string) Report {
 	report := Report{
-		ScoringRuleVersion: ScoringRuleVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
 		RunID:              manifest.RunID,
 		ExperimentID:       proj.ExperimentID,
 		RepeatID:           manifest.RepeatID,
@@ -136,7 +138,7 @@ func Score(proj Projection, manifest Manifest, rows []ResultRow, resultsSHA256 s
 	report.Integrity = Verdict{Status: VerdictPass}
 
 	// Phase 2: classify every scheduled row once and accumulate overall, caller, and interval buckets.
-	expected := make(map[string]ProjectionRequest, len(proj.Requests))
+	expected := make(map[string]schema.ProjectionRequest, len(proj.Requests))
 	for _, req := range proj.Requests {
 		expected[req.ID] = req
 	}
@@ -151,7 +153,7 @@ func Score(proj Projection, manifest Manifest, rows []ResultRow, resultsSHA256 s
 		byInterval[iv.ID] = newAccumulator(float64(iv.EndMS-iv.StartMS) / 1000.0)
 	}
 
-	maxStartDelayNS := proj.MaxStartDelayMS * msToNS
+	maxStartDelayNS := proj.MaxStartDelayMS * schema.MSToNS
 	var lateStarts int
 	var missedStarts int
 
@@ -160,7 +162,7 @@ func Score(proj Projection, manifest Manifest, rows []ResultRow, resultsSHA256 s
 		slo := proj.Callers[req.Caller]
 		outcome := classifyRow(row, req, slo)
 
-		if row.ClientStatus == ClientStatusMissedStart {
+		if row.ClientStatus == schema.ClientStatusMissedStart {
 			missedStarts++
 		} else if row.ActualStartNS != nil && *row.ActualStartNS-row.ScheduledNS > maxStartDelayNS {
 			lateStarts++
@@ -330,16 +332,16 @@ func writeBucket(b *strings.Builder, indent string, s SummaryBucket) {
 		indent, s.KnownPromptTokens, s.KnownCompletionTokens, s.UnknownUsageCount, s.KnownCompletionTPS)
 }
 
-func validateArtifactIntegrity(proj Projection, manifest Manifest, rows []ResultRow, resultsSHA256 string) []string {
+func validateArtifactIntegrity(proj schema.Projection, manifest schema.Manifest, rows []schema.ResultRow, resultsSHA256 string) []string {
 	var reasons []string
 
 	if err := proj.Validate(); err != nil {
 		return []string{fmt.Sprintf("invalid projection: %v", err)}
 	}
-	if manifest.ResultSchemaVersion != ResultSchemaVersion {
+	if manifest.ResultSchemaVersion != schema.ResultSchemaVersion {
 		reasons = append(reasons, fmt.Sprintf("unsupported result_schema_version=%d", manifest.ResultSchemaVersion))
 	}
-	if manifest.ScoringRuleVersion != ScoringRuleVersion {
+	if manifest.ScoringRuleVersion != schema.ScoringRuleVersion {
 		reasons = append(reasons, fmt.Sprintf("unsupported manifest scoring_rule_version=%d", manifest.ScoringRuleVersion))
 	}
 	if strings.TrimSpace(manifest.RunID) == "" {
@@ -354,10 +356,10 @@ func validateArtifactIntegrity(proj Projection, manifest Manifest, rows []Result
 	if manifest.Seed != proj.Seed {
 		reasons = append(reasons, "manifest seed does not match projection")
 	}
-	if !isValidSHA256(manifest.ScheduleSHA256) || manifest.ScheduleSHA256 != proj.ScheduleSHA256 {
+	if !schema.IsValidSHA256(manifest.ScheduleSHA256) || manifest.ScheduleSHA256 != proj.ScheduleSHA256 {
 		reasons = append(reasons, "manifest schedule_sha256 does not match projection")
 	}
-	if !isValidSHA256(manifest.ResultsSHA256) || !isValidSHA256(resultsSHA256) || manifest.ResultsSHA256 != resultsSHA256 {
+	if !schema.IsValidSHA256(manifest.ResultsSHA256) || !schema.IsValidSHA256(resultsSHA256) || manifest.ResultsSHA256 != resultsSHA256 {
 		reasons = append(reasons, "manifest results_sha256 does not match results file")
 	}
 	if manifest.MeasuredWindowMS != proj.MeasuredWindowMS {
@@ -369,7 +371,7 @@ func validateArtifactIntegrity(proj Projection, manifest Manifest, rows []Result
 	if manifest.MaxStartDelayMS != proj.MaxStartDelayMS {
 		reasons = append(reasons, "manifest max_start_delay_ms does not match projection")
 	}
-	if manifest.WarmupCount != proj.WarmupCount || !isValidSHA256(manifest.WarmupSHA256) || manifest.WarmupSHA256 != proj.WarmupSHA256 {
+	if manifest.WarmupCount != proj.WarmupCount || !schema.IsValidSHA256(manifest.WarmupSHA256) || manifest.WarmupSHA256 != proj.WarmupSHA256 {
 		reasons = append(reasons, "manifest warmup metadata does not match projection")
 	}
 	if manifest.MaxWorkers <= 0 {
@@ -387,12 +389,12 @@ func validateArtifactIntegrity(proj Projection, manifest Manifest, rows []Result
 			manifest.ResultCount, len(rows)))
 	}
 
-	expected := make(map[string]ProjectionRequest, len(proj.Requests))
+	expected := make(map[string]schema.ProjectionRequest, len(proj.Requests))
 	for _, req := range proj.Requests {
 		expected[req.ID] = req
 	}
 
-	drainCutoffNS := (proj.MeasuredWindowMS + proj.DrainTimeoutMS) * msToNS
+	drainCutoffNS := (proj.MeasuredWindowMS + proj.DrainTimeoutMS) * schema.MSToNS
 	seen := make(map[string]struct{}, len(rows))
 	for i, row := range rows {
 		if strings.TrimSpace(row.ID) == "" {
@@ -423,7 +425,7 @@ func validateArtifactIntegrity(proj Projection, manifest Manifest, rows []Result
 	return reasons
 }
 
-func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row ResultRow, req ProjectionRequest) []string {
+func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row schema.ResultRow, req schema.ProjectionRequest) []string {
 	var reasons []string
 
 	// Phase 1: verify identity, run binding, labels, and status enum.
@@ -453,7 +455,7 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row Resul
 	}
 
 	// Phase 2: enforce status-specific required timestamps and monotonic ordering.
-	expectedSchedNS := req.ArrivalMS * msToNS
+	expectedSchedNS := req.ArrivalMS * schema.MSToNS
 	if row.ScheduledNS != expectedSchedNS {
 		reasons = append(reasons, fmt.Sprintf("row %q scheduled_ns=%d does not match arrival_ms=%d", row.ID, row.ScheduledNS, req.ArrivalMS))
 	}
@@ -461,7 +463,7 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row Resul
 		reasons = append(reasons, fmt.Sprintf("row %q has negative scheduled_ns", row.ID))
 	}
 
-	if row.ClientStatus == ClientStatusMissedStart {
+	if row.ClientStatus == schema.ClientStatusMissedStart {
 		if row.DispatchNS != nil || row.ActualStartNS != nil || row.FirstTextNS != nil || row.LastTextNS != nil || row.EndNS != nil || row.HTTPStatus != nil {
 			reasons = append(reasons, fmt.Sprintf("row %q missed_start must not carry dispatch/response fields", row.ID))
 		}
@@ -469,7 +471,7 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row Resul
 		if row.DispatchNS == nil || row.ActualStartNS == nil || row.EndNS == nil {
 			reasons = append(reasons, fmt.Sprintf("row %q client_status=%q requires dispatch_ns, actual_start_ns, and end_ns", row.ID, row.ClientStatus))
 		}
-		if row.ClientStatus == ClientStatusOK {
+		if row.ClientStatus == schema.ClientStatusOK {
 			if row.HTTPStatus == nil || *row.HTTPStatus != 200 {
 				reasons = append(reasons, fmt.Sprintf("row %q ok status requires http_status=200", row.ID))
 			}
@@ -551,13 +553,13 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row Resul
 
 func isKnownClientStatus(status string) bool {
 	switch status {
-	case ClientStatusOK,
-		ClientStatusHTTPError,
-		ClientStatusProtocolError,
-		ClientStatusTransportError,
-		ClientStatusTimeout,
-		ClientStatusCanceled,
-		ClientStatusMissedStart:
+	case schema.ClientStatusOK,
+		schema.ClientStatusHTTPError,
+		schema.ClientStatusProtocolError,
+		schema.ClientStatusTransportError,
+		schema.ClientStatusTimeout,
+		schema.ClientStatusCanceled,
+		schema.ClientStatusMissedStart:
 		return true
 	default:
 		return false
@@ -565,13 +567,13 @@ func isKnownClientStatus(status string) bool {
 }
 
 // classifyRow assigns one mutually exclusive outcome matching the SPEC scoring table.
-func classifyRow(row ResultRow, req ProjectionRequest, slo CallerSLO) string {
+func classifyRow(row schema.ResultRow, req schema.ProjectionRequest, slo schema.CallerSLO) string {
 	switch row.ClientStatus {
-	case ClientStatusMissedStart:
+	case schema.ClientStatusMissedStart:
 		return OutcomeMissedStart
-	case ClientStatusCanceled:
+	case schema.ClientStatusCanceled:
 		return OutcomeCanceled
-	case ClientStatusTimeout:
+	case schema.ClientStatusTimeout:
 		return OutcomeTimeout
 	}
 
@@ -586,7 +588,7 @@ func classifyRow(row ResultRow, req ProjectionRequest, slo CallerSLO) string {
 		}
 	}
 
-	if row.HTTPStatus == nil || row.ClientStatus != ClientStatusOK {
+	if row.HTTPStatus == nil || row.ClientStatus != schema.ClientStatusOK {
 		return OutcomeFailed
 	}
 
@@ -607,9 +609,9 @@ func classifyRow(row ResultRow, req ProjectionRequest, slo CallerSLO) string {
 		return OutcomeFailed
 	}
 
-	e2eDeadlineNS := slo.E2EDeadlineMS * msToNS
+	e2eDeadlineNS := slo.E2EDeadlineMS * schema.MSToNS
 	if req.E2EDeadlineMS != nil {
-		e2eDeadlineNS = *req.E2EDeadlineMS * msToNS
+		e2eDeadlineNS = *req.E2EDeadlineMS * schema.MSToNS
 	}
 
 	// Deadlines start at scheduled_ns and pass when elapsed <= deadline exactly.
@@ -621,9 +623,9 @@ func classifyRow(row ResultRow, req ProjectionRequest, slo CallerSLO) string {
 		if row.FirstTextNS == nil {
 			return OutcomeFailed
 		}
-		ttftDeadlineNS := slo.TTFTDeadlineMS * msToNS
+		ttftDeadlineNS := slo.TTFTDeadlineMS * schema.MSToNS
 		if req.TTFTDeadlineMS != nil {
-			ttftDeadlineNS = *req.TTFTDeadlineMS * msToNS
+			ttftDeadlineNS = *req.TTFTDeadlineMS * schema.MSToNS
 		}
 		if *row.FirstTextNS-row.ScheduledNS > ttftDeadlineNS {
 			return OutcomeLate
@@ -677,7 +679,7 @@ func newAccumulator(windowSeconds float64) *bucketAccumulator {
 	}
 }
 
-func (a *bucketAccumulator) add(row ResultRow, outcome string) {
+func (a *bucketAccumulator) add(row schema.ResultRow, outcome string) {
 	a.bucket.Scheduled++
 
 	code := row.ErrorCode
@@ -685,7 +687,7 @@ func (a *bucketAccumulator) add(row ResultRow, outcome string) {
 		code = "unknown"
 	}
 
-	if row.ActualStartNS != nil && row.ClientStatus != ClientStatusMissedStart {
+	if row.ActualStartNS != nil && row.ClientStatus != schema.ClientStatusMissedStart {
 		a.startDelayNS = append(a.startDelayNS, *row.ActualStartNS-row.ScheduledNS)
 	}
 
@@ -751,7 +753,7 @@ func (a *bucketAccumulator) add(row ResultRow, outcome string) {
 	if row.CompletionTokens != nil {
 		a.bucket.KnownCompletionTokens += *row.CompletionTokens
 	}
-	if row.ClientStatus != ClientStatusMissedStart && (row.PromptTokens == nil || row.CompletionTokens == nil) {
+	if row.ClientStatus != schema.ClientStatusMissedStart && (row.PromptTokens == nil || row.CompletionTokens == nil) {
 		a.bucket.UnknownUsageCount++
 	}
 }
@@ -829,8 +831,8 @@ func computeLatencyStats(samples []int64) LatencyStats {
 
 	return LatencyStats{
 		Count:    n,
-		MedianMS: medianNS / float64(msToNS),
-		P99MS:    float64(sorted[p99Idx]) / float64(msToNS),
-		MaxMS:    float64(sorted[n-1]) / float64(msToNS),
+		MedianMS: medianNS / float64(schema.MSToNS),
+		P99MS:    float64(sorted[p99Idx]) / float64(schema.MSToNS),
+		MaxMS:    float64(sorted[n-1]) / float64(schema.MSToNS),
 	}
 }

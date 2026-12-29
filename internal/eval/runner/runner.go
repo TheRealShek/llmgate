@@ -1,4 +1,4 @@
-package eval
+package runner
 
 import (
 	"bytes"
@@ -18,6 +18,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/therealshek/llmgate/internal/eval/parse"
+	"github.com/therealshek/llmgate/internal/eval/schema"
 )
 
 const (
@@ -25,6 +28,9 @@ const (
 
 	defaultDialTimeout = 5 * time.Second
 	defaultTLSTimeout  = 5 * time.Second
+
+	// DefaultWarmupTimeout caps each sequential warm-up request before the measured window.
+	DefaultWarmupTimeout = 60 * time.Second
 )
 
 // RunConfig configures one open-loop evaluation execution against a single target.
@@ -33,6 +39,7 @@ type RunConfig struct {
 	APIKey           string
 	ConnectionPolicy string
 	MaxWorkers       int
+	WarmupTimeout    time.Duration
 	RunID            string
 	RepeatID         string
 	Policy           string
@@ -42,7 +49,7 @@ type RunConfig struct {
 	ModelRevision    string
 	CodeRevision     string
 	TemplateRevision string
-	Limits           ParseLimits
+	Limits           parse.Limits
 	OutputDir        string
 
 	// beforeRequestDo is a package-private hook used by tests to inject post-admission delays.
@@ -51,49 +58,55 @@ type RunConfig struct {
 
 // RunResult returns the manifest and rows produced by Run.
 type RunResult struct {
-	Manifest Manifest
-	Rows     []ResultRow
+	Manifest schema.Manifest
+	Rows     []schema.ResultRow
 }
 
 // NormalizeAndValidate validates runner settings and fills default values.
 func (c *RunConfig) NormalizeAndValidate() (*url.URL, error) {
 	parsed, err := url.Parse(strings.TrimSpace(c.TargetURL))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return nil, fmt.Errorf("%w: target_url must be a valid http or https URL", ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: target_url must be a valid http or https URL", schema.ErrInvalidConfig)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, fmt.Errorf("%w: unsupported target scheme %q", ErrInvalidConfig, parsed.Scheme)
+		return nil, fmt.Errorf("%w: unsupported target scheme %q", schema.ErrInvalidConfig, parsed.Scheme)
 	}
 	if parsed.User != nil {
-		return nil, fmt.Errorf("%w: target_url must not contain credentials", ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: target_url must not contain credentials", schema.ErrInvalidConfig)
 	}
 
 	// Build request URLs from scheme and host only so unexpected paths or queries cannot leak.
 	baseURL := &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
 
 	if c.ConnectionPolicy == "" {
-		c.ConnectionPolicy = ConnectionPolicyNewConnection
+		c.ConnectionPolicy = schema.ConnectionPolicyNewConnection
 	}
-	if c.ConnectionPolicy != ConnectionPolicyNewConnection && c.ConnectionPolicy != ConnectionPolicyKeepAlive {
-		return nil, fmt.Errorf("%w: unsupported connection_policy %q", ErrInvalidConfig, c.ConnectionPolicy)
+	if c.ConnectionPolicy != schema.ConnectionPolicyNewConnection && c.ConnectionPolicy != schema.ConnectionPolicyKeepAlive {
+		return nil, fmt.Errorf("%w: unsupported connection_policy %q", schema.ErrInvalidConfig, c.ConnectionPolicy)
 	}
 	if c.MaxWorkers <= 0 {
-		return nil, fmt.Errorf("%w: max_workers must be positive", ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: max_workers must be positive", schema.ErrInvalidConfig)
+	}
+	if c.WarmupTimeout < 0 {
+		return nil, fmt.Errorf("%w: warmup_timeout must be non-negative", schema.ErrInvalidConfig)
+	}
+	if c.WarmupTimeout == 0 {
+		c.WarmupTimeout = DefaultWarmupTimeout
 	}
 	if c.APIKey != "" && c.APIKey != strings.TrimSpace(c.APIKey) {
-		return nil, fmt.Errorf("%w: api_key must not have leading or trailing whitespace", ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: api_key must not have leading or trailing whitespace", schema.ErrInvalidConfig)
 	}
 	if c.RunID == "" {
 		c.RunID = newRunID()
 	}
-	c.Limits = c.Limits.normalize()
+	c.Limits = c.Limits.Normalize()
 
 	return baseURL, nil
 }
 
 // Run executes schedule against a single target using bounded pre-started workers and a monotonic clock.
 // When OutputDir is set, manifest.json and results.jsonl are written atomically before returning.
-func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunConfig) (RunResult, error) {
+func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, cfg RunConfig) (RunResult, error) {
 	// Phase 1: validate schedule and config, pre-resolve DNS, and build the HTTP client.
 	if err := schedule.Validate(); err != nil {
 		return RunResult{}, err
@@ -104,7 +117,7 @@ func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunC
 	}
 
 	endpointURL := baseURL.ResolveReference(&url.URL{Path: chatCompletionsPath}).String()
-	warmupSHA := WarmupDigest(schedule.Warmup)
+	warmupSHA := schema.WarmupDigest(schedule.Warmup)
 
 	transport, err := newEvalTransport(ctx, baseURL, cfg.ConnectionPolicy, cfg.MaxWorkers)
 	if err != nil {
@@ -120,9 +133,9 @@ func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunC
 	}
 
 	startedAtUTC := time.Now().UTC()
-	manifest := Manifest{
-		ResultSchemaVersion: ResultSchemaVersion,
-		ScoringRuleVersion:  ScoringRuleVersion,
+	manifest := schema.Manifest{
+		ResultSchemaVersion: schema.ResultSchemaVersion,
+		ScoringRuleVersion:  schema.ScoringRuleVersion,
 		RunID:               cfg.RunID,
 		ExperimentID:        schedule.ExperimentID,
 		RepeatID:            cfg.RepeatID,
@@ -152,9 +165,9 @@ func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunC
 	if err := runWarmup(ctx, client, endpointURL, cfg, schedule.Warmup); err != nil {
 		manifest.FinishedAtUTC = time.Now().UTC().Format(time.RFC3339Nano)
 		manifest.ForcedTermination = ctx.Err() != nil
-		warmupErr := fmt.Errorf("%w: %w", ErrWarmupFailed, err)
+		warmupErr := fmt.Errorf("%w: %w", schema.ErrWarmupFailed, err)
 		if cfg.OutputDir != "" {
-			if writeErr := WriteJSON(filepath.Join(cfg.OutputDir, "manifest.json"), manifest); writeErr != nil {
+			if writeErr := schema.WriteJSON(filepath.Join(cfg.OutputDir, "manifest.json"), manifest); writeErr != nil {
 				return RunResult{Manifest: manifest}, errors.Join(warmupErr, fmt.Errorf("write failed warmup manifest: %w", writeErr))
 			}
 		}
@@ -162,14 +175,14 @@ func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunC
 	}
 	manifest.WarmupCompleted = true
 
-	// Phase 3: prepare dispatch order, pre-encoded payloads, and pre-started workers with zero queue.
+	// Phase 3: prepare dispatch order, derived stream flags, and pre-started workers with zero queue.
 	plan := buildDispatchPlan(schedule.Requests)
-	rows := make([]ResultRow, len(schedule.Requests))
+	rows := make([]schema.ResultRow, len(schedule.Requests))
 
 	var activeWorkers atomic.Int64
 	var peakWorkers atomic.Int64
 	var t0 time.Time
-	drainCutoffNS := (schedule.MeasuredWindowMS + schedule.DrainTimeoutMS) * msToNS
+	drainCutoffNS := (schedule.MeasuredWindowMS + schedule.DrainTimeoutMS) * schema.MSToNS
 	var runCtx context.Context
 	var cancelRun context.CancelFunc
 
@@ -214,7 +227,7 @@ func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunC
 	defer cancelRun()
 
 	// Phase 4: dispatch arrivals from monotonic t0 without buffering or catch-up bursts.
-	maxStartDelayNS := schedule.MaxStartDelayMS * msToNS
+	maxStartDelayNS := schedule.MaxStartDelayMS * schema.MSToNS
 	var timer *time.Timer
 	defer func() {
 		if timer != nil {
@@ -224,7 +237,10 @@ func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunC
 
 	for _, entry := range plan {
 		req := schedule.Requests[entry.index]
-		scheduledNS := req.ArrivalMS * msToNS
+		if stream, err := schema.ParsePayloadStream(req.Payload); err == nil {
+			req.Stream = stream
+		}
+		scheduledNS := req.ArrivalMS * schema.MSToNS
 		scheduledAt := t0.Add(time.Duration(scheduledNS))
 
 		waitDuration := scheduledAt.Sub(time.Now())
@@ -248,9 +264,9 @@ func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunC
 		}
 
 		if runCtx.Err() != nil {
-			reason := MissedStartSchedulerLate
+			reason := schema.MissedStartSchedulerLate
 			if ctx.Err() != nil || errors.Is(runCtx.Err(), context.Canceled) {
-				reason = MissedStartRunCanceled
+				reason = schema.MissedStartRunCanceled
 			}
 			rows[entry.index] = missedStartRow(cfg.RunID, req, scheduledNS, reason)
 			continue
@@ -258,7 +274,7 @@ func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunC
 
 		dispatchNS := time.Since(t0).Nanoseconds()
 		if dispatchNS-scheduledNS > maxStartDelayNS {
-			rows[entry.index] = missedStartRow(cfg.RunID, req, scheduledNS, MissedStartSchedulerLate)
+			rows[entry.index] = missedStartRow(cfg.RunID, req, scheduledNS, schema.MissedStartSchedulerLate)
 			continue
 		}
 
@@ -271,7 +287,7 @@ func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunC
 				dispatchNS:  dispatchNS,
 			}
 		default:
-			rows[entry.index] = missedStartRow(cfg.RunID, req, scheduledNS, MissedStartWorkerExhausted)
+			rows[entry.index] = missedStartRow(cfg.RunID, req, scheduledNS, schema.MissedStartWorkerExhausted)
 		}
 	}
 
@@ -285,17 +301,17 @@ func Run(ctx context.Context, schedule Schedule, scheduleSHA256 string, cfg RunC
 	manifest.PeakActiveWorkers = int(peakWorkers.Load())
 	manifest.ForcedTermination = ctx.Err() != nil
 	manifest.ResultCount = len(rows)
-	jsonlBytes, err := MarshalJSONL(rows)
+	jsonlBytes, err := schema.MarshalJSONL(rows)
 	if err != nil {
 		return RunResult{Manifest: manifest, Rows: rows}, err
 	}
-	manifest.ResultsSHA256 = SHA256Hex(jsonlBytes)
+	manifest.ResultsSHA256 = schema.SHA256Hex(jsonlBytes)
 
 	if cfg.OutputDir != "" {
-		if err := writeFileAtomically(filepath.Join(cfg.OutputDir, "results.jsonl"), jsonlBytes); err != nil {
+		if err := schema.WriteFileAtomically(filepath.Join(cfg.OutputDir, "results.jsonl"), jsonlBytes); err != nil {
 			return RunResult{Manifest: manifest, Rows: rows}, err
 		}
-		if err := WriteJSON(filepath.Join(cfg.OutputDir, "manifest.json"), manifest); err != nil {
+		if err := schema.WriteJSON(filepath.Join(cfg.OutputDir, "manifest.json"), manifest); err != nil {
 			return RunResult{Manifest: manifest, Rows: rows}, err
 		}
 	}
@@ -310,13 +326,13 @@ type dispatchEntry struct {
 
 type dispatchJob struct {
 	index       int
-	req         ScheduledRequest
+	req         schema.ScheduledRequest
 	scheduledNS int64
 	dispatchNS  int64
 }
 
 // buildDispatchPlan sorts indices by arrival time while keeping schedule order for ties.
-func buildDispatchPlan(requests []ScheduledRequest) []dispatchEntry {
+func buildDispatchPlan(requests []schema.ScheduledRequest) []dispatchEntry {
 	plan := make([]dispatchEntry, len(requests))
 	for i, req := range requests {
 		plan[i] = dispatchEntry{index: i, arrivalMS: req.ArrivalMS}
@@ -334,7 +350,7 @@ func buildDispatchPlan(requests []ScheduledRequest) []dispatchEntry {
 	return plan
 }
 
-// newEvalTransport pre-resolves the target host before t0 while preserving TLS ServerName.
+// newEvalTransport pre-resolves the target host before t0 while preserving TLS ServerName and IP fallback.
 func newEvalTransport(ctx context.Context, baseURL *url.URL, policy string, maxWorkers int) (*http.Transport, error) {
 	host := baseURL.Hostname()
 	port := baseURL.Port()
@@ -346,16 +362,22 @@ func newEvalTransport(ctx context.Context, baseURL *url.URL, policy string, maxW
 		}
 	}
 
-	dialAddr := net.JoinHostPort(host, port)
-	if net.ParseIP(host) == nil {
+	var dialAddrs []string
+	if net.ParseIP(host) != nil {
+		dialAddrs = []string{net.JoinHostPort(host, port)}
+	} else {
 		resolver := &net.Resolver{}
 		resolveCtx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
 		addrs, err := resolver.LookupHost(resolveCtx, host)
 		cancel()
 		if err != nil || len(addrs) == 0 {
-			return nil, fmt.Errorf("%w: resolve target host %q: %v", ErrInvalidConfig, host, err)
+			return nil, fmt.Errorf("%w: resolve target host %q: %v", schema.ErrInvalidConfig, host, err)
 		}
-		dialAddr = net.JoinHostPort(addrs[0], port)
+
+		dialAddrs = make([]string, len(addrs))
+		for i, addr := range addrs {
+			dialAddrs[i] = net.JoinHostPort(addr, port)
+		}
 	}
 
 	dialer := &net.Dialer{
@@ -365,10 +387,10 @@ func newEvalTransport(ctx context.Context, baseURL *url.URL, policy string, maxW
 
 	return &http.Transport{
 		DialContext: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
-			return dialer.DialContext(dialCtx, network, dialAddr)
+			return dialWithFallback(dialCtx, dialer.DialContext, network, dialAddrs)
 		},
 		TLSHandshakeTimeout: defaultTLSTimeout,
-		DisableKeepAlives:   policy == ConnectionPolicyNewConnection,
+		DisableKeepAlives:   policy == schema.ConnectionPolicyNewConnection,
 		MaxIdleConns:        maxWorkers,
 		MaxIdleConnsPerHost: maxWorkers,
 		MaxConnsPerHost:     maxWorkers,
@@ -376,14 +398,38 @@ func newEvalTransport(ctx context.Context, baseURL *url.URL, policy string, maxW
 	}, nil
 }
 
+// dialWithFallback attempts each pre-resolved IP address in order so a single dead address does not fail requests.
+func dialWithFallback(
+	ctx context.Context,
+	dial func(context.Context, string, string) (net.Conn, error),
+	network string,
+	addrs []string,
+) (net.Conn, error) {
+	var errs []error
+	for _, addr := range addrs {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+
+		conn, err := dial(ctx, network, addr)
+		if err == nil {
+			return conn, nil
+		}
+		errs = append(errs, err)
+	}
+
+	return nil, errors.Join(errs...)
+}
+
 // runWarmup executes warm-up requests sequentially before the measured timeline starts.
-func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg RunConfig, warmup []WarmupRequest) error {
+func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg RunConfig, warmup []schema.WarmupRequest) error {
 	for _, w := range warmup {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 
-		reqCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		reqCtx, cancel := context.WithTimeout(ctx, cfg.WarmupTimeout)
 		httpReq, err := newChatRequest(reqCtx, endpointURL, cfg.APIKey, w.Payload)
 		if err != nil {
 			cancel()
@@ -397,13 +443,13 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 			return fmt.Errorf("warmup %q request failed: %s", w.ID, kind)
 		}
 
-		stream, _ := parsePayloadStream(w.Payload)
-		var parsed ParsedResponse
+		stream, _ := schema.ParsePayloadStream(w.Payload)
+		var parsed parse.Response
 		if resp.StatusCode == http.StatusOK {
 			if stream {
-				parsed = ParseSSEResponse(reqCtx, resp.Body, cfg.Limits, func() int64 { return 0 })
+				parsed = parse.SSEResponse(reqCtx, resp.Body, cfg.Limits, func() int64 { return 0 })
 			} else {
-				parsed = ParseJSONResponse(reqCtx, resp.Body, cfg.Limits)
+				parsed = parse.JSONResponse(reqCtx, resp.Body, cfg.Limits)
 			}
 		}
 		_ = resp.Body.Close()
@@ -412,7 +458,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("warmup %q returned HTTP %d", w.ID, resp.StatusCode)
 		}
-		if parsed.ClientStatus != ClientStatusOK {
+		if parsed.ClientStatus != schema.ClientStatusOK {
 			return fmt.Errorf("warmup %q failed: %s (%s)", w.ID, parsed.ClientStatus, parsed.ProtocolErrorKind)
 		}
 	}
@@ -421,8 +467,8 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 }
 
 // executeRequest sends one POST without automatic replay and captures exact monotonic offsets.
-func executeRequest(ctx context.Context, client *http.Client, endpointURL string, cfg RunConfig, t0 time.Time, drainCutoffNS int64, job dispatchJob) ResultRow {
-	row := ResultRow{
+func executeRequest(ctx context.Context, client *http.Client, endpointURL string, cfg RunConfig, t0 time.Time, drainCutoffNS int64, job dispatchJob) schema.ResultRow {
+	row := schema.ResultRow{
 		RunID:        cfg.RunID,
 		ID:           job.req.ID,
 		Caller:       job.req.Caller,
@@ -445,7 +491,7 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 		row.ActualStartNS = ptrInt64(endNS)
 		row.StartLagNS = ptrInt64(endNS - job.scheduledNS)
 		row.EndNS = ptrInt64(endNS)
-		row.ClientStatus = ClientStatusTransportError
+		row.ClientStatus = schema.ClientStatusTransportError
 		row.TransportErrorKind = "build_request_error"
 		return row
 	}
@@ -462,11 +508,11 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 		row.TransportErrorKind = kind
 		switch kind {
 		case "deadline_exceeded":
-			row.ClientStatus = ClientStatusTimeout
+			row.ClientStatus = schema.ClientStatusTimeout
 		case "canceled":
-			row.ClientStatus = ClientStatusCanceled
+			row.ClientStatus = schema.ClientStatusCanceled
 		default:
-			row.ClientStatus = ClientStatusTransportError
+			row.ClientStatus = schema.ClientStatusTransportError
 		}
 		return row
 	}
@@ -478,29 +524,29 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 	row.RetryAfter = sanitizeRetryAfter(resp.Header.Get("Retry-After"), cfg.APIKey)
 
 	if status != http.StatusOK {
-		row.ErrorCode = redactIfSecret(ParseErrorCode(resp.Body, cfg.Limits.MaxErrorBodyBytes), cfg.APIKey)
+		row.ErrorCode = redactIfSecret(parse.ErrorCode(resp.Body, cfg.Limits.MaxErrorBodyBytes), cfg.APIKey)
 		endNS := time.Since(t0).Nanoseconds()
 		row.EndNS = ptrInt64(max(endNS, actualStartNS))
 
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			row.ClientStatus = ClientStatusTimeout
+			row.ClientStatus = schema.ClientStatusTimeout
 			row.TransportErrorKind = "deadline_exceeded"
 		} else if errors.Is(ctx.Err(), context.Canceled) {
-			row.ClientStatus = ClientStatusCanceled
+			row.ClientStatus = schema.ClientStatusCanceled
 			row.TransportErrorKind = "canceled"
 		} else {
-			row.ClientStatus = ClientStatusHTTPError
+			row.ClientStatus = schema.ClientStatusHTTPError
 		}
 		return row
 	}
 
-	var parsed ParsedResponse
+	var parsed parse.Response
 	if job.req.Stream {
-		parsed = ParseSSEResponse(ctx, resp.Body, cfg.Limits, func() int64 {
+		parsed = parse.SSEResponse(ctx, resp.Body, cfg.Limits, func() int64 {
 			return max(time.Since(t0).Nanoseconds(), actualStartNS)
 		})
 	} else {
-		parsed = ParseJSONResponse(ctx, resp.Body, cfg.Limits)
+		parsed = parse.JSONResponse(ctx, resp.Body, cfg.Limits)
 	}
 
 	endNS := time.Since(t0).Nanoseconds()
@@ -526,8 +572,8 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 	row.ResponseBytes = parsed.ResponseBytes
 
 	// A buffered response that finishes parsing after the drain cutoff must be recorded as timed out.
-	if row.ClientStatus == ClientStatusOK && *row.EndNS > drainCutoffNS {
-		row.ClientStatus = ClientStatusTimeout
+	if row.ClientStatus == schema.ClientStatusOK && *row.EndNS > drainCutoffNS {
+		row.ClientStatus = schema.ClientStatusTimeout
 		row.TransportErrorKind = "deadline_exceeded"
 	}
 
@@ -557,8 +603,8 @@ func newChatRequest(ctx context.Context, endpointURL, apiKey string, payload []b
 	return req, nil
 }
 
-func missedStartRow(runID string, req ScheduledRequest, scheduledNS int64, reason string) ResultRow {
-	return ResultRow{
+func missedStartRow(runID string, req schema.ScheduledRequest, scheduledNS int64, reason string) schema.ResultRow {
+	return schema.ResultRow{
 		RunID:             runID,
 		ID:                req.ID,
 		Caller:            req.Caller,
@@ -568,7 +614,7 @@ func missedStartRow(runID string, req ScheduledRequest, scheduledNS int64, reaso
 		PassageGroup:      req.PassageGroup,
 		Stream:            req.Stream,
 		ScheduledNS:       scheduledNS,
-		ClientStatus:      ClientStatusMissedStart,
+		ClientStatus:      schema.ClientStatusMissedStart,
 		MissedStartReason: reason,
 	}
 }

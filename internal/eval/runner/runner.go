@@ -464,6 +464,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 		}
 		start := time.Now()
 
+		// Phase 1: build the request with a dedicated per-warmup deadline.
 		reqCtx, cancel := context.WithTimeout(ctx, cfg.WarmupTimeout)
 		httpReq, err := newChatRequest(reqCtx, endpointURL, cfg.APIKey, w.Payload)
 		if err != nil {
@@ -474,6 +475,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 			return results, fmt.Errorf("warmup %q build request: %w", w.ID, err)
 		}
 
+		// Phase 2: send the warm-up request and classify transport failures.
 		resp, err := client.Do(httpReq)
 		if err != nil {
 			kind := classifyTransportErr(reqCtx, err)
@@ -491,6 +493,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 			return results, fmt.Errorf("warmup %q request failed: %s", w.ID, kind)
 		}
 
+		// Phase 3: parse the response body when HTTP 200 and capture compact metadata.
 		status := resp.StatusCode
 		res.HTTPStatus = &status
 		res.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey)
@@ -515,6 +518,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 		res.E2EMS = float64(time.Since(start).Nanoseconds()) / float64(schema.MSToNS)
 		results = append(results, res)
 
+		// Phase 4: fail fast so the measured run never starts on an unwarmed target.
 		if resp.StatusCode != http.StatusOK {
 			return results, fmt.Errorf("warmup %q returned HTTP %d", w.ID, resp.StatusCode)
 		}

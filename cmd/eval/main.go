@@ -129,6 +129,7 @@ func runEval(ctx context.Context, args []string) error {
 }
 
 func runScore(args []string) error {
+	// Phase 1: parse and validate required flags.
 	fs := flag.NewFlagSet("score", flag.ContinueOnError)
 	projectionPath := fs.String("projection", "", "path to body-free projection JSON")
 	manifestPath := fs.String("manifest", "", "path to manifest.json")
@@ -142,6 +143,7 @@ func runScore(args []string) error {
 		return fmt.Errorf("score requires -projection, -manifest, and -results")
 	}
 
+	// Phase 2: load projection, manifest, and results with digest verification.
 	proj, err := schema.LoadProjection(*projectionPath)
 	if err != nil {
 		return err
@@ -155,6 +157,7 @@ func runScore(args []string) error {
 		return err
 	}
 
+	// Phase 3: score artifacts and emit the report to file or stdout.
 	report := score.Score(proj, manifest, rows, resultsSHA)
 	if *outPath != "" {
 		switch *format {
@@ -184,6 +187,7 @@ func runScore(args []string) error {
 		}
 	}
 
+	// Phase 4: exit non-zero when integrity checks failed.
 	if report.Integrity.Status != score.VerdictPass {
 		return fmt.Errorf("%w: %s", score.ErrIntegrityFailed, strings.Join(report.Integrity.Reasons, "; "))
 	}

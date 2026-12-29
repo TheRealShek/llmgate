@@ -3,6 +3,7 @@ package score
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -216,6 +217,21 @@ func Score(proj schema.Projection, manifest schema.Manifest, rows []schema.Resul
 	report.ByPrefixID = finalizeSliceMap(byPrefixID)
 	report.ByPassageGroup = finalizeSliceMap(byPassageGroup)
 
+	if len(overall.overflowReasons) > 0 {
+		report.Integrity = Verdict{
+			Status:  VerdictFail,
+			Reasons: overall.overflowReasons,
+		}
+		report.GeneratorValidity = Verdict{
+			Status:  VerdictInvalid,
+			Reasons: []string{"artifact integrity failed"},
+		}
+		report.Acceptance = Verdict{
+			Status:  VerdictFail,
+			Reasons: []string{"artifact integrity failed"},
+		}
+		return report
+	}
 	if !verifyBucketTotal(report.Overall) {
 		report.Integrity = Verdict{
 			Status:  VerdictFail,
@@ -409,6 +425,7 @@ func validateArtifactIntegrity(proj schema.Projection, manifest schema.Manifest,
 	if manifest.WarmupCount != proj.WarmupCount || !schema.IsValidSHA256(manifest.WarmupSHA256) || manifest.WarmupSHA256 != proj.WarmupSHA256 {
 		reasons = append(reasons, "manifest warmup metadata does not match projection")
 	}
+	reasons = append(reasons, validateWarmupResults(manifest)...)
 	if manifest.MaxWorkers <= 0 {
 		reasons = append(reasons, "manifest max_workers must be positive")
 	}
@@ -499,7 +516,16 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row schem
 	}
 
 	if row.ClientStatus == schema.ClientStatusMissedStart {
-		if row.DispatchNS != nil || row.ActualStartNS != nil || row.WroteRequestNS != nil || row.ResponseHeaderNS != nil || row.ConnReused != nil || row.FirstTextNS != nil || row.LastTextNS != nil || row.EndNS != nil || row.HTTPStatus != nil {
+		hasUnexpectedFields := row.DispatchNS != nil ||
+			row.ActualStartNS != nil ||
+			row.WroteRequestNS != nil ||
+			row.ResponseHeaderNS != nil ||
+			row.ConnReused != nil ||
+			row.FirstTextNS != nil ||
+			row.LastTextNS != nil ||
+			row.EndNS != nil ||
+			row.HTTPStatus != nil
+		if hasUnexpectedFields {
 			reasons = append(reasons, fmt.Sprintf("row %q missed_start must not carry dispatch/response fields", row.ID))
 		}
 	} else {
@@ -603,14 +629,14 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row schem
 		if row.Timings.PredictedN != nil && *row.Timings.PredictedN < 0 {
 			reasons = append(reasons, fmt.Sprintf("row %q has negative timings.predicted_n", row.ID))
 		}
-		if row.Timings.PromptMS != nil && *row.Timings.PromptMS < 0 {
-			reasons = append(reasons, fmt.Sprintf("row %q has negative timings.prompt_ms", row.ID))
+		if row.Timings.PromptMS != nil && !isFiniteNonNegative(*row.Timings.PromptMS) {
+			reasons = append(reasons, fmt.Sprintf("row %q has invalid timings.prompt_ms", row.ID))
 		}
-		if row.Timings.PredictedMS != nil && *row.Timings.PredictedMS < 0 {
-			reasons = append(reasons, fmt.Sprintf("row %q has negative timings.predicted_ms", row.ID))
+		if row.Timings.PredictedMS != nil && !isFiniteNonNegative(*row.Timings.PredictedMS) {
+			reasons = append(reasons, fmt.Sprintf("row %q has invalid timings.predicted_ms", row.ID))
 		}
-		if row.Timings.PredictedPerSecond != nil && *row.Timings.PredictedPerSecond < 0 {
-			reasons = append(reasons, fmt.Sprintf("row %q has negative timings.predicted_per_second", row.ID))
+		if row.Timings.PredictedPerSecond != nil && !isFiniteNonNegative(*row.Timings.PredictedPerSecond) {
+			reasons = append(reasons, fmt.Sprintf("row %q has invalid timings.predicted_per_second", row.ID))
 		}
 	}
 	if row.ResponseBytes < 0 {
@@ -618,6 +644,67 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row schem
 	}
 
 	return reasons
+}
+
+func validateWarmupResults(manifest schema.Manifest) []string {
+	var reasons []string
+
+	if manifest.WarmupCompleted {
+		if len(manifest.WarmupResults) != manifest.WarmupCount {
+			reasons = append(reasons, fmt.Sprintf("manifest warmup_results count=%d does not match warmup_count=%d when warmup_completed=true",
+				len(manifest.WarmupResults), manifest.WarmupCount))
+		}
+	} else if len(manifest.WarmupResults) > manifest.WarmupCount {
+		reasons = append(reasons, fmt.Sprintf("manifest warmup_results count=%d exceeds warmup_count=%d",
+			len(manifest.WarmupResults), manifest.WarmupCount))
+	}
+
+	seen := make(map[string]struct{}, len(manifest.WarmupResults))
+	for i, w := range manifest.WarmupResults {
+		if strings.TrimSpace(w.ID) == "" {
+			reasons = append(reasons, fmt.Sprintf("warmup_results[%d] has empty id", i))
+			continue
+		}
+		if _, dup := seen[w.ID]; dup {
+			reasons = append(reasons, fmt.Sprintf("duplicate warmup result id %q", w.ID))
+			continue
+		}
+		seen[w.ID] = struct{}{}
+
+		if !isKnownClientStatus(w.ClientStatus) {
+			reasons = append(reasons, fmt.Sprintf("warmup result %q has unknown client_status=%q", w.ID, w.ClientStatus))
+			continue
+		}
+		if manifest.WarmupCompleted {
+			if w.ClientStatus != schema.ClientStatusOK {
+				reasons = append(reasons, fmt.Sprintf("warmup result %q has non-ok client_status=%q with warmup_completed=true", w.ID, w.ClientStatus))
+			}
+			if w.HTTPStatus == nil || *w.HTTPStatus != 200 {
+				reasons = append(reasons, fmt.Sprintf("warmup result %q requires http_status=200 with warmup_completed=true", w.ID))
+			}
+		}
+	}
+
+	return reasons
+}
+
+func isFiniteNonNegative(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+}
+
+func addNonNegativeInt64(a, b int64) (int64, bool) {
+	if a > math.MaxInt64-b {
+		return 0, false
+	}
+	return a + b, true
+}
+
+func addFiniteFloat64(a, b float64) (float64, bool) {
+	sum := a + b
+	if math.IsNaN(sum) || math.IsInf(sum, 0) {
+		return 0, false
+	}
+	return sum, true
 }
 
 func isKnownClientStatus(status string) bool {
@@ -733,6 +820,7 @@ type bucketAccumulator struct {
 	e2eNS                    []int64
 	maxGapNS                 []int64
 	rejectNS                 map[string][]int64
+	overflowReasons          []string
 }
 
 func addLabeled(dst map[string]*bucketAccumulator, label string, windowSeconds float64, row schema.ResultRow, outcome string) {
@@ -832,7 +920,7 @@ func (a *bucketAccumulator) add(row schema.ResultRow, outcome string) {
 	if outcome == OutcomeOnTime || outcome == OutcomeLate {
 		a.bucket.Complete++
 		if row.CompletionTokens != nil {
-			a.completeCompletionTokens += *row.CompletionTokens
+			a.addInt64(&a.completeCompletionTokens, *row.CompletionTokens, row.ID, "complete_completion_tokens")
 		}
 		if row.EndNS != nil {
 			a.e2eNS = append(a.e2eNS, *row.EndNS-row.ScheduledNS)
@@ -846,14 +934,14 @@ func (a *bucketAccumulator) add(row schema.ResultRow, outcome string) {
 	}
 
 	if outcome == OutcomeLengthCapped && row.CompletionTokens != nil {
-		a.bucket.LengthCappedTokens += *row.CompletionTokens
+		a.addInt64(&a.bucket.LengthCappedTokens, *row.CompletionTokens, row.ID, "length_capped_tokens")
 	}
 
 	if row.PromptTokens != nil {
-		a.bucket.KnownPromptTokens += *row.PromptTokens
+		a.addInt64(&a.bucket.KnownPromptTokens, *row.PromptTokens, row.ID, "prompt_tokens")
 	}
 	if row.CompletionTokens != nil {
-		a.bucket.KnownCompletionTokens += *row.CompletionTokens
+		a.addInt64(&a.bucket.KnownCompletionTokens, *row.CompletionTokens, row.ID, "completion_tokens")
 	}
 	if row.ClientStatus != schema.ClientStatusMissedStart && (row.PromptTokens == nil || row.CompletionTokens == nil) {
 		a.bucket.UnknownUsageCount++
@@ -862,25 +950,43 @@ func (a *bucketAccumulator) add(row schema.ResultRow, outcome string) {
 	if row.Timings != nil {
 		a.timings.SampleCount++
 		if row.Timings.PromptN != nil {
-			a.timings.PromptN += *row.Timings.PromptN
+			a.addInt64(&a.timings.PromptN, *row.Timings.PromptN, row.ID, "timings.prompt_n")
 		}
 		if row.Timings.CacheN != nil {
-			a.timings.CacheN += *row.Timings.CacheN
+			a.addInt64(&a.timings.CacheN, *row.Timings.CacheN, row.ID, "timings.cache_n")
 		}
 		if row.Timings.PredictedN != nil {
-			a.timings.PredictedN += *row.Timings.PredictedN
+			a.addInt64(&a.timings.PredictedN, *row.Timings.PredictedN, row.ID, "timings.predicted_n")
 		}
 		if row.Timings.PromptMS != nil {
-			a.timings.PromptMS += *row.Timings.PromptMS
+			a.addFloat64(&a.timings.PromptMS, *row.Timings.PromptMS, row.ID, "timings.prompt_ms")
 		}
 		if row.Timings.PredictedMS != nil {
-			a.timings.PredictedMS += *row.Timings.PredictedMS
+			a.addFloat64(&a.timings.PredictedMS, *row.Timings.PredictedMS, row.ID, "timings.predicted_ms")
 		}
 		if row.Timings.PredictedPerSecond != nil {
-			a.predictedPPSSum += *row.Timings.PredictedPerSecond
+			a.addFloat64(&a.predictedPPSSum, *row.Timings.PredictedPerSecond, row.ID, "timings.predicted_per_second")
 			a.timings.PredictedPPSCount++
 		}
 	}
+}
+
+func (a *bucketAccumulator) addInt64(dst *int64, delta int64, rowID, field string) {
+	sum, ok := addNonNegativeInt64(*dst, delta)
+	if !ok {
+		a.overflowReasons = append(a.overflowReasons, fmt.Sprintf("row %q overflows %s total", rowID, field))
+		return
+	}
+	*dst = sum
+}
+
+func (a *bucketAccumulator) addFloat64(dst *float64, delta float64, rowID, field string) {
+	sum, ok := addFiniteFloat64(*dst, delta)
+	if !ok {
+		a.overflowReasons = append(a.overflowReasons, fmt.Sprintf("row %q produces non-finite %s total", rowID, field))
+		return
+	}
+	*dst = sum
 }
 
 func (a *bucketAccumulator) finalize() SummaryBucket {

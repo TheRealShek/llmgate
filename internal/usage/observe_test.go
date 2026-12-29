@@ -44,6 +44,8 @@ func TestSSETermination(t *testing.T) {
 		{name: "empty data event", body: "data\n\n", chunks: 1},
 		{name: "JSON error", body: "data: {\"error\":{}}\n\n", chunks: 1, fail: true},
 		{name: "typed error", body: "event: error\ndata: unavailable\n\n", chunks: 1, fail: true},
+		{name: "replaced error", body: "event: error\nevent: message\ndata: {}\n\n", chunks: 1},
+		{name: "final error", body: "event: message\nevent: error\ndata: {}\n\n", chunks: 1, fail: true},
 		{name: "after terminal", body: "data: [DONE]\n\ndata: {}\n\n", done: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -143,5 +145,24 @@ func TestTruncatedSSEFields(t *testing.T) {
 
 	if o.failed {
 		t.Fatal("truncated event type became a backend error")
+	}
+}
+
+func TestSmallSSELimits(t *testing.T) {
+	for _, limit := range []int{1, 4, 11} {
+		o := observer{streaming: true, maxBytes: limit, firstLine: true}
+		for _, b := range []byte("\xef\xbb\xbfdata: [DONE]\n\n") {
+			o.feed([]byte{b}, time.Now())
+		}
+
+		if !o.done || o.chunks != 0 || o.firstData != nil {
+			t.Errorf("limit %d missed terminal marker", limit)
+		}
+
+		o = observer{streaming: true, maxBytes: limit}
+		o.feed([]byte("event: error\nevent: errorWithSuffix\ndata: [DONE]suffix\n\n"), time.Now())
+		if o.done || o.failed || o.chunks != 1 {
+			t.Errorf("limit %d misread truncated fields", limit)
+		}
 	}
 }

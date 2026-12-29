@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 
 	"github.com/therealshek/llmgate/internal/api"
 	"github.com/therealshek/llmgate/internal/requestlog"
@@ -31,6 +32,11 @@ func newForwarder(target *url.URL, transport http.RoundTripper) *httputil.Revers
 			// or leaked into upstream inference backend logs.
 			r.Out.Header.Del("Authorization")
 
+			// Chat accounting and terminal SSE writes share the uncompressed response.
+			if _, captured := r.In.Context().Value(attemptKey{}).(*Attempt); captured {
+				r.Out.Header.Set("Accept-Encoding", "identity")
+			}
+
 			if id := requestlog.ID(r.In.Context()); id != "" {
 				r.Out.Header.Set("X-Request-ID", id)
 			}
@@ -50,6 +56,16 @@ func newForwarder(target *url.URL, transport http.RoundTripper) *httputil.Revers
 					switch response.StatusCode {
 					case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 						return &responseStatusError{status: response.StatusCode}
+					}
+				}
+
+				if response.StatusCode < 200 || response.StatusCode >= 300 {
+					return nil
+				}
+
+				for _, encoding := range response.Header.Values("Content-Encoding") {
+					if !strings.EqualFold(encoding, "identity") {
+						return errResponseEncoding
 					}
 				}
 			}
@@ -82,8 +98,9 @@ func handleUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 
 	if captured {
-		attempt.retryable = !errors.Is(err, context.Canceled)
-		if !attempt.retryable {
+		canceled := errors.Is(err, context.Canceled)
+		attempt.retryable = !canceled && !errors.Is(err, errResponseEncoding)
+		if canceled {
 			status = http.StatusServiceUnavailable
 		}
 

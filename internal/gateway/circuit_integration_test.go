@@ -204,9 +204,19 @@ func TestCircuitNeutralFailures(t *testing.T) {
 	}
 }
 
-type failedFlushClient struct{ *httptest.ResponseRecorder }
+type failedFlushClient struct {
+	*httptest.ResponseRecorder
+	afterBody bool
+}
 
-func (*failedFlushClient) FlushError() error { return io.ErrClosedPipe }
+func (w *failedFlushClient) FlushError() error {
+	// ReverseProxy can flush headers before the observer sees any backend bytes.
+	if w.afterBody && w.Body.Len() == 0 {
+		return nil
+	}
+
+	return io.ErrClosedPipe
+}
 
 func TestCircuitFlushFailure(t *testing.T) {
 	routes, state := failoverGateway(t, "500", 1, 1)
@@ -214,8 +224,8 @@ func TestCircuitFlushFailure(t *testing.T) {
 		serveCircuitChat(t, routes, true, httptest.NewRecorder())
 	}
 
-	state.mode = "success"
-	serveCircuitChat(t, routes, true, &failedFlushClient{httptest.NewRecorder()})
+	state.mode = "waiting for first token"
+	serveCircuitChat(t, routes, true, &failedFlushClient{ResponseRecorder: httptest.NewRecorder()})
 	if len(state.finals) != 3 || state.finals[2].Status != store.UsageInterrupted {
 		t.Fatal("failed flush did not interrupt usage", state.finals)
 	}
@@ -234,7 +244,7 @@ func TestCircuitBackendErrorDuringFlushFailure(t *testing.T) {
 			routes, state := failoverGateway(t, mode, 1, 1)
 			stream := mode == "backend error"
 			for range 4 {
-				serveCircuitChat(t, routes, stream, &failedFlushClient{httptest.NewRecorder()})
+				serveCircuitChat(t, routes, stream, &failedFlushClient{ResponseRecorder: httptest.NewRecorder(), afterBody: true})
 			}
 
 			if len(state.finals) != 3 {

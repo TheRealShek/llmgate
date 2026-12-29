@@ -141,13 +141,34 @@ func (q *Queue) RecordAdmission(ctx context.Context, record store.Admission, can
 		return ErrOwnershipLost
 	}
 
-	err = q.write(ctx, admitSource, q.ownerKeys(owner), record.RequestID, payload, emptyFinal, q.options.MaxPending, owner)
-	if err == nil {
-		err = q.register(record.RequestID, owner, cancel)
-	}
-
+	done, _ := ctx.Value(attemptKey{}).(<-chan struct{})
+	request := activeRequest{owner: owner, admission: payload, cancel: cancel, done: done}
+	added, err := q.register(record.RequestID, request)
 	if err != nil {
 		cancel()
+		return err
+	}
+
+	err = q.write(ctx, admitSource, q.ownerKeys(owner), record.RequestID, payload, emptyFinal, q.options.MaxPending, owner)
+	if err == nil && q.currentOwner() != owner {
+		err = ErrOwnershipLost
+	}
+
+	if err == nil {
+		return nil
+	}
+
+	cancel()
+	if !added {
+		return err
+	}
+
+	// An ambiguous reply may have left a reserved slot. WithAttempt waits for
+	// the unused allowance refund before making that slot eligible for recovery.
+	if !errors.Is(err, errUnconfirmed) {
+		q.forget(record.RequestID, owner)
+	} else if done == nil {
+		q.deferFinal(record.RequestID, owner, "")
 	}
 
 	return err
@@ -159,20 +180,27 @@ func (q *Queue) RecordUsage(ctx context.Context, record store.Usage) error {
 		return store.ErrInvalidUsage
 	}
 
-	owner := q.currentOwner()
-	defer q.forget(record.RequestID, owner)
+	q.mu.Lock()
+	owner := q.owner
+	request := q.active[record.RequestID]
+	q.mu.Unlock()
 
 	if owner == "" {
 		return ErrOwnershipLost
 	}
 
-	admission, err := q.client.HGet(ctx, q.keys[0], "a:"+record.RequestID).Result()
-	if err != nil {
-		if errors.Is(err, redis.Nil) {
-			return ErrOwnershipLost
-		}
+	admission := request.admission
+	if admission == "" {
+		// Identical caller retries can arrive after a successful final handoff.
+		var err error
+		admission, err = q.client.HGet(ctx, q.keys[0], "a:"+record.RequestID).Result()
+		if err != nil {
+			if errors.Is(err, redis.Nil) {
+				return ErrOwnershipLost
+			}
 
-		return ErrUnavailable
+			return ErrUnavailable
+		}
 	}
 
 	var original store.Admission
@@ -188,7 +216,30 @@ func (q *Queue) RecordUsage(ctx context.Context, record store.Usage) error {
 		return err
 	}
 
-	return q.write(ctx, finalizeSource, q.ownerKeys(owner), record.RequestID, admission, payload, emptyFinal, owner)
+	if request.final != "" && request.final != payload {
+		return ErrConflict
+	}
+
+	err = q.write(ctx, finalizeSource, q.ownerKeys(owner), record.RequestID, admission, payload, emptyFinal, owner)
+	if errors.Is(err, ErrUnavailable) {
+		q.deferFinal(record.RequestID, owner, payload)
+	} else if err == nil || errors.Is(err, ErrOwnershipLost) {
+		q.forget(record.RequestID, owner)
+	}
+
+	return err
+}
+
+// deferFinal keeps immutable bytes for the next poll without retaining the request.
+func (q *Queue) deferFinal(id, owner, payload string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if request, ok := q.active[id]; ok && request.owner == owner && request.final == "" {
+		request.final = payload
+		request.cancel = nil
+		q.active[id] = request
+	}
 }
 
 // padded reserves a fixed Redis slot even when the final outcome is still unknown.
@@ -211,7 +262,7 @@ func (q *Queue) write(ctx context.Context, source string, keys []string, args ..
 
 	result, err := conn.Eval(writeCtx, source, keys, args...).Int64()
 	if err != nil {
-		return ErrUnavailable
+		return errUnconfirmed
 	}
 
 	switch result {
@@ -228,7 +279,7 @@ func (q *Queue) write(ctx context.Context, source string, keys []string, args ..
 	// The same reserved connection is essential: WAITAOF covers its preceding writes.
 	flushed, err := conn.WaitAOF(writeCtx, 1, 0, q.options.Timeout).Result()
 	if err != nil || len(flushed) != 2 || flushed[0] != 1 {
-		return ErrUnavailable
+		return errUnconfirmed
 	}
 
 	return nil
@@ -277,7 +328,12 @@ func (q *Queue) Run(ctx context.Context) {
 					}
 
 					failed = true
-				} else if failed && q.client.Exists(ctx, q.keys[3]).Val() == 1 {
+				} else if failed {
+					healthy, err := q.client.Exists(ctx, q.keys[3]).Result()
+					if err != nil || healthy != 1 {
+						break
+					}
+
 					slog.InfoContext(ctx, "accounting batch delivery recovered")
 
 					failed = false
@@ -297,8 +353,17 @@ func (q *Queue) Flush(ctx context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.options.Timeout)
 	defer cancel()
 
-	if err := q.checkStorage(ctx); err != nil {
+	storageErr := q.checkStorage(ctx)
+	if storageErr != nil && !errors.Is(storageErr, ErrStorageFull) {
+		return 0, storageErr
+	}
+
+	// The admission threshold leaves space for every reserved final.
+	if err := q.retryFinals(ctx); err != nil {
 		return 0, err
+	}
+	if storageErr != nil {
+		return 0, storageErr
 	}
 
 	lease := rand.Text()
@@ -328,13 +393,14 @@ func (q *Queue) Flush(ctx context.Context) (int, error) {
 	}
 
 	// Release the lease on every exit, acknowledging records only after settlement.
-	ack := []any{lease, "failed", lifetime.Milliseconds()}
+	ack := []any{lease, "failed", lifetime.Milliseconds(), slotBytes}
 
 	defer func() {
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), q.options.Timeout)
 		defer stop()
 
-		if err := q.client.Eval(cleanup, ackSource, q.keys, ack...).Err(); err != nil {
+		acknowledged, err := q.client.Eval(cleanup, ackSource, q.keys, ack...).Int64()
+		if err != nil || acknowledged != 1 {
 			slog.ErrorContext(cleanup, "accounting batch acknowledgment failed")
 		}
 	}()
@@ -392,7 +458,7 @@ func (q *Queue) Flush(ctx context.Context) (int, error) {
 		}
 
 		records = append(records, record)
-		ack = append(ack, id, admission, final)
+		ack = append(ack, id, strings.TrimRight(admission, " "), strings.TrimRight(final, " "))
 	}
 
 	// Commit to Postgres before settling quota so a failed batch remains replayable.

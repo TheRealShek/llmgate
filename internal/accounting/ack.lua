@@ -5,11 +5,15 @@ if ARGV[2] == 'failed' then
     redis.call('DEL', KEYS[4], KEYS[3])
     return 1
 end
-for i = 4, #ARGV, 3 do
+-- The caller omits fixed-slot padding from the acknowledgment.
+local function slot(value)
+    return value .. string.rep(' ', tonumber(ARGV[4]) - #value)
+end
+for i = 5, #ARGV, 3 do
     local id = ARGV[i]
     -- A final result may have arrived while Postgres was committing admission.
-    if redis.call('HGET', KEYS[1], 'a:' .. id) == ARGV[i + 1]
-        and redis.call('HGET', KEYS[1], 'f:' .. id) == ARGV[i + 2] then
+    if redis.call('HGET', KEYS[1], 'a:' .. id) == slot(ARGV[i + 1])
+        and redis.call('HGET', KEYS[1], 'f:' .. id) == slot(ARGV[i + 2]) then
         if string.match(ARGV[i + 2], '^%s*$') then
             redis.call('ZADD', KEYS[2], '+inf', id)
         else

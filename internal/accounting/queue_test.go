@@ -169,6 +169,10 @@ func TestQueueDeliveryFailure(t *testing.T) {
 		t.Fatal("database failure did not stop admission", err)
 	}
 
+	if len(q.active) != 1 {
+		t.Fatalf("explicit rejection retained retry capacity: tracked %d attempts, want 1", len(q.active))
+	}
+
 	if err := q.RecordUsage(t.Context(), u); err != nil {
 		t.Fatal("outage blocked active request's final slot", err)
 	}
@@ -386,13 +390,15 @@ func TestQueueRedisConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	owner := q.currentOwner()
+	renewErr := q.write(t.Context(), renewSource, q.ownerKeys(owner), "renew", owner, q.options.LeaseTimeout.Milliseconds())
 	finalErr := q.RecordUsage(t.Context(), u)
 	if err := q.client.ConfigSet(t.Context(), "maxmemory", settings["maxmemory"]).Err(); err != nil {
 		t.Fatal(err)
 	}
 
-	if finalErr != nil {
-		t.Fatal("reserved final slot failed under memory pressure", finalErr)
+	if renewErr != nil || finalErr != nil {
+		t.Fatal("lease or reserved final failed under memory pressure", renewErr, finalErr)
 	}
 }
 

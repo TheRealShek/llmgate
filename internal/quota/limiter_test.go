@@ -278,3 +278,42 @@ func TestQuotaDenial(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCanceledReserveReply(t *testing.T) {
+	for _, ambiguous := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		refunds := 0
+		counter := counterFunc(func(context.Context, []byte) (int64, error) { return 7, nil })
+		reservations := reservationStub{
+			reserve: func(context.Context, Budget) (Reservation, error) {
+				cancel()
+				r := Reservation{ID: "confirmed", KeyID: 1}
+				if ambiguous {
+					return r, context.Canceled
+				}
+
+				return r, nil
+			},
+			settle: func(ctx context.Context, r Reservation, charge int64) error {
+				refunds++
+				if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil || charge != 0 || r.ID != "confirmed" {
+					t.Error("invalid refund", r, charge)
+				}
+
+				return nil
+			},
+		}
+		limiter := NewLimiter(counter, reservations, Options{CountTimeout: time.Second, RedisTimeout: time.Second})
+		admission, err := limiter.Admit(ctx, store.Key{ID: 1, TokensPerDay: 500}, []byte(chatBody))
+		cancel()
+
+		want := 1
+		if ambiguous {
+			want = 0
+		}
+
+		if !errors.Is(err, ErrUnavailable) || admission.Permit != nil || refunds != want {
+			t.Errorf("ambiguous=%t: permit=%v err=%v refunds=%d, want %d", ambiguous, admission.Permit, err, refunds, want)
+		}
+	}
+}

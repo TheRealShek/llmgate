@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/therealshek/llmgate/internal/accounting"
 	"github.com/therealshek/llmgate/internal/api"
 	"github.com/therealshek/llmgate/internal/auth"
 	"github.com/therealshek/llmgate/internal/metrics"
@@ -40,7 +41,7 @@ type attemptResult struct {
 // forward keeps validation and the request-rate charge outside the attempt loop.
 // Each attempt owns a new queue assignment, token reservation, and durable ID.
 func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byte, chat chatRequest) {
-	delivery := &deliveryWriter{ResponseWriter: w, requestID: requestlog.ID(r.Context())}
+	delivery := newDeliveryWriter(w, r, h.streamErrorTimeout)
 	excluded := ""
 	lastFailure := 0
 
@@ -55,6 +56,7 @@ func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byt
 
 		result := h.attempt(delivery, r, body, chat, options)
 		if r.Context().Err() != nil {
+			delivery.finishCancellation(r.Context())
 			return
 		}
 
@@ -194,6 +196,9 @@ func (h *chatHandler) attempt(
 	requestCtx, cancelRequest := context.WithCancel(r.Context())
 	defer cancelRequest()
 
+	requestCtx, finishAttempt := accounting.WithAttempt(requestCtx)
+	defer finishAttempt()
+
 	captureCtx, outcome := proxy.NewAttempt(requestCtx, options.number < h.maxAttempts && len(h.backends) > 1)
 	request := r.Clone(captureCtx)
 	request.Body = io.NopCloser(bytes.NewReader(admission.Body))
@@ -226,6 +231,9 @@ func (h *chatHandler) attempt(
 	})
 	if err != nil {
 		admission.Permit.Release(request.Context())
+		if r.Context().Err() != nil {
+			return result
+		}
 
 		requestlog.Logger(r.Context()).ErrorContext(r.Context(), "inference admission write failed", "key_id", key.ID)
 		_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
@@ -241,6 +249,21 @@ func (h *chatHandler) attempt(
 	defer func() {
 		recovered := recover()
 
+		if recovered == nil || recovered == http.ErrAbortHandler {
+			switch {
+			case w.failed.Load():
+				recovered = http.ErrAbortHandler
+			case ownershipLost.Load() && !w.final.Load():
+				w.resetHeaders()
+				recovered = nil
+				result.failure = http.StatusServiceUnavailable
+			case ownershipLost.Load() || auth.Revoked(r.Context()) && w.final.Load():
+				recovered = http.ErrAbortHandler
+			case auth.Revoked(r.Context()):
+				recovered = nil
+			}
+		}
+
 		// SSE can carry a terminal error after response commitment. JSON must abort
 		// an incomplete body; writing a second JSON error would corrupt the response.
 		// Non-success responses may carry an encoded error body. Never append SSE to it.
@@ -253,36 +276,34 @@ func (h *chatHandler) attempt(
 			if contentType == "text/event-stream" {
 				returned = false
 				recovered = http.ErrAbortHandler
-				controller := http.NewResponseController(w)
-				// Do not let a client that stopped reading pin error delivery forever.
-				if h.streamErrorTimeout > 0 && controller.SetWriteDeadline(time.Now().Add(h.streamErrorTimeout)) == nil {
-					// This gateway-generated event must not become backend TTFT or usage data.
-					event := "\n\nevent: error\n" +
-						`data: {"error":{"message":"upstream stream interrupted","type":"server_error","code":"upstream_error"}}` + "\n\n"
-
-					_, writeErr := io.WriteString(w, event)
-					if writeErr == nil && controller.Flush() == nil {
-						recovered = nil
-					}
-
-					_ = controller.SetWriteDeadline(time.Time{})
+				if w.terminalError(request.Context()) {
+					recovered = nil
 				}
 			}
 		}
 
 		// Classify before releasing the slot so queued work sees an opened circuit.
-		record := observation.Finish(request.Context(), returned)
+		finishCtx := request.Context()
+		if w.failed.Load() {
+			// Canceling the upstream after a failed flush must not mask interrupted delivery.
+			finishCtx = r.Context()
+			returned = false
+		}
+
+		record := observation.Finish(finishCtx, returned)
 		if status := outcome.UpstreamStatus(); status >= 200 {
 			record.HTTPStatus = status
 		}
 
-		if request.Context().Err() == nil {
+		if finishCtx.Err() == nil && !ownershipLost.Load() {
 			successStatus := record.HTTPStatus >= 200 && record.HTTPStatus < 300
 			backendError := observation.BackendError() || record.Status == store.UsageFailed
 			prematureEOF := incomplete && !observation.DeliveryFailed()
 
+			// A failed downstream flush can cancel a pending upstream read.
+			transportFailed := request.Context().Err() == nil && outcome.BackendFailed()
 			switch {
-			case outcome.BackendFailed() || record.HTTPStatus >= 500,
+			case transportFailed || record.HTTPStatus >= 500,
 				successStatus && (backendError || prematureEOF):
 				assignment.RecordOutcome(router.InferenceFailed)
 			case record.Status == store.UsageCompleted:
@@ -313,7 +334,10 @@ func (h *chatHandler) attempt(
 	}()
 
 	// Observe only bytes accepted by the downstream writer.
-	upstream.ServeHTTP(observation.Writer(), request)
+	defer w.watch(request.Context(), cancelRequest)()
+	if request.Context().Err() == nil {
+		upstream.ServeHTTP(observation.Writer(), request)
+	}
 
 	returned = true
 	result.failure, result.retryable = outcome.Failure()
@@ -329,13 +353,127 @@ func writeProxyFailure(w http.ResponseWriter, status int) {
 }
 
 // deliveryWriter observes commitment without buffering responses. Even an
-// informational header or explicit flush prevents retry. Flush can be concurrent
-// with proxy copying, so these flags use atomic operations.
+// informational header or explicit flush prevents retry. ReverseProxy may flush
+// on a timer, but stops pending flushes before returning, so watch can safely
+// clear the attempt callbacks after ServeHTTP returns.
 type deliveryWriter struct {
 	http.ResponseWriter
 	committed atomic.Bool
 	requestID string
 	final     atomic.Bool
+	failed    atomic.Bool
+	timeout   time.Duration
+	start     func() (func(), error)
+	cancel    context.CancelFunc
+}
+
+func newDeliveryWriter(w http.ResponseWriter, r *http.Request, timeout time.Duration) *deliveryWriter {
+	return &deliveryWriter{ResponseWriter: w, requestID: requestlog.ID(r.Context()), timeout: timeout}
+}
+
+// watch binds delivery only while proxying. Join each cancellation callback
+// before clearing its deadline so it cannot affect a later write or request.
+func (w *deliveryWriter) watch(ctx context.Context, cancel context.CancelFunc) func() {
+	w.cancel = cancel
+	w.start = func() (func(), error) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		finish, err := w.deadline(ctx)
+		if errors.Is(err, http.ErrNotSupported) {
+			return func() {}, nil
+		}
+		if err != nil {
+			w.fail()
+		}
+
+		return finish, err
+	}
+
+	return func() {
+		w.start = nil
+		w.cancel = nil
+	}
+}
+
+func (w *deliveryWriter) deadline(ctx context.Context) (func(), error) {
+	controller := http.NewResponseController(w.ResponseWriter)
+	if w.timeout <= 0 {
+		return nil, http.ErrNotSupported
+	}
+
+	if err := controller.SetWriteDeadline(time.Now().Add(w.timeout)); err != nil {
+		return nil, err
+	}
+
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		_ = controller.SetWriteDeadline(time.Now())
+	})
+
+	return func() {
+		if !stop() {
+			<-done
+		}
+		_ = controller.SetWriteDeadline(time.Time{})
+	}, nil
+}
+
+func (w *deliveryWriter) finishCancellation(ctx context.Context) {
+	if w.failed.Load() || w.final.Load() && auth.Revoked(ctx) {
+		panic(http.ErrAbortHandler)
+	}
+
+	if !w.final.Load() && auth.Revoked(ctx) {
+		w.resetHeaders()
+		auth.WriteRevocation(ctx, w.ResponseWriter)
+	}
+}
+
+// Discard any backend headers copied just before cancellation, especially Content-Length.
+func (w *deliveryWriter) resetHeaders() {
+	clear(w.Header())
+	if w.requestID != "" {
+		w.Header().Set("X-Request-ID", w.requestID)
+	}
+}
+
+// terminalError bypasses the observer and shares one budget across both operations.
+func (w *deliveryWriter) terminalError(ctx context.Context) bool {
+	finish, err := w.deadline(ctx)
+	if err != nil {
+		return false
+	}
+	defer finish()
+
+	event := "\n\nevent: error\n" +
+		`data: {"error":{"message":"upstream stream interrupted","type":"server_error","code":"upstream_error"}}` + "\n\n"
+
+	_, err = io.WriteString(w.ResponseWriter, event)
+	return err == nil && http.NewResponseController(w.ResponseWriter).Flush() == nil
+}
+
+// ReverseProxy ignores flush errors. Cancel the upstream read and prevent a
+// second blocked operation after either kind of downstream failure.
+func (w *deliveryWriter) fail() {
+	w.failed.Store(true)
+	if w.cancel != nil {
+		w.cancel()
+	}
+}
+
+func (w *deliveryWriter) begin() (func(), error) {
+	if w.failed.Load() {
+		return nil, io.ErrClosedPipe
+	}
+
+	if w.start == nil {
+		return func() {}, nil
+	}
+
+	return w.start()
 }
 
 // Unwrap lets response controllers reach the underlying connection.
@@ -343,6 +481,16 @@ func (w *deliveryWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter 
 
 // WriteHeader disables retries even for informational responses.
 func (w *deliveryWriter) WriteHeader(status int) {
+	finish, err := w.begin()
+	if err != nil {
+		return
+	}
+	defer finish()
+
+	w.commit(status)
+}
+
+func (w *deliveryWriter) commit(status int) {
 	w.committed.Store(true)
 
 	if (status >= 200 || status == http.StatusSwitchingProtocols) && !w.final.Swap(true) {
@@ -358,20 +506,42 @@ func (w *deliveryWriter) WriteHeader(status int) {
 
 // Write commits an implicit success before forwarding the first body bytes.
 func (w *deliveryWriter) Write(data []byte) (int, error) {
+	finish, err := w.begin()
+	if err != nil {
+		return 0, err
+	}
+	defer finish()
+
 	if !w.final.Load() {
-		w.WriteHeader(http.StatusOK)
+		w.commit(http.StatusOK)
 	}
 
-	return w.ResponseWriter.Write(data)
+	n, err := w.ResponseWriter.Write(data)
+	if err != nil {
+		w.fail()
+	}
+
+	return n, err
 }
 
 // FlushError commits headers before flushing and propagates delivery failures.
 func (w *deliveryWriter) FlushError() error {
+	finish, err := w.begin()
+	if err != nil {
+		return err
+	}
+	defer finish()
+
 	if !w.final.Load() {
-		w.WriteHeader(http.StatusOK)
+		w.commit(http.StatusOK)
 	}
 
-	return http.NewResponseController(w.ResponseWriter).Flush()
+	err = http.NewResponseController(w.ResponseWriter).Flush()
+	if err != nil {
+		w.fail()
+	}
+
+	return err
 }
 
 // Flush supports handlers that only recognize http.Flusher.

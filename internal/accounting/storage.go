@@ -52,12 +52,16 @@ func (q *Queue) checkStorage(ctx context.Context) error {
 	q.aofBytes.Store(size)
 	// Leave room for a full memory-sized rewrite and every admitted final outcome.
 	reserve := q.maxMemory + int64(q.options.MaxPending)*4*slotBytes
-	ready := err == nil && values["aof_enabled"] == "1" && values["aof_last_write_status"] == "ok" &&
-		size >= 0 && size < q.options.MaxAOFBytes-reserve
+	healthy := err == nil && values["aof_enabled"] == "1" && values["aof_last_write_status"] == "ok" && size >= 0
+	ready := healthy && size < q.options.MaxAOFBytes-reserve
 	q.storageReady.Store(ready)
 
 	if !ready {
 		q.cancelActive()
+		if !healthy {
+			return ErrUnavailable
+		}
+
 		return ErrStorageFull
 	}
 

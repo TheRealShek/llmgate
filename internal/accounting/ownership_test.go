@@ -126,3 +126,102 @@ func TestOwnershipLossCancelsRequests(t *testing.T) {
 		t.Fatal("lost epoch remained usable")
 	}
 }
+
+func TestLiveOwnerRetriesFailedFinal(t *testing.T) {
+	var finals []store.Usage
+	q := openQueue(t, sinkFunc(func(_ context.Context, records []store.AccountingRecord) error {
+		for _, record := range records {
+			if record.Usage != nil {
+				finals = append(finals, *record.Usage)
+			}
+		}
+
+		return nil
+	}))
+	owner := q.currentOwner()
+	a, final := queueRecord("transient")
+	reservation, err := quota.NewRedisStore(q.client).Reserve(t.Context(), quota.Budget{
+		KeyID: 23, Limit: 1000, HardLimit: 1000, PromptTokens: 7, MaxOutputTokens: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const key = "llmgate:tokens:v1:23"
+	t.Cleanup(func() { _ = q.client.Del(context.Background(), key).Err() })
+	a.KeyID, final.KeyID = reservation.KeyID, reservation.KeyID
+	a.ReservationID, a.ReservationDay = reservation.ID, reservation.Day
+
+	live, _ := queueRecord("still-running")
+	for _, record := range []store.Admission{a, live} {
+		if err := q.RecordAdmission(t.Context(), record, func() {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := q.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := q.RecordUsage(ctx, final); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("expected transient handoff failure", err)
+	}
+
+	conflict := final
+	conflict.Duration++
+	if err := q.RecordUsage(t.Context(), conflict); !errors.Is(err, ErrConflict) {
+		t.Fatal("replaced pending final", err)
+	}
+
+	for range 2 {
+		if _, err := q.Flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if len(finals) != 1 || finals[0].RequestID != a.RequestID || finals[0].Status != store.UsageCompleted ||
+		finals[0].Recovered || q.currentOwner() != owner || q.client.HLen(t.Context(), q.keys[0]).Val() != 2 {
+		t.Fatalf("live owner delivered %+v", finals)
+	}
+
+	if used, err := q.client.HGet(t.Context(), key, "used").Int64(); err != nil || used != 9 {
+		t.Fatal("expected one charge for seven prompt and two output tokens", used, err)
+	}
+}
+
+func TestAbandonedAdmissionWaitsForAttemptExit(t *testing.T) {
+	var finals []store.Usage
+	q := openQueue(t, sinkFunc(func(_ context.Context, records []store.AccountingRecord) error {
+		for _, record := range records {
+			if record.Usage != nil {
+				finals = append(finals, *record.Usage)
+			}
+		}
+
+		return nil
+	}))
+	a, _ := queueRecord("late-admission")
+	ctx, exit := WithAttempt(t.Context())
+	admitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if err := q.RecordAdmission(admitCtx, a, func() {}); err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+	if _, err := q.Flush(t.Context()); err != nil || len(finals) != 0 {
+		t.Fatal("admission context cancellation reclaimed live work", finals, err)
+	}
+
+	exit()
+	if _, err := q.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(finals) != 1 || !finals[0].Recovered || finals[0].Status != store.UsageInterrupted ||
+		q.client.HLen(t.Context(), q.keys[0]).Val() != 0 {
+		t.Fatal("abandoned admission was not reclaimed", finals)
+	}
+}

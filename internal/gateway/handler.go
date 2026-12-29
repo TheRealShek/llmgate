@@ -11,7 +11,6 @@ import (
 	"github.com/therealshek/llmgate/internal/queue"
 	"github.com/therealshek/llmgate/internal/quota"
 	"github.com/therealshek/llmgate/internal/ratelimit"
-	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/router"
 	"github.com/therealshek/llmgate/internal/store"
 	"github.com/therealshek/llmgate/internal/usage"
@@ -27,7 +26,7 @@ type ChatLimits struct {
 	// MaxAttempts bounds backend selections, including queued reroutes, to one or two.
 	// Zero uses one.
 	MaxAttempts int
-	// StreamErrorTimeout bounds terminal SSE error delivery; zero aborts instead.
+	// StreamErrorTimeout bounds each downstream operation and terminal SSE delivery.
 	StreamErrorTimeout time.Duration
 }
 
@@ -91,7 +90,9 @@ func NewHandler(options HandlerOptions) http.Handler {
 		}
 	}
 
-	models := options.RequestLimits.Protect(&modelsHandler{routing: routing, backends: backends})
+	models := options.RequestLimits.Protect(&modelsHandler{
+		routing: routing, backends: backends, writeTimeout: options.Limits.StreamErrorTimeout,
+	})
 	chat = options.RequestLimits.Protect(chat)
 
 	// Keep operational endpoints outside the authenticated inference routes.
@@ -112,8 +113,9 @@ func NewHandler(options HandlerOptions) http.Handler {
 }
 
 type modelsHandler struct {
-	routing  *router.Router
-	backends map[string]Backend
+	writeTimeout time.Duration
+	routing      *router.Router
+	backends     map[string]Backend
 }
 
 // ServeHTTP routes model listings without inference admission. The delivery writer
@@ -128,8 +130,14 @@ func (h *modelsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	metrics.SelectBackend(r.Context(), name)
-	delivery := &deliveryWriter{ResponseWriter: w, requestID: requestlog.ID(r.Context())}
-	h.backends[name].NonStreaming.ServeHTTP(delivery, r)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	delivery := newDeliveryWriter(w, r, h.writeTimeout)
+	defer delivery.watch(ctx, cancel)()
+
+	h.backends[name].NonStreaming.ServeHTTP(delivery, r.WithContext(ctx))
+	delivery.finishCancellation(r.Context())
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {

@@ -23,16 +23,19 @@ type quotaConfig struct {
 	maxCountResponseBytes int64         // Backend counting responses, not client prompt size.
 }
 
+func loadKeyStoreTimeout(getenv func(string) string) (time.Duration, error) {
+	return envDuration(getenv, "GATEWAY_AUTH_LOOKUP_TIMEOUT", 2*time.Second)
+}
+
 func loadAuthConfig(getenv func(string) string) (authConfig, error) {
 	cfg := authConfig{
-		keyStoreTimeout: 2 * time.Second,
-		cacheTTL:        30 * time.Second,
-		cacheCapacity:   1024,
+		cacheTTL:      30 * time.Second,
+		cacheCapacity: 1024,
 	}
 
 	var err error
 
-	cfg.keyStoreTimeout, err = envDuration(getenv, "GATEWAY_AUTH_LOOKUP_TIMEOUT", cfg.keyStoreTimeout)
+	cfg.keyStoreTimeout, err = loadKeyStoreTimeout(getenv)
 	if err != nil {
 		return authConfig{}, err
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/therealshek/llmgate/internal/queue"
 	"github.com/therealshek/llmgate/internal/quota"
 	"github.com/therealshek/llmgate/internal/ratelimit"
+	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/store"
 	"github.com/therealshek/llmgate/internal/usage"
 )
@@ -267,7 +269,7 @@ func TestAdmissionPreparationFailure(t *testing.T) {
 			})
 			recorder := usage.NewRecorder(usage.Options{
 				Store: admissionUsage{admit: func(context.Context, store.Admission) error {
-					return errors.New("unavailable")
+					return errors.New("private-storage-diagnostics")
 				}}, Backend: "primary", WriteTimeout: time.Second, MaxBytes: 1024,
 			})
 			handler := NewHandler(HandlerOptions{
@@ -285,11 +287,22 @@ func TestAdmissionPreparationFailure(t *testing.T) {
 				RequestLimits:  testRequestLimits(),
 				Limits:         ChatLimits{MaxBodyBytes: 1024, MaxTokens: 8},
 			})
+
+			var logs strings.Builder
+			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, admissionRequest(t.Context(), false))
+			requestlog.NewHandler(handler, logger).ServeHTTP(response, admissionRequest(t.Context(), false))
 
 			if response.Code != http.StatusServiceUnavailable || admission.State() != (queue.State{}) {
 				t.Fatalf("failed preparation = %d, state %+v", response.Code, admission.State())
+			}
+
+			if failed == "accounting" {
+				entry := logs.String()
+				if strings.Count(entry, "inference admission write failed") != 1 ||
+					!strings.Contains(entry, `"key_id":1`) || strings.Contains(entry, "private-storage-diagnostics") {
+					t.Error("expected one sanitized admission failure log with key identity")
+				}
 			}
 		})
 	}

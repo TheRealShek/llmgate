@@ -235,6 +235,7 @@ func (h *chatHandler) attempt(
 			return result
 		}
 
+		requestlog.Logger(r.Context()).ErrorContext(r.Context(), "inference admission write failed", "key_id", key.ID)
 		_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
 			Message: "usage recording unavailable", Type: "server_error", Code: "usage_unavailable",
 		})
@@ -265,11 +266,12 @@ func (h *chatHandler) attempt(
 
 		// SSE can carry a terminal error after response commitment. JSON must abort
 		// an incomplete body; writing a second JSON error would corrupt the response.
-		incomplete := recovered == nil && returned && chat.stream && !observation.StreamTerminated()
+		// Non-success responses may carry an encoded error body. Never append SSE to it.
+		streamResponse := chat.stream && outcome.UpstreamStatus() < 300
+		incomplete := recovered == nil && returned && streamResponse && !observation.StreamTerminated()
 
-		backendIncomplete := incomplete && !observation.DeliveryFailed()
 		aborted := recovered == http.ErrAbortHandler || incomplete
-		if aborted && chat.stream && w.final.Load() && request.Context().Err() == nil {
+		if aborted && streamResponse && w.final.Load() && request.Context().Err() == nil {
 			contentType, _, _ := mime.ParseMediaType(w.Header().Get("Content-Type"))
 			if contentType == "text/event-stream" {
 				returned = false
@@ -289,14 +291,21 @@ func (h *chatHandler) attempt(
 		}
 
 		record := observation.Finish(finishCtx, returned)
-		if request.Context().Err() == nil {
+		if status := outcome.UpstreamStatus(); status >= 200 {
+			record.HTTPStatus = status
+		}
+
+		if finishCtx.Err() == nil && !ownershipLost.Load() {
+			successStatus := record.HTTPStatus >= 200 && record.HTTPStatus < 300
+			backendError := observation.BackendError() || record.Status == store.UsageFailed
+			prematureEOF := incomplete && !observation.DeliveryFailed()
+
 			switch {
-			case outcome.BackendFailed() || record.HTTPStatus >= 500:
+			case outcome.BackendFailed() || record.HTTPStatus >= 500,
+				successStatus && (backendError || prematureEOF):
 				assignment.RecordOutcome(router.InferenceFailed)
-			case returned && record.Status == store.UsageCompleted:
+			case record.Status == store.UsageCompleted:
 				assignment.RecordOutcome(router.InferenceSucceeded)
-			case (backendIncomplete || observation.StreamFailed()) && record.HTTPStatus >= 200 && record.HTTPStatus < 300:
-				assignment.RecordOutcome(router.InferenceFailed)
 			}
 		}
 

@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -195,6 +197,16 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 			t.Error("gateway credential forwarded")
 		}
 
+		if r.URL.Path == "/v1/models" {
+			trace := httptrace.ContextClientTrace(r.Context())
+			if err := trace.Got1xxResponse(http.StatusEarlyHints, nil); err != nil {
+				return nil, err
+			}
+
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r,
+				Header: http.Header{"X-Request-Id": {"spoof"}, "X-Seen-Id": {r.Header.Get("X-Request-ID")}}}, nil
+		}
+
 		if r.GetBody != nil {
 			t.Error("uncapped body replay survived attempt construction")
 		}
@@ -253,7 +265,7 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 				status = http.StatusServiceUnavailable
 			case "504":
 				status = http.StatusGatewayTimeout
-			case "400":
+			case "400", "gzip error":
 				status = http.StatusBadRequest
 			}
 		}
@@ -265,6 +277,13 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 		if streaming {
 			contentType = "text/event-stream"
 			payload = "data: " + payload + "\n\ndata: [DONE]\n\n"
+		}
+
+		if mode == "gzip error" {
+			payload = `{"error":{"message":"bad input"}}`
+			if streaming {
+				payload = "event: error\ndata: " + payload + "\n\n"
+			}
 		}
 
 		var body io.ReadCloser = io.NopCloser(strings.NewReader(payload))
@@ -283,12 +302,26 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 				body = &brokenResponse{first: strings.NewReader(prefix)}
 			case "eof":
 				body = io.NopCloser(strings.NewReader("data: {\"piece\":\"first\"}\n\n"))
+			case "malformed JSON":
+				body = io.NopCloser(strings.NewReader(`{"choices":`))
+			case "JSON error":
+				body = io.NopCloser(strings.NewReader(`{"error":{}}`))
 			case "backend error":
 				body = io.NopCloser(strings.NewReader("event: error\ndata: {\"error\":{\"message\":\"backend failed\"}}\n\n"))
 			}
 		}
 
 		response := &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {contentType}}, Body: body, ContentLength: -1, Request: r}
+		if mode == "forced gzip" || mode == "gzip error" || (mode == "gzip" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")) {
+			var compressed bytes.Buffer
+			encoder := gzip.NewWriter(&compressed)
+			_, _ = io.WriteString(encoder, payload)
+			_ = encoder.Close()
+
+			response.Header.Set("Content-Encoding", "gzip")
+			response.Body = io.NopCloser(&compressed)
+		}
+
 		if failing {
 			response.Header.Set("X-Failed-Backend", "must-not-leak-on-retry")
 		}
@@ -424,6 +457,11 @@ func TestChatFailover(t *testing.T) {
 
 				if len(state.generation) != wantAttempts || len(state.admissions) != wantAttempts || len(state.finals) != wantAttempts {
 					t.Fatal("wrong attempt counts", state.generation, state.admissions, state.finals)
+				}
+
+				firstStatus := map[string]int{"502": 502, "503": 503, "504": 504, "transport": 0}
+				if want, ok := firstStatus[mode]; ok && state.finals[0].HTTPStatus != want {
+					t.Fatalf("first attempt HTTP status = %d, want %d", state.finals[0].HTTPStatus, want)
 				}
 
 				for i, record := range state.admissions {
@@ -808,5 +846,82 @@ func TestStalledDelivery(t *testing.T) {
 				t.Errorf("abort=%v finals=%v active=%d", aborted, state.finals, state.queues["a"].State().Active)
 			}
 		})
+	}
+}
+
+func TestModelsEarlyHints(t *testing.T) {
+	routes, _ := failoverGateway(t, "success", 1, 1)
+	server := httptest.NewServer(routes)
+	defer server.Close()
+
+	response, err := authenticatedClient(server).Get(server.URL + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+
+	ids := response.Header.Values("X-Request-ID")
+	if response.StatusCode != 200 || len(ids) != 1 || ids[0] == "" || ids[0] != response.Header.Get("X-Seen-ID") {
+		t.Fatal("lost gateway request ID after 103", response.StatusCode, ids)
+	}
+}
+
+func TestChatCompression(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, mode := range []string{"gzip", "forced gzip", "gzip error"} {
+			t.Run(fmt.Sprintf("stream=%t/%s", stream, mode), func(t *testing.T) {
+				routes, state := failoverGateway(t, mode, 2, 2)
+				server := httptest.NewServer(routes)
+				defer server.Close()
+
+				request := admissionRequest(t.Context(), stream)
+				request.URL.Scheme = "http"
+				request.URL.Host = strings.TrimPrefix(server.URL, "http://")
+				request.RequestURI = ""
+				if stream {
+					request.Header.Set("X-Test-Mode", "stream")
+				}
+
+				response, err := authenticatedClient(server).Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				body, err := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				state.mu.Lock()
+				defer state.mu.Unlock()
+
+				if mode == "gzip error" {
+					if response.StatusCode != 400 || !bytes.Contains(body, []byte("bad input")) ||
+						len(state.finals) != 1 || state.finals[0].HTTPStatus != 400 || state.finals[0].Status != store.UsageFailed {
+						t.Fatal("lost backend error", response.StatusCode, string(body), state.finals)
+					}
+
+					return
+				}
+
+				if len(state.finals) != 1 || state.finals[0].HTTPStatus != 200 {
+					t.Fatal("lost or replayed generation", state.finals)
+				}
+
+				if mode == "forced gzip" {
+					if response.StatusCode != 502 || state.finals[0].Status != store.UsageFailed {
+						t.Fatal("unexpected encoding escaped proxy", response.StatusCode, state.finals)
+					}
+
+					return
+				}
+
+				if response.StatusCode != 200 || state.finals[0].Status != store.UsageCompleted ||
+					state.finals[0].PromptTokens == nil || (stream && !bytes.HasSuffix(body, []byte("data: [DONE]\n\n"))) {
+					t.Fatal("unobservable response", response.StatusCode, string(body))
+				}
+			})
+		}
 	}
 }

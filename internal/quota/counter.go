@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 )
 
 // Counter uses the same backend chat parser and tokenizer as inference.
@@ -26,6 +27,19 @@ func NewCounter(target *url.URL, transport http.RoundTripper, maxBytes int64) *C
 	}
 
 	return counter
+}
+
+// tokenID rejects null, which encoding/json silently accepts for integer fields.
+type tokenID int32
+
+func (id *tokenID) UnmarshalJSON(data []byte) error {
+	value, err := strconv.ParseUint(string(data), 10, 31)
+	if err != nil {
+		return ErrUnavailable
+	}
+
+	*id = tokenID(value)
+	return nil
 }
 
 // Count renders the complete request, then tokenizes with inference's special-token options.
@@ -52,23 +66,17 @@ func (c *Counter) Count(ctx context.Context, body []byte) (int64, error) {
 	}
 
 	var tokenized struct {
-		Tokens *[]int64 `json:"tokens"`
+		Tokens []tokenID `json:"tokens"`
 	}
 	if err := c.post(ctx, "tokenize", payload, &tokenized); err != nil {
 		return 0, err
 	}
 
-	if tokenized.Tokens == nil {
+	if tokenized.Tokens == nil || (len(tokenized.Tokens) == 0 && *rendered.Prompt != "") {
 		return 0, fmt.Errorf("decode prompt tokens: %w", ErrUnavailable)
 	}
 
-	for _, id := range *tokenized.Tokens {
-		if id < 0 {
-			return 0, fmt.Errorf("validate prompt token: %w", ErrUnavailable)
-		}
-	}
-
-	return int64(len(*tokenized.Tokens)), nil
+	return int64(len(tokenized.Tokens)), nil
 }
 
 // post sends a counting request under the caller’s deadline and bounds the reply.

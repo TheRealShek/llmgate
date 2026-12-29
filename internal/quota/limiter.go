@@ -263,6 +263,11 @@ func prepare(body []byte) (map[string]json.RawMessage, int64, error) {
 
 // Charge reconciles known completed usage, retaining the allowance for uncertain consumption.
 func Charge(reservation Reservation, record store.Usage) int64 {
+	// Delivery can race the caller's release of an unused permit.
+	if record.GenerationSkipped {
+		return 0
+	}
+
 	charge := int64(-1)
 	if record.Status == store.UsageCompleted && record.PromptTokens != nil && record.CompletionTokens != nil &&
 		*record.PromptTokens >= 0 && *record.CompletionTokens >= 0 && *record.PromptTokens <= maxExact-*record.CompletionTokens {

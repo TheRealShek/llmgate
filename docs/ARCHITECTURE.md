@@ -157,9 +157,9 @@ flowchart LR
 
 For `POST /v1/chat/completions`, middleware runs in this exact order. Public
 probes (`/v1/healthz`, `/v1/readyz`) and scrapes (`/v1/metrics`) bypass storage
-guards, authentication, rate limiting, and inference queues. `GET /v1/models`
-authenticates and spends a request credit, then selects a healthy backend
-without entering a queue or reserving token quota.
+guards, authentication, rate limiting, and inference queues. GET and HEAD on
+`/v1/models` pass the storage guard, authenticate and spend a request credit,
+then select a healthy backend without queueing or reserving token quota.
 
 ```mermaid
 flowchart TD
@@ -307,11 +307,12 @@ counted as a rejection.
 
 Each backend has circuit state inside the router, protected by the same mutex as
 selection. Closed circuits count consecutive eligible generation failures:
-transport errors, upstream HTTP 5xx responses, body-read errors, explicit SSE
-errors, and SSE EOF without a terminal marker. A completed 2xx response resets
-the streak. Client or ownership cancellation, failed client writes, HTTP 4xx
-responses, token-counting errors, quota failures, and accounting failures are
-neutral.
+transport errors, upstream HTTP 5xx responses, body-read errors, malformed
+bounded JSON responses, JSON or SSE errors, and SSE EOF without a terminal
+marker. A completed 2xx response resets the streak. Client or ownership
+cancellation, failed client writes or flushes, HTTP 4xx responses, token-counting
+errors, quota failures, and accounting failures are neutral. An explicit backend
+error still counts if client delivery also fails.
 
 At the failure threshold, the circuit opens and new selections exclude it.
 After cooldown, selection may reserve one chat recovery trial (half-open);
@@ -389,12 +390,20 @@ Redis. A prompt leaving no room for one output token is rejected with `429`.
 Alternative generation-limit aliases are normalized into one capped
 `max_tokens`, and streams request final usage.
 
-Before generation, cancellation racing a confirmed reservation or a failed
-durable admission triggers a zero-charge refund under an independent Redis
-deadline. An ambiguous reserve error cannot authorize a refund. Completed
-responses with valid usage refund unused output. Uncertain outcomes retain
-the full allowance while releasing the pending marker. Failed final handoff
-leaves the marker pending. Late settlement cannot refund a new day's account. Quota grace percentage
+Token IDs must be integers from 0 through 2,147,483,647. Only an empty
+rendered prompt can have an empty token list. Malformed counts fail without retry.
+
+A confirmed reservation that races cancellation or a failed durable admission
+triggers a zero-charge refund under an independent Redis deadline. An ambiguous
+reserve error cannot authorize a refund. If the store confirms admission after
+cancellation or timeout, the recorder uses a fresh write deadline to close it
+as canceled.
+The queued outcome marks generation as skipped so delivery and permit release
+both settle at zero, whichever reaches Redis first.
+
+Completed responses with valid usage refund unused output. Uncertain outcomes
+retain the full allowance while releasing the pending marker. Failed final handoff leaves the marker pending. Late settlement
+cannot refund a new day's account. Quota grace percentage
 (`GATEWAY_QUOTA_GRACE_PERCENT`, `0`-`100`) is shared across keys.
 
 #### Usage records and missing information
@@ -414,11 +423,22 @@ nonnegative counts; missing, partial, malformed, or oversized metadata leaves
 both counts NULL. Gateway-generated terminal errors bypass the backend observer.
 The requested model is NULL when absent or unsuitable for bounded text storage.
 
-Outcome states are `completed` (normal 2xx JSON or 2xx SSE ending in `[DONE]`),
-`failed` (HTTP error or SSE error payload), `canceled` (client or local
-revocation), and `interrupted` (abort, writer failure, or SSE EOF without
-`[DONE]`). HTTP status remains separate, so an interrupted stream can have HTTP
-200. Final handoff uses `context.WithoutCancel` with its own timeout so client
+The gateway requests identity encoding for chat. If a backend compresses a
+2xx response anyway, the gateway returns 502 without replaying the request.
+Final HTTP errors retain their status and encoded body without added SSE events.
+SSE framing reserves space for `[DONE]` and `event: error` even at small
+metadata limits. The last `event` field sets the event type.
+
+A 2xx JSON response within the capture limit counts as `completed` only if the
+body is an object with an absent or null `error`. Larger bodies pass through
+without validation or token counts.
+A completed 2xx SSE stream ends in `[DONE]`. HTTP errors, invalid JSON responses
+and backend error payloads are `failed`. Cancellation or revocation is `canceled`.
+Aborts, write or flush failures and premature SSE EOF are `interrupted`.
+
+Each attempt records its upstream HTTP status, including a 502, 503 or 504
+withheld for retry. Transport failures without a response have status zero.
+Final handoff uses `context.WithoutCancel` with its own timeout so client
 cancellation cannot skip accounting.
 
 The owner keeps failed final writes in its bounded active set and retries up to
@@ -436,10 +456,10 @@ admission health; a stalled or dead writer loses health after
 and measure admission-to-recovery time rather than observed inference duration.
 
 A storage guard runs before protected routes can write rate-limit state. When
-AOF writes fail or the AOF admission threshold is reached, it rejects models and
-chat with `503` and cancels active generation. While Redis still accepts durable
-writes, the gateway renews the existing lease and retries reserved finals even
-at the admission threshold. Delivery resumes when storage is healthy. Local
+AOF writes fail or the AOF admission threshold is reached, it rejects models
+(GET and HEAD) and chat with `503` and cancels active generation. While Redis
+still accepts durable writes, the gateway renews the existing lease and retries
+reserved finals even at the admission threshold. Delivery resumes when storage is healthy. Local
 Redis AOF does not protect against disk loss or stale-replica failover.
 
 ### 4.5 Response lifetime, cancellation, startup, and metrics
@@ -451,8 +471,9 @@ Streaming uses connection, response-header, and idle-body-read limits, with no
 total stream deadline. An idle limit bounds each wait for backend bytes, not
 time between model tokens. The same idle budget starts fresh on each proxied
 downstream write and flush, including JSON and models. A delivery failure
-cancels the upstream request and leaves the circuit neutral. The proxy flushes
-immediately, and oversized metadata stops observation without stopping inference.
+cancels the upstream request. The circuit still counts backend errors observed
+before delivery failed. The proxy flushes immediately, and oversized metadata
+stops observation without stopping inference.
 
 Before commitment, a transport timeout retries or returns `504`; other
 transport failures return `502`. After commitment, JSON copy failures abort;
@@ -553,6 +574,11 @@ Active non-obvious choices that shape the system:
 
 Defaults are validated by subsystem in `cmd/gateway/config*.go`. Durations accept Go values (`500ms`, `30s`) and must be positive.
 
+`key-create` reads only the Postgres settings and `GATEWAY_AUTH_LOOKUP_TIMEOUT`.
+Request limits, daily tokens and the output cap must each be between 1 and
+9,007,199,254,740,991 so Redis Lua can represent them exactly. At request time
+the gateway also checks that daily tokens plus the current grace fit this range.
+
 | Environment variable | Default | Controls |
 | --- | --- | --- |
 | `GATEWAY_DATABASE_URL` | Required | PostgreSQL connection URL |
@@ -589,7 +615,7 @@ Defaults are validated by subsystem in `cmd/gateway/config*.go`. Durations accep
 | `GATEWAY_ADMIN_REVOKE_TIMEOUT` | `2s` | Admin revoke deadline |
 | `GATEWAY_ADDR` | `:8080` | Public listener address |
 | `GATEWAY_UPSTREAM_URL` | Unset | Single backend URL (`primary`); exclusive with `GATEWAY_BACKENDS` |
-| `GATEWAY_BACKENDS` | Unset | JSON array of 1–16 named backends |
+| `GATEWAY_BACKENDS` | Unset | JSON array of 1–16 backends with unique names and normalized URLs (scheme, host, port and escaped base path, ignoring one trailing slash) |
 | `GATEWAY_UPSTREAM_TIMEOUT` | `30s` | Total upstream deadline per model-list/JSON-chat attempt |
 | `GATEWAY_UPSTREAM_CONNECT_TIMEOUT` | `5s` | TCP connect + TLS handshake deadline |
 | `GATEWAY_UPSTREAM_HEADER_TIMEOUT` | `30s` | Upstream response-header wait |

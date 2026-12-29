@@ -77,7 +77,7 @@ within their limits.
 | Interface | Boundary |
 | --- | --- |
 | `POST /v1/chat/completions` | API key. One JSON response or a stream of server-sent events (SSE). Validate body size, JSON, stream flag and output limit before inference. |
-| `GET /v1/models` | API key. No chat generation retry. |
+| `GET /v1/models`, `HEAD /v1/models` | Storage guard and API key. No chat generation retry. |
 | `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. Neither promises a free slot or successful accounting. |
 | `GET /v1/metrics` | Prometheus scrape. Keep operational data within the trusted environment. |
 | `POST /v1/admin/keys`, `DELETE /v1/admin/keys/{id}` | Optional loopback listener with a separate operator token. |

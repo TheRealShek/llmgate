@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/therealshek/llmgate/internal/eval/evidence"
 	"github.com/therealshek/llmgate/internal/eval/parse"
 	"github.com/therealshek/llmgate/internal/eval/schema"
 )
@@ -57,6 +58,9 @@ type RunConfig struct {
 	TemplateRevision string
 	Limits           parse.Limits
 	OutputDir        string
+	MetricsURL       string
+	SlotsURLs        []string
+	EvidenceInterval time.Duration
 
 	// beforeRequestDo is a package-private hook used by tests to inject post-admission delays.
 	beforeRequestDo func(id string)
@@ -106,6 +110,20 @@ func (c *RunConfig) NormalizeAndValidate() (*url.URL, error) {
 		c.RunID = newRunID()
 	}
 	c.Limits = c.Limits.Normalize()
+
+	if c.MetricsURL != "" || len(c.SlotsURLs) > 0 {
+		evCfg := evidence.Config{
+			MetricsURL: c.MetricsURL,
+			SlotsURLs:  c.SlotsURLs,
+			Interval:   c.EvidenceInterval,
+		}
+		if err := evCfg.NormalizeAndValidate(); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+		}
+		c.MetricsURL = evCfg.MetricsURL
+		c.SlotsURLs = evCfg.SlotsURLs
+		c.EvidenceInterval = evCfg.Interval
+	}
 
 	return baseURL, nil
 }
@@ -239,6 +257,22 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	runCtx, cancelRun = context.WithDeadline(ctx, drainDeadline)
 	defer cancelRun()
 
+	// Start the optional HTTP-only sidecar sampler anchored to t0.
+	var sampler *evidence.Sampler
+	if cfg.OutputDir != "" && (cfg.MetricsURL != "" || len(cfg.SlotsURLs) > 0) {
+		sampler, err = evidence.Start(runCtx, t0, evidence.Config{
+			RunID:      cfg.RunID,
+			MetricsURL: cfg.MetricsURL,
+			SlotsURLs:  cfg.SlotsURLs,
+			Interval:   cfg.EvidenceInterval,
+			OutputPath: filepath.Join(cfg.OutputDir, "evidence.jsonl"),
+		})
+		if err != nil {
+			return RunResult{Manifest: manifest}, err
+		}
+		defer sampler.Abort()
+	}
+
 	// Phase 4: dispatch arrivals from monotonic t0 without buffering or catch-up bursts.
 	maxStartDelayNS := schedule.MaxStartDelayMS * schema.MSToNS
 	var timer *time.Timer
@@ -307,6 +341,12 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 		close(ch)
 	}
 	wg.Wait()
+
+	if sampler != nil {
+		if err := sampler.Close(); err != nil {
+			return RunResult{Manifest: manifest, Rows: sink.rows}, err
+		}
+	}
 
 	manifest.FinishedAtUTC = time.Now().UTC().Format(time.RFC3339Nano)
 	manifest.PeakActiveWorkers = int(peakWorkers.Load())

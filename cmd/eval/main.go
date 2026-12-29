@@ -134,6 +134,7 @@ func runScore(args []string) error {
 	manifestPath := fs.String("manifest", "", "path to manifest.json")
 	resultsPath := fs.String("results", "", "path to results.jsonl")
 	format := fs.String("format", "text", "output format: text or json")
+	outPath := fs.String("out", "", "optional path to write report atomically instead of stdout")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -155,17 +156,32 @@ func runScore(args []string) error {
 	}
 
 	report := score.Score(proj, manifest, rows, resultsSHA)
-	switch *format {
-	case "text":
-		fmt.Print(score.FormatReportText(report))
-	case "json":
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(report); err != nil {
-			return err
+	if *outPath != "" {
+		switch *format {
+		case "text":
+			if err := schema.WriteFileAtomically(*outPath, []byte(score.FormatReportText(report))); err != nil {
+				return err
+			}
+		case "json":
+			if err := schema.WriteJSON(*outPath, report); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported format %q (expected text or json)", *format)
 		}
-	default:
-		return fmt.Errorf("unsupported format %q (expected text or json)", *format)
+	} else {
+		switch *format {
+		case "text":
+			fmt.Print(score.FormatReportText(report))
+		case "json":
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(report); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported format %q (expected text or json)", *format)
+		}
 	}
 
 	if report.Integrity.Status != score.VerdictPass {

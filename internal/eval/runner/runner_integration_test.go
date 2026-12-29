@@ -99,17 +99,29 @@ func TestRunWarmupAPIKeyAndScoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadManifest: %v", err)
 	}
+	if len(manifest.WarmupResults) != 1 || manifest.WarmupResults[0].ID != "w1" || manifest.WarmupResults[0].ClientStatus != schema.ClientStatusOK {
+		t.Fatalf("unexpected warmup_results: %+v", manifest.WarmupResults)
+	}
+	if manifest.WarmupResults[0].RequestID != "req-test-1" || manifest.WarmupResults[0].PromptTokens == nil || *manifest.WarmupResults[0].PromptTokens != 3 {
+		t.Fatalf("expected warmup metadata captured, got %+v", manifest.WarmupResults[0])
+	}
 	rows, resultsSHA, err := schema.LoadResults(filepath.Join(outDir, "results.jsonl"))
 	if err != nil {
 		t.Fatalf("LoadResults: %v", err)
+	}
+	if res.Rows != nil {
+		t.Fatalf("expected streaming run with OutputDir not to retain in-memory Rows")
 	}
 	proj := schema.BuildProjection(sched, testSHA("d"))
 	report := score.Score(proj, manifest, rows, resultsSHA)
 	if report.Integrity.Status != score.VerdictPass || report.GeneratorValidity.Status != score.VerdictValid || report.Overall.OnTime != 1 {
 		t.Fatalf("unexpected report: integrity=%+v gen=%+v overall=%+v", report.Integrity, report.GeneratorValidity, report.Overall)
 	}
-	if res.Rows[0].RequestID != "req-test-1" {
-		t.Fatalf("expected X-Request-ID captured, got %q", res.Rows[0].RequestID)
+	if rows[0].RequestID != "req-test-1" {
+		t.Fatalf("expected X-Request-ID captured, got %q", rows[0].RequestID)
+	}
+	if rows[0].WroteRequestNS == nil || rows[0].ResponseHeaderNS == nil || rows[0].ConnReused == nil {
+		t.Fatalf("expected httptrace fields captured, got %+v", rows[0])
 	}
 }
 

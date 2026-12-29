@@ -11,7 +11,7 @@ import (
 func TestParseScheduleValidation(t *testing.T) {
 	valid := `{
 		"schedule_schema_version": 1,
-		"scoring_rule_version": 1,
+		"scoring_rule_version": 2,
 		"experiment_id": "exp-1",
 		"split": "tuning",
 		"measured_window_ms": 1000,

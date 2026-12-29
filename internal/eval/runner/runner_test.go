@@ -168,7 +168,7 @@ func TestRunRedactsEchoedAPIKeyMetadata(t *testing.T) {
 	}
 
 	outDir := t.TempDir()
-	res, err := Run(context.Background(), sched, testSHA("e"), RunConfig{
+	_, err := Run(context.Background(), sched, testSHA("e"), RunConfig{
 		TargetURL:  srv.URL,
 		APIKey:     secretKey,
 		MaxWorkers: 1,
@@ -177,11 +177,19 @@ func TestRunRedactsEchoedAPIKeyMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run failed: %v", err)
 	}
-	if res.Rows[0].RequestID != "" || res.Rows[0].RetryAfter != "" || res.Rows[0].ErrorCode != "" {
-		t.Fatalf("expected echoed API key metadata stripped on 429, got %+v", res.Rows[0])
+	rows, _, err := schema.LoadResults(filepath.Join(outDir, "results.jsonl"))
+	if err != nil {
+		t.Fatalf("LoadResults: %v", err)
 	}
-	if res.Rows[1].RequestID != "" || res.Rows[1].RetryAfter != "" || res.Rows[1].FinishReason != "" {
-		t.Fatalf("expected echoed API key metadata stripped on 200, got %+v", res.Rows[1])
+	byID := make(map[string]schema.ResultRow, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	if byID["r1"].RequestID != "" || byID["r1"].RetryAfter != "" || byID["r1"].ErrorCode != "" {
+		t.Fatalf("expected echoed API key metadata stripped on 429, got %+v", byID["r1"])
+	}
+	if byID["r2"].RequestID != "" || byID["r2"].RetryAfter != "" || byID["r2"].FinishReason != "" {
+		t.Fatalf("expected echoed API key metadata stripped on 200, got %+v", byID["r2"])
 	}
 	for _, name := range []string{"manifest.json", "results.jsonl"} {
 		data, err := os.ReadFile(filepath.Join(outDir, name))
@@ -497,5 +505,11 @@ func TestRunDoesNotReplayPostOnDrop(t *testing.T) {
 	}
 	if res.Rows[1].ClientStatus != schema.ClientStatusTransportError {
 		t.Fatalf("expected transport_error on dropped connection, got %+v", res.Rows[1])
+	}
+	if res.Rows[0].ConnReused == nil || *res.Rows[0].ConnReused {
+		t.Fatalf("expected first request conn_reused=false, got %v", res.Rows[0].ConnReused)
+	}
+	if res.Rows[0].WroteRequestNS == nil || res.Rows[0].ResponseHeaderNS == nil {
+		t.Fatalf("expected httptrace timestamps captured on first request: %+v", res.Rows[0])
 	}
 }

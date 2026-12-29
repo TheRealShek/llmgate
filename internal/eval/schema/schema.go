@@ -22,9 +22,9 @@ const (
 	// ProjectionSchemaVersion is the supported version for body-free scoring projections.
 	ProjectionSchemaVersion = 1
 	// ResultSchemaVersion is the supported version for run manifests and JSONL rows.
-	ResultSchemaVersion = 1
+	ResultSchemaVersion = 2
 	// ScoringRuleVersion identifies the exact classification and aggregation rules.
-	ScoringRuleVersion = 1
+	ScoringRuleVersion = 2
 
 	// ConnectionPolicyNewConnection disables HTTP keep-alive reuse between requests.
 	ConnectionPolicyNewConnection = "new_connection"
@@ -151,39 +151,54 @@ type ProjectionRequest struct {
 	E2EDeadlineMS  *int64 `json:"e2e_deadline_ms,omitempty"`
 }
 
+// WarmupResult records a compact summary of one sequential pre-t0 warm-up request.
+type WarmupResult struct {
+	ID               string   `json:"id"`
+	Caller           string   `json:"caller"`
+	Stream           bool     `json:"stream"`
+	RequestID        string   `json:"request_id,omitempty"`
+	HTTPStatus       *int     `json:"http_status,omitempty"`
+	E2EMS            float64  `json:"e2e_ms"`
+	PromptTokens     *int64   `json:"prompt_tokens,omitempty"`
+	CompletionTokens *int64   `json:"completion_tokens,omitempty"`
+	Timings          *Timings `json:"timings,omitempty"`
+	ClientStatus     string   `json:"client_status"`
+}
+
 // Manifest records provenance, frozen bounds, and generator counters for one run.
 type Manifest struct {
-	ResultSchemaVersion int    `json:"result_schema_version"`
-	ScoringRuleVersion  int    `json:"scoring_rule_version"`
-	RunID               string `json:"run_id"`
-	ExperimentID        string `json:"experiment_id"`
-	RepeatID            string `json:"repeat_id,omitempty"`
-	Policy              string `json:"policy,omitempty"`
-	ExecutionOrder      int    `json:"execution_order,omitempty"`
-	Split               string `json:"split"`
-	Seed                int64  `json:"seed,omitempty"`
-	ScheduleSHA256      string `json:"schedule_sha256"`
-	WarmupSHA256        string `json:"warmup_sha256"`
-	WarmupCount         int    `json:"warmup_count"`
-	WarmupCompleted     bool   `json:"warmup_completed"`
-	TargetURL           string `json:"target_url"`
-	ConnectionPolicy    string `json:"connection_policy"`
-	MaxWorkers          int    `json:"max_workers"`
-	MeasuredWindowMS    int64  `json:"measured_window_ms"`
-	DrainTimeoutMS      int64  `json:"drain_timeout_ms"`
-	MaxStartDelayMS     int64  `json:"max_start_delay_ms"`
-	ColdWarmState       string `json:"cold_warm_state,omitempty"`
-	ResetEvidence       string `json:"reset_evidence,omitempty"`
-	ModelRevision       string `json:"model_revision,omitempty"`
-	CodeRevision        string `json:"code_revision,omitempty"`
-	TemplateRevision    string `json:"template_revision,omitempty"`
-	StartedAtUTC        string `json:"started_at_utc"`
-	FinishedAtUTC       string `json:"finished_at_utc"`
-	PeakActiveWorkers   int    `json:"peak_active_workers"`
-	ForcedTermination   bool   `json:"forced_termination"`
-	ScheduledCount      int    `json:"scheduled_count"`
-	ResultCount         int    `json:"result_count"`
-	ResultsSHA256       string `json:"results_sha256"`
+	ResultSchemaVersion int            `json:"result_schema_version"`
+	ScoringRuleVersion  int            `json:"scoring_rule_version"`
+	RunID               string         `json:"run_id"`
+	ExperimentID        string         `json:"experiment_id"`
+	RepeatID            string         `json:"repeat_id,omitempty"`
+	Policy              string         `json:"policy,omitempty"`
+	ExecutionOrder      int            `json:"execution_order,omitempty"`
+	Split               string         `json:"split"`
+	Seed                int64          `json:"seed,omitempty"`
+	ScheduleSHA256      string         `json:"schedule_sha256"`
+	WarmupSHA256        string         `json:"warmup_sha256"`
+	WarmupCount         int            `json:"warmup_count"`
+	WarmupCompleted     bool           `json:"warmup_completed"`
+	WarmupResults       []WarmupResult `json:"warmup_results,omitempty"`
+	TargetURL           string         `json:"target_url"`
+	ConnectionPolicy    string         `json:"connection_policy"`
+	MaxWorkers          int            `json:"max_workers"`
+	MeasuredWindowMS    int64          `json:"measured_window_ms"`
+	DrainTimeoutMS      int64          `json:"drain_timeout_ms"`
+	MaxStartDelayMS     int64          `json:"max_start_delay_ms"`
+	ColdWarmState       string         `json:"cold_warm_state,omitempty"`
+	ResetEvidence       string         `json:"reset_evidence,omitempty"`
+	ModelRevision       string         `json:"model_revision,omitempty"`
+	CodeRevision        string         `json:"code_revision,omitempty"`
+	TemplateRevision    string         `json:"template_revision,omitempty"`
+	StartedAtUTC        string         `json:"started_at_utc"`
+	FinishedAtUTC       string         `json:"finished_at_utc"`
+	PeakActiveWorkers   int            `json:"peak_active_workers"`
+	ForcedTermination   bool           `json:"forced_termination"`
+	ScheduledCount      int            `json:"scheduled_count"`
+	ResultCount         int            `json:"result_count"`
+	ResultsSHA256       string         `json:"results_sha256"`
 }
 
 // Timings captures engine-reported timing fields separately from billing usage counts.
@@ -209,6 +224,9 @@ type ResultRow struct {
 	ScheduledNS        int64    `json:"scheduled_ns"`
 	DispatchNS         *int64   `json:"dispatch_ns,omitempty"`
 	ActualStartNS      *int64   `json:"actual_start_ns,omitempty"`
+	WroteRequestNS     *int64   `json:"wrote_request_ns,omitempty"`
+	ResponseHeaderNS   *int64   `json:"response_header_ns,omitempty"`
+	ConnReused         *bool    `json:"conn_reused,omitempty"`
 	FirstTextNS        *int64   `json:"first_text_ns,omitempty"`
 	LastTextNS         *int64   `json:"last_text_ns,omitempty"`
 	EndNS              *int64   `json:"end_ns,omitempty"`

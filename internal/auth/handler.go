@@ -99,10 +99,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// The matched route supplies client cancellation. Revocation can also cancel
 	// this request; its database deadline ends before the request enters next.
-	requestCtx, cancelRequest := context.WithCancel(r.Context())
-	defer cancelRequest()
+	requestCtx, cancelRequest := context.WithCancelCause(r.Context())
+	defer cancelRequest(nil)
 
-	request := &activeRequest{cancel: cancelRequest}
+	request := &activeRequest{cancel: func() { cancelRequest(store.ErrKeyNotFound) }}
 
 	lookupCtx, cancel := context.WithTimeout(requestCtx, h.auth.lookupTimeout)
 	defer cancel()
@@ -143,6 +143,18 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Pass the original writer to the protected handler so streaming can still flush.
 	r = r.WithContext(context.WithValue(requestCtx, identityKey{}, key))
 	h.next.ServeHTTP(w, r)
+}
+
+// Revoked distinguishes a local key revocation from a closed client connection.
+func Revoked(ctx context.Context) bool {
+	return context.Cause(ctx) == store.ErrKeyNotFound
+}
+
+// WriteRevocation challenges a still-connected client before final headers.
+func WriteRevocation(ctx context.Context, w http.ResponseWriter) {
+	if Revoked(ctx) {
+		writeUnauthorized(w)
+	}
 }
 
 func writeUnauthorized(w http.ResponseWriter) {

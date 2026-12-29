@@ -241,8 +241,12 @@ func TestLimiterCancellation(t *testing.T) {
 				t.Fatal("admission did not stop")
 			}
 
-			if w.Body.Len() != 0 {
-				t.Fatal("canceled request attempted an error response")
+			if revoke {
+				if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "invalid_api_key") {
+					t.Fatal("missing revocation response", w.Code)
+				}
+			} else if w.Body.Len() != 0 {
+				t.Fatal("disconnected request attempted an error response")
 			}
 		})
 	}

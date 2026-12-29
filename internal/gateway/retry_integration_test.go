@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -726,4 +727,86 @@ func TestChatTerminalErrorDeadline(t *testing.T) {
 			}
 		}
 	})
+}
+
+type stalledDelivery struct {
+	*httptest.ResponseRecorder
+	conn    net.Conn
+	flush   bool
+	onBlock func()
+}
+
+func (w *stalledDelivery) SetWriteDeadline(at time.Time) error {
+	return w.conn.SetWriteDeadline(at)
+}
+
+func (w *stalledDelivery) Write(body []byte) (int, error) {
+	if w.flush {
+		return w.ResponseRecorder.Write(body)
+	}
+
+	w.onBlock()
+	return w.conn.Write(body)
+}
+
+func (w *stalledDelivery) FlushError() error {
+	if !w.flush {
+		return nil
+	}
+
+	w.onBlock()
+	_, err := w.conn.Write([]byte("flush"))
+	return err
+}
+
+func TestStalledDelivery(t *testing.T) {
+	for _, mode := range []string{"write", "flush", "cancel", "ownership"} {
+		t.Run(mode, func(t *testing.T) {
+			routes, state := failoverGateway(t, "success", 2, 2)
+			conn, peer := net.Pipe()
+			defer conn.Close()
+			defer peer.Close()
+
+			watchdog := time.AfterFunc(4*time.Second, func() { _ = peer.Close() })
+			defer watchdog.Stop()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			writer := &stalledDelivery{ResponseRecorder: httptest.NewRecorder(), conn: conn, flush: mode == "flush"}
+			writer.onBlock = func() {
+				switch mode {
+				case "cancel":
+					cancel()
+				case "ownership":
+					state.ownerCancel()
+				}
+			}
+
+			request := admissionRequest(ctx, writer.flush)
+			if writer.flush {
+				request.Header.Set("X-Test-Mode", "stream")
+			}
+
+			start := time.Now()
+			var aborted any
+			func() {
+				defer func() { aborted = recover() }()
+				routes.ServeHTTP(writer, request)
+			}()
+
+			elapsed := time.Since(start)
+			if mode == "cancel" || mode == "ownership" {
+				if elapsed >= time.Second {
+					t.Error("cancellation waited for the idle timeout", elapsed)
+				}
+			} else if elapsed < time.Second || elapsed >= 3*time.Second {
+				t.Error("delivery ignored the idle timeout", elapsed)
+			}
+
+			if aborted != http.ErrAbortHandler || len(state.finals) != 1 || state.finals[0].Status == store.UsageCompleted ||
+				len(state.generation) != 1 || state.queues["a"].State().Active != 0 {
+				t.Errorf("abort=%v finals=%v active=%d", aborted, state.finals, state.queues["a"].State().Active)
+			}
+		})
+	}
 }

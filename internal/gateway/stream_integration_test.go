@@ -317,7 +317,7 @@ func newStreamingTestGateway(
 		Authentication: testAuthenticator(),
 		RequestLimits:  testRequestLimits(),
 
-		Limits: ChatLimits{MaxBodyBytes: 1024, MaxTokens: 8, StreamErrorTimeout: time.Second},
+		Limits: ChatLimits{MaxBodyBytes: 1024, MaxTokens: 8, StreamErrorTimeout: idleTimeout},
 	}))
 	t.Cleanup(gateway.Close)
 	gateway.Client().Timeout = 5 * time.Second

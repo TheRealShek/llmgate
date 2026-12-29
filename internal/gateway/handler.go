@@ -26,7 +26,7 @@ type ChatLimits struct {
 	// MaxAttempts bounds backend selections, including queued reroutes, to one or two.
 	// Zero uses one.
 	MaxAttempts int
-	// StreamErrorTimeout bounds terminal SSE error delivery; zero aborts instead.
+	// StreamErrorTimeout bounds each downstream operation and terminal SSE delivery.
 	StreamErrorTimeout time.Duration
 }
 
@@ -101,7 +101,14 @@ func NewHandler(options HandlerOptions) http.Handler {
 		}
 
 		metrics.SelectBackend(r.Context(), name)
-		backends[name].NonStreaming.ServeHTTP(w, r)
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+
+		delivery := newDeliveryWriter(w, r, options.Limits.StreamErrorTimeout)
+		defer delivery.watch(ctx, cancel)()
+
+		backends[name].NonStreaming.ServeHTTP(delivery, r.WithContext(ctx))
+		delivery.finishCancellation(r.Context())
 	})
 	models := options.RequestLimits.Protect(modelsBackend)
 	chat = options.RequestLimits.Protect(chat)

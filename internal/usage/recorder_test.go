@@ -136,6 +136,14 @@ func TestUsageOutcomes(t *testing.T) {
 		known      bool
 	}{
 		{name: "JSON usage", body: `{"usage":{"prompt_tokens":7,"completion_tokens":2}}`, httpStatus: 200, status: store.UsageCompleted, known: true},
+		{name: "empty", httpStatus: 200, status: store.UsageFailed},
+		{name: "HTML", body: "<html>", httpStatus: 200, status: store.UsageFailed},
+		{name: "truncated", body: `{"choices":`, httpStatus: 200, status: store.UsageFailed},
+		{name: "null", body: " null ", httpStatus: 200, status: store.UsageFailed},
+		{name: "array", body: "[]", httpStatus: 200, status: store.UsageFailed},
+		{name: "JSON error", body: `{"error":{}}`, httpStatus: 200, status: store.UsageFailed},
+		{name: "invalid usage", body: `{"usage":false}`, httpStatus: 200, status: store.UsageCompleted},
+		{name: "overflow", body: `{"text":"` + strings.Repeat("x", 1024) + `"}`, httpStatus: 200, status: store.UsageCompleted},
 		{name: "JSON missing usage", body: `{"choices":[]}`, httpStatus: 200, status: store.UsageCompleted},
 		{name: "SSE usage", body: "data: {}\n\ndata: {\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n", stream: true, httpStatus: 200, status: store.UsageCompleted, chunks: 2, known: true},
 		{name: "interrupted SSE", body: "data: {}\n\n", stream: true, httpStatus: 200, status: store.UsageInterrupted, chunks: 1},

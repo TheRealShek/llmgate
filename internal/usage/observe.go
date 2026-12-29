@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -11,9 +12,9 @@ import (
 // It never delays forwarding until a whole SSE event or JSON body has arrived.
 type responseWriter struct {
 	http.ResponseWriter
-	observer *observer
-	status   int
-	writeErr error
+	observer       *observer
+	status         int
+	deliveryFailed atomic.Bool
 }
 
 // Unwrap exposes the original writer to response controllers.
@@ -40,20 +41,31 @@ func (w *responseWriter) Write(p []byte) (int, error) {
 	}
 
 	if err != nil {
-		w.writeErr = err
+		w.deliveryFailed.Store(true)
 	}
 
 	return n, err
 }
 
 // FlushError forwards the reverse proxy's flush to the underlying client writer.
-// It changes no observation state because proxy header flushes may run concurrently.
+// Proxy header flushes may run concurrently with body writes.
 func (w *responseWriter) FlushError() error {
-	return http.NewResponseController(w.ResponseWriter).Flush()
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if err != nil {
+		w.deliveryFailed.Store(true)
+	}
+
+	return err
 }
 
 // Flush preserves streaming delivery through the accounting wrapper.
 func (w *responseWriter) Flush() { _ = w.FlushError() }
+
+// Keep just enough framing for a BOM and terminal field even at tiny metadata limits.
+const (
+	terminalMarker = "[DONE]"
+	minLineBytes   = len("\xef\xbb\xbfdata: " + terminalMarker)
+)
 
 type observer struct {
 	streaming  bool
@@ -112,7 +124,7 @@ func (o *observer) feed(p []byte, at time.Time) {
 			continue
 		}
 
-		if len(o.line) < o.maxBytes {
+		if len(o.line) < max(o.maxBytes, minLineBytes) {
 			o.line = append(o.line, char)
 		} else {
 			o.lineFull = true
@@ -147,8 +159,10 @@ func (o *observer) finishLine(at time.Time) {
 
 	// Combine data fields before interpreting the event payload.
 	if bytes.Equal(field, []byte("data")) {
+		limit := max(o.maxBytes, len(terminalMarker))
+
 		if o.hasData && !o.eventFull {
-			if len(o.data) < o.maxBytes {
+			if len(o.data) < limit {
 				o.data = append(o.data, '\n')
 			} else {
 				o.eventFull = true
@@ -156,15 +170,15 @@ func (o *observer) finishLine(at time.Time) {
 		}
 
 		o.hasData = true
-		if o.lineFull || len(value) > o.maxBytes-len(o.data) {
+		if o.lineFull || len(value) > limit-len(o.data) {
 			o.eventFull = true
 		}
 
 		if !o.eventFull {
 			o.data = append(o.data, value...)
 		}
-	} else if !o.lineFull && bytes.Equal(field, []byte("event")) && bytes.Equal(value, []byte("error")) {
-		o.eventErr = true
+	} else if bytes.Equal(field, []byte("event")) {
+		o.eventErr = !o.lineFull && bytes.Equal(value, []byte("error"))
 	}
 }
 
@@ -179,7 +193,7 @@ func (o *observer) finishEvent(at time.Time) {
 		return
 	}
 
-	if !o.eventFull && bytes.Equal(bytes.TrimSpace(o.data), []byte("[DONE]")) {
+	if !o.eventFull && bytes.Equal(bytes.TrimSpace(o.data), []byte(terminalMarker)) {
 		o.done = true
 		return
 	}
@@ -196,7 +210,7 @@ func (o *observer) finishEvent(at time.Time) {
 		o.failed = true
 	}
 
-	if !o.eventFull {
+	if !o.eventFull && len(o.data) <= o.maxBytes {
 		o.inspectJSON(o.data)
 	} else {
 		o.prompt, o.completion = nil, nil
@@ -205,11 +219,16 @@ func (o *observer) finishEvent(at time.Time) {
 
 // inspectJSON extracts backend errors and usage without retaining response text.
 func (o *observer) inspectJSON(body []byte) {
-	var response struct {
+	var response *struct {
 		Usage json.RawMessage `json:"usage"`
 		Error json.RawMessage `json:"error"`
 	}
-	if err := json.Unmarshal(body, &response); err != nil {
+	if err := json.Unmarshal(body, &response); err != nil || response == nil {
+		// SSE data fields may contain plain text. A JSON completion must be an object.
+		if !o.streaming {
+			o.failed = true
+		}
+
 		o.prompt, o.completion = nil, nil
 		return
 	}

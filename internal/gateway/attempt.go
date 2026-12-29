@@ -270,13 +270,19 @@ func (h *chatHandler) attempt(
 
 		// Classify before releasing the slot so queued work sees an opened circuit.
 		record := observation.Finish(request.Context(), returned)
+		if status := outcome.UpstreamStatus(); status >= 200 {
+			record.HTTPStatus = status
+		}
+
 		if request.Context().Err() == nil {
+			successStatus := record.HTTPStatus >= 200 && record.HTTPStatus < 300
+
 			switch {
 			case outcome.BackendFailed() || record.HTTPStatus >= 500:
 				assignment.RecordOutcome(router.InferenceFailed)
 			case returned && record.Status == store.UsageCompleted:
 				assignment.RecordOutcome(router.InferenceSucceeded)
-			case (backendIncomplete || observation.StreamFailed()) && record.HTTPStatus >= 200 && record.HTTPStatus < 300:
+			case successStatus && (backendIncomplete || record.Status == store.UsageFailed):
 				assignment.RecordOutcome(router.InferenceFailed)
 			}
 		}

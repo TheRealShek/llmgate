@@ -32,6 +32,10 @@ func (a *Attempt) Failure() (int, bool) {
 	return a.status, a.retryable
 }
 
+// UpstreamStatus returns the backend status even when a retry hid it from the client.
+// Transport failures have no HTTP status.
+func (a *Attempt) UpstreamStatus() int { return a.upstreamStatus }
+
 // BackendFailed reports transport, upstream 5xx, or response-body read failures.
 // Client delivery errors are observed separately by the gateway, not this reader.
 func (a *Attempt) BackendFailed() bool {

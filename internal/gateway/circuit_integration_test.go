@@ -11,6 +11,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/therealshek/llmgate/internal/store"
 )
 
 func serveCircuitChat(t *testing.T, routes http.Handler, stream bool, writer http.ResponseWriter) {
@@ -93,11 +95,14 @@ func TestCircuitChatFailover(t *testing.T) {
 // TestCircuitInferenceFailures checks final HTTP errors, transport failures, and interrupted bodies open circuits without retry.
 func TestCircuitInferenceFailures(t *testing.T) {
 	for _, stream := range []bool{false, true} {
-		for _, mode := range []string{"500", "503", "transport", "timeout", "partial", "headers", "eof", "backend error"} {
-			if !stream && (mode == "eof" || mode == "backend error") {
-				continue
-			}
+		modes := []string{"500", "503", "transport", "timeout", "partial", "headers"}
+		if stream {
+			modes = append(modes, "eof", "backend error")
+		} else {
+			modes = append(modes, "malformed JSON", "JSON error")
+		}
 
+		for _, mode := range modes {
 			t.Run(fmt.Sprintf("stream=%t/%s", stream, mode), func(t *testing.T) {
 				routes, state := failoverGateway(t, mode, 1, 1)
 
@@ -196,5 +201,29 @@ func TestCircuitNeutralFailures(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type failedFlushClient struct{ *httptest.ResponseRecorder }
+
+func (*failedFlushClient) FlushError() error { return io.ErrClosedPipe }
+
+func TestCircuitFlushFailure(t *testing.T) {
+	routes, state := failoverGateway(t, "500", 1, 1)
+	for range 2 {
+		serveCircuitChat(t, routes, true, httptest.NewRecorder())
+	}
+
+	state.mode = "success"
+	serveCircuitChat(t, routes, true, &failedFlushClient{httptest.NewRecorder()})
+	if len(state.finals) != 3 || state.finals[2].Status != store.UsageInterrupted {
+		t.Fatal("failed flush did not interrupt usage", state.finals)
+	}
+
+	state.mode = "500"
+	serveCircuitChat(t, routes, true, httptest.NewRecorder())
+	serveCircuitChat(t, routes, true, httptest.NewRecorder())
+	if len(state.generation) != 4 {
+		t.Fatal("client flush failure changed the circuit streak", state.generation)
 	}
 }

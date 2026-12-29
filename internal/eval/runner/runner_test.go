@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/therealshek/llmgate/internal/eval/evidence"
 	"github.com/therealshek/llmgate/internal/eval/schema"
 )
 
@@ -615,4 +616,53 @@ func TestResultSinkFailuresCleanUpAndPreserveExisting(t *testing.T) {
 		assertNoTempFiles(t, dir)
 		assertExistingPreserved(t, sentinel, []byte("keep"))
 	})
+}
+
+func TestRunEvidenceStartFailureStopsWorkers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	prev := startEvidence
+	wantErr := errors.New("injected evidence start failure")
+	startEvidence = func(_ context.Context, _ time.Time, _ evidence.Config) (*evidence.Sampler, error) {
+		return nil, wantErr
+	}
+	t.Cleanup(func() { startEvidence = prev })
+
+	sched := schema.Schedule{
+		SchemaVersion:      schema.ScheduleSchemaVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
+		ExperimentID:       "ev-start-fail",
+		Split:              "fixture",
+		MeasuredWindowMS:   50,
+		DrainTimeoutMS:     50,
+		MaxStartDelayMS:    50,
+		Intervals:          []schema.Interval{{ID: "i1", StartMS: 0, EndMS: 50}},
+		Callers:            map[string]schema.CallerSLO{"dev": {TTFTDeadlineMS: 50, E2EDeadlineMS: 50}},
+		Requests: []schema.ScheduledRequest{
+			{ID: "r1", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Payload: makeStreamPayload()},
+		},
+	}
+
+	before := runtime.NumGoroutine()
+	_, err := Run(context.Background(), sched, testSHA("1"), RunConfig{
+		TargetURL:  srv.URL,
+		MaxWorkers: 6,
+		OutputDir:  t.TempDir(),
+		MetricsURL: srv.URL + "/v1/metrics",
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("err = %v, want %v", err, wantErr)
+	}
+
+	// Allow runtime scheduler a brief moment to reclaim exited goroutines.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for runtime.NumGoroutine() > before+1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if after := runtime.NumGoroutine(); after > before+1 {
+		t.Fatalf("goroutines leaked after evidence.Start failure: before=%d after=%d", before, after)
+	}
 }

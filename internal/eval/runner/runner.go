@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/therealshek/llmgate/internal/eval/evidence"
 	"github.com/therealshek/llmgate/internal/eval/parse"
 	"github.com/therealshek/llmgate/internal/eval/schema"
 )
@@ -38,6 +39,9 @@ const (
 	// DefaultWarmupTimeout caps each sequential warm-up request before the measured window.
 	DefaultWarmupTimeout = 60 * time.Second
 )
+
+// startEvidence is overridden only in package tests to inject startup failures.
+var startEvidence = evidence.Start
 
 // RunConfig configures one open-loop evaluation execution against a single target.
 type RunConfig struct {
@@ -57,6 +61,9 @@ type RunConfig struct {
 	TemplateRevision string
 	Limits           parse.Limits
 	OutputDir        string
+	MetricsURL       string
+	SlotsURLs        []string
+	EvidenceInterval time.Duration
 
 	// beforeRequestDo is a package-private hook used by tests to inject post-admission delays.
 	beforeRequestDo func(id string)
@@ -106,6 +113,20 @@ func (c *RunConfig) NormalizeAndValidate() (*url.URL, error) {
 		c.RunID = newRunID()
 	}
 	c.Limits = c.Limits.Normalize()
+
+	if c.MetricsURL != "" || len(c.SlotsURLs) > 0 {
+		evCfg := evidence.Config{
+			MetricsURL: c.MetricsURL,
+			SlotsURLs:  c.SlotsURLs,
+			Interval:   c.EvidenceInterval,
+		}
+		if err := evCfg.NormalizeAndValidate(); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+		}
+		c.MetricsURL = evCfg.MetricsURL
+		c.SlotsURLs = evCfg.SlotsURLs
+		c.EvidenceInterval = evCfg.Interval
+	}
 
 	return baseURL, nil
 }
@@ -223,6 +244,18 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 			}
 		}(ch)
 	}
+	workersClosed := false
+	closeWorkers := func() {
+		if workersClosed {
+			return
+		}
+		workersClosed = true
+		for _, ch := range workerChans {
+			close(ch)
+		}
+		wg.Wait()
+	}
+	defer closeWorkers()
 
 	// Drain all distinct workers once before starting t0 so no worker lags behind spawn.
 	ready := make([]chan dispatchJob, cfg.MaxWorkers)
@@ -238,6 +271,22 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	drainDeadline := t0.Add(time.Duration(drainCutoffNS))
 	runCtx, cancelRun = context.WithDeadline(ctx, drainDeadline)
 	defer cancelRun()
+
+	// Start the optional HTTP-only sidecar sampler anchored to t0.
+	var sampler *evidence.Sampler
+	if cfg.OutputDir != "" && (cfg.MetricsURL != "" || len(cfg.SlotsURLs) > 0) {
+		sampler, err = startEvidence(runCtx, t0, evidence.Config{
+			RunID:      cfg.RunID,
+			MetricsURL: cfg.MetricsURL,
+			SlotsURLs:  cfg.SlotsURLs,
+			Interval:   cfg.EvidenceInterval,
+			OutputPath: filepath.Join(cfg.OutputDir, "evidence.jsonl"),
+		})
+		if err != nil {
+			return RunResult{Manifest: manifest}, err
+		}
+		defer sampler.Abort()
+	}
 
 	// Phase 4: dispatch arrivals from monotonic t0 without buffering or catch-up bursts.
 	maxStartDelayNS := schedule.MaxStartDelayMS * schema.MSToNS
@@ -303,10 +352,12 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	}
 
 	// Phase 5: close worker channels after waiting for every in-flight request to finish or hit drainDeadline.
-	for _, ch := range workerChans {
-		close(ch)
+	closeWorkers()
+
+	var samplerErr error
+	if sampler != nil {
+		samplerErr = sampler.Close()
 	}
-	wg.Wait()
 
 	manifest.FinishedAtUTC = time.Now().UTC().Format(time.RFC3339Nano)
 	manifest.PeakActiveWorkers = int(peakWorkers.Load())
@@ -318,15 +369,18 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	}
 	resultCount, resultsSHA, err := sink.finish(resultsPath)
 	if err != nil {
-		return RunResult{Manifest: manifest, Rows: sink.rows}, err
+		return RunResult{Manifest: manifest, Rows: sink.rows}, errors.Join(samplerErr, err)
 	}
 	manifest.ResultCount = resultCount
 	manifest.ResultsSHA256 = resultsSHA
 
 	if cfg.OutputDir != "" {
 		if err := schema.WriteJSON(filepath.Join(cfg.OutputDir, "manifest.json"), manifest); err != nil {
-			return RunResult{Manifest: manifest}, err
+			return RunResult{Manifest: manifest}, errors.Join(samplerErr, err)
 		}
+	}
+	if samplerErr != nil {
+		return RunResult{Manifest: manifest, Rows: sink.rows}, samplerErr
 	}
 
 	return RunResult{Manifest: manifest, Rows: sink.rows}, nil

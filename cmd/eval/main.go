@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/therealshek/llmgate/internal/eval/evidence"
+	"github.com/therealshek/llmgate/internal/eval/generate"
 	"github.com/therealshek/llmgate/internal/eval/runner"
 	"github.com/therealshek/llmgate/internal/eval/schema"
 	"github.com/therealshek/llmgate/internal/eval/score"
@@ -30,10 +33,12 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: eval <project|run|score> [flags]")
+		return fmt.Errorf("usage: eval <generate|project|run|score> [flags]")
 	}
 
 	switch args[0] {
+	case "generate":
+		return runGenerate(args[1:])
 	case "project":
 		return runProject(args[1:])
 	case "run":
@@ -41,8 +46,107 @@ func run(ctx context.Context, args []string) error {
 	case "score":
 		return runScore(args[1:])
 	default:
-		return fmt.Errorf("unknown subcommand %q (expected project, run, or score)", args[0])
+		return fmt.Errorf("unknown subcommand %q (expected generate, project, run, or score)", args[0])
 	}
+}
+
+func runGenerate(args []string) error {
+	fs := flag.NewFlagSet("generate", flag.ContinueOnError)
+	profile := fs.String("profile", "", "schedule profile: sweep or overload")
+	seed := fs.Int64("seed", 0, "deterministic PRNG seed")
+	outPath := fs.String("out", "", "path to write generated schedule JSON")
+	projectionOut := fs.String("projection-out", "", "optional path to write body-free projection JSON")
+	ratesRaw := fs.String("rates", "", "comma-separated target RPS values for sweep profile")
+	capacityRPS := fs.Float64("capacity-rps", 0, "baseline capacity RPS for overload profile (50/90/150/50%)")
+	stepDuration := fs.Duration("step-duration", generate.DefaultStepDuration, "duration of each interval step")
+	model := fs.String("model", generate.DefaultModel, "model name for chat completion payloads")
+	devMaxTokens := fs.Int("dev-max-tokens", generate.DefaultDevMaxTokens, "max_tokens for developer requests")
+	assistantMaxTokens := fs.Int("assistant-max-tokens", generate.DefaultAssistantMaxTokens, "max_tokens for assistant requests")
+	ttftDev := fs.Duration("ttft-dev", generate.DefaultTTFTDev, "TTFT deadline for developer requests")
+	e2eDev := fs.Duration("e2e-dev", generate.DefaultE2EDev, "E2E deadline for developer requests")
+	ttftAssistant := fs.Duration("ttft-assistant", generate.DefaultTTFTAssistant, "TTFT deadline for assistant requests")
+	e2eAssistant := fs.Duration("e2e-assistant", generate.DefaultE2EAssistant, "E2E deadline for assistant requests")
+	drainTimeout := fs.Duration("drain-timeout", generate.DefaultDrainTimeout, "post-window drain timeout")
+	maxStartDelay := fs.Duration("max-start-delay", generate.DefaultMaxStartDelay, "maximum allowed dispatch lag")
+	experimentID := fs.String("experiment-id", "", "optional experiment identifier")
+	split := fs.String("split", generate.DefaultSplit, "dataset split label")
+	warmupCount := fs.Int("warmup-count", 0, "number of sequential pre-t0 warm-up requests")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *outPath == "" {
+		return fmt.Errorf("generate requires -out")
+	}
+	if *projectionOut != "" {
+		resolvedOut, err := resolveOutputPath(*outPath)
+		if err != nil {
+			return fmt.Errorf("resolve -out path: %w", err)
+		}
+		resolvedProj, err := resolveOutputPath(*projectionOut)
+		if err != nil {
+			return fmt.Errorf("resolve -projection-out path: %w", err)
+		}
+		if resolvedOut == resolvedProj {
+			return fmt.Errorf("-out and -projection-out must be different paths (%s)", resolvedOut)
+		}
+	}
+
+	var rates []float64
+	if *profile == generate.ProfileSweep {
+		var err error
+		rates, err = generate.ParseRates(*ratesRaw)
+		if err != nil {
+			return err
+		}
+	}
+
+	sched, err := generate.Generate(generate.Config{
+		Profile:            *profile,
+		Seed:               *seed,
+		ExperimentID:       *experimentID,
+		Split:              *split,
+		Model:              *model,
+		Rates:              rates,
+		CapacityRPS:        *capacityRPS,
+		StepDuration:       *stepDuration,
+		DevMaxTokens:       *devMaxTokens,
+		AssistantMaxTokens: *assistantMaxTokens,
+		TTFTDev:            *ttftDev,
+		E2EDev:             *e2eDev,
+		TTFTAssistant:      *ttftAssistant,
+		E2EAssistant:       *e2eAssistant,
+		DrainTimeout:       drainTimeout,
+		MaxStartDelay:      maxStartDelay,
+		WarmupCount:        *warmupCount,
+	})
+	if err != nil {
+		return err
+	}
+
+	raw, err := json.MarshalIndent(sched, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal schedule: %w", err)
+	}
+	raw = append(raw, '\n')
+	if err := schema.WriteFileAtomically(*outPath, raw); err != nil {
+		return err
+	}
+	sha := schema.SHA256Hex(raw)
+
+	if *projectionOut != "" {
+		parsed, err := schema.ParseSchedule(raw)
+		if err != nil {
+			return err
+		}
+		proj := schema.BuildProjection(parsed, sha)
+		if err := schema.WriteJSON(*projectionOut, proj); err != nil {
+			return err
+		}
+	}
+
+	fmt.Printf("wrote schedule %s (profile=%s, seed=%d, schedule_sha256=%s, requests=%d)\n",
+		*outPath, *profile, *seed, sha, len(sched.Requests))
+	return nil
 }
 
 func runProject(args []string) error {
@@ -88,6 +192,9 @@ func runEval(ctx context.Context, args []string) error {
 	modelRevision := fs.String("model-revision", "", "optional model digest or revision")
 	codeRevision := fs.String("code-revision", "", "optional gateway code revision")
 	templateRevision := fs.String("template-revision", "", "optional chat template revision")
+	metricsURL := fs.String("metrics-url", "", "optional Prometheus /v1/metrics URL for evidence.jsonl sidecar sampling")
+	slotsURL := fs.String("slots-url", "", "optional comma-separated llama.cpp /slots URLs for evidence.jsonl sidecar sampling")
+	evidenceInterval := fs.Duration("evidence-interval", evidence.DefaultInterval, "polling interval for sidecar evidence sampling")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -116,6 +223,9 @@ func runEval(ctx context.Context, args []string) error {
 		CodeRevision:     *codeRevision,
 		TemplateRevision: *templateRevision,
 		OutputDir:        *outDir,
+		MetricsURL:       *metricsURL,
+		SlotsURLs:        evidence.ParseSlotsURLs(*slotsURL),
+		EvidenceInterval: *evidenceInterval,
 	}
 
 	result, err := runner.Run(ctx, schedule, sha, cfg)
@@ -192,4 +302,34 @@ func runScore(args []string) error {
 		return fmt.Errorf("%w: %s", score.ErrIntegrityFailed, strings.Join(report.Integrity.Reasons, "; "))
 	}
 	return nil
+}
+
+// resolveOutputPath resolves symlinks on the nearest existing ancestor so missing subdirs cannot mask aliases.
+func resolveOutputPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	cur := filepath.Clean(abs)
+
+	var missing []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs), nil
+		}
+		missing = append(missing, filepath.Base(cur))
+		cur = parent
+	}
 }

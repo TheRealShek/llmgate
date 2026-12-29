@@ -11,7 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/therealshek/llmgate/internal/eval/evidence"
 	"github.com/therealshek/llmgate/internal/eval/runner"
 	"github.com/therealshek/llmgate/internal/eval/schema"
 	"github.com/therealshek/llmgate/internal/eval/score"
@@ -172,5 +174,122 @@ func TestRunCalibrationFastServer(t *testing.T) {
 	}
 	if report.Overall.OnTime != count {
 		t.Fatalf("expected all %d calibration requests on time, got %d", count, report.Overall.OnTime)
+	}
+}
+
+func TestRunEvidenceSidecarAnchoredToT0(t *testing.T) {
+	polled := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/metrics":
+			_, _ = fmt.Fprint(w, "gateway_active_streams 1\ngateway_queue_depth 0\n")
+			select {
+			case polled <- struct{}{}:
+			default:
+			}
+		default:
+			select {
+			case <-polled:
+			case <-r.Context().Done():
+			}
+			writeSSEOK(w)
+		}
+	}))
+	defer srv.Close()
+
+	sched := schema.Schedule{
+		SchemaVersion:      schema.ScheduleSchemaVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
+		ExperimentID:       "evidence-sidecar",
+		Split:              "fixture",
+		MeasuredWindowMS:   80,
+		DrainTimeoutMS:     500,
+		MaxStartDelayMS:    50,
+		Intervals:          []schema.Interval{{ID: "i1", StartMS: 0, EndMS: 80}},
+		Callers:            map[string]schema.CallerSLO{"dev": {TTFTDeadlineMS: 500, E2EDeadlineMS: 500}},
+		Requests: []schema.ScheduledRequest{
+			{ID: "r1", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Payload: json.RawMessage(`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`)},
+		},
+	}
+
+	outDir := t.TempDir()
+	_, err := runner.Run(context.Background(), sched, testSHA("e"), runner.RunConfig{
+		TargetURL:        srv.URL,
+		MaxWorkers:       2,
+		OutputDir:        outDir,
+		MetricsURL:       srv.URL + "/v1/metrics",
+		EvidenceInterval: 25 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(outDir, "evidence.jsonl"))
+	if err != nil {
+		t.Fatalf("read evidence.jsonl: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) == 0 || lines[0] == "" {
+		t.Fatal("expected at least one evidence sample")
+	}
+
+	var sample evidence.Sample
+	if err := json.Unmarshal([]byte(lines[0]), &sample); err != nil {
+		t.Fatalf("unmarshal evidence sample: %v", err)
+	}
+	if sample.Status != evidence.StatusOK || sample.OffsetNS < 0 || sample.Metrics == nil || sample.Metrics.ActiveStreams == nil {
+		t.Fatalf("unexpected evidence sample: %+v", sample)
+	}
+}
+
+func TestRunEvidenceCloseErrorPreservesResults(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/metrics":
+			_, _ = fmt.Fprint(w, "gateway_active_streams 1\n")
+		default:
+			writeSSEOK(w)
+		}
+	}))
+	defer srv.Close()
+
+	sched := schema.Schedule{
+		SchemaVersion:      schema.ScheduleSchemaVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
+		ExperimentID:       "evidence-close-fail",
+		Split:              "fixture",
+		MeasuredWindowMS:   50,
+		DrainTimeoutMS:     500,
+		MaxStartDelayMS:    50,
+		Intervals:          []schema.Interval{{ID: "i1", StartMS: 0, EndMS: 50}},
+		Callers:            map[string]schema.CallerSLO{"dev": {TTFTDeadlineMS: 500, E2EDeadlineMS: 500}},
+		Requests: []schema.ScheduledRequest{
+			{ID: "r1", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Payload: json.RawMessage(`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`)},
+		},
+	}
+
+	outDir := t.TempDir()
+	// Pre-create evidence.jsonl as a directory so atomic rename fails during Close().
+	if err := os.Mkdir(filepath.Join(outDir, "evidence.jsonl"), 0o755); err != nil {
+		t.Fatalf("mkdir evidence.jsonl: %v", err)
+	}
+
+	_, err := runner.Run(context.Background(), sched, testSHA("f"), runner.RunConfig{
+		TargetURL:        srv.URL,
+		MaxWorkers:       2,
+		OutputDir:        outDir,
+		MetricsURL:       srv.URL + "/v1/metrics",
+		EvidenceInterval: 25 * time.Millisecond,
+	})
+	if err == nil {
+		t.Fatal("expected evidence Close error when evidence.jsonl is a directory")
+	}
+
+	rows, _, loadErr := schema.LoadResults(filepath.Join(outDir, "results.jsonl"))
+	if loadErr != nil {
+		t.Fatalf("expected results.jsonl to be preserved on evidence Close failure: %v", loadErr)
+	}
+	if len(rows) != 1 || rows[0].ClientStatus != schema.ClientStatusOK {
+		t.Fatalf("unexpected preserved rows: %+v", rows)
 	}
 }

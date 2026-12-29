@@ -6,8 +6,8 @@ implemented. Open-loop load testing, `rate_limit` / backend-health metrics, a
 Grafana dashboard, and Phases 3 through 6 (prefix caching and routing
 experiments) are planned in [SPEC.md](SPEC.md).
 
-See [README.md](../README.md) for the quick start, configuration defaults,
-and commands; [CONTEXT.md](CONTEXT.md) for glossary terms;
+See [README.md](../README.md) for the quick start and commands,
+[Configuration](#6-configuration) for defaults, [CONTEXT.md](CONTEXT.md) for glossary terms;
 [BENCHMARKS.md](BENCHMARKS.md) for current baselines; and
 [EXPERIMENTS.md](EXPERIMENTS.md) for historical runs.
 
@@ -26,46 +26,21 @@ Redis, and one to 16 named `llama.cpp` inference servers:
 
 ```mermaid
 flowchart TD
-    Client["Client (API key)"] --> Pub["Public listener (:8080)"]
-    Scraper["Prometheus scraper"] --> Metrics["GET /v1/metrics"]
-    Op["Operator (admin token)"] -.->|"loopback only (optional)"| Admin["Admin listener (:8082)"]
-
-    subgraph Gateway["llmgate (single Go process)"]
-        Pub --> Ingress["Logging, metrics, AOF storage guard"]
-        Ingress --> Routes["Mux, auth + cache, Redis rate limit"]
-        Routes --> Routing["Router, circuits, per-backend FIFO queues"]
-        Routing --> Prep["Prompt count, daily quota, durable admission"]
-        Prep --> Proxy["JSON / SSE reverse proxy + usage observer"]
-        Metrics
+    Client["OpenAI client"] --> Public["Public API · 8080"]
+    Scraper["Prometheus"] -.->|Scrape metrics| Public
+    Operator["Operator"] -.-> Admin["Optional loopback API · 8082"]
+    subgraph Gateway["llmgate"]
+        Public --> Chat["Chat handler"]
         Admin
-
-        HealthWorker["Health monitor (1 worker/backend)"]
-        AcctWorker["Accounting writer, heartbeat, retention"]
+        Workers["Health and accounting workers"]
     end
-
-    subgraph Storage["Shared storage"]
-        Redis["Redis (AOF always, noeviction, WAITAOF)"]
-        Postgres["Postgres (keys, admissions, usage)"]
-    end
-
-    subgraph Backends["llama.cpp backends (1 to 16 named targets)"]
-        B1["backend-gpu (or primary)"]
-        B2["backend-cpu (or replica)"]
-    end
-
-    Routes -.->|"cache miss"| Postgres
-    Routes -->|"token bucket"| Redis
-    Prep -->|"apply-template / tokenize"| Backends
-    Prep -->|"reserve + admit (WAITAOF)"| Redis
-    Proxy -->|"generate (JSON / SSE)"| Backends
-    Proxy -.->|"finalize (WAITAOF) + settle"| Redis
-
-    Admin -.-> Postgres
-    Admin -.->|"cancel active requests"| Routes
-    HealthWorker -.->|"GET /health"| Backends
-    HealthWorker -.->|"health snapshots"| Routing
-    AcctWorker <-->|"leases + ready records"| Redis
-    AcctWorker -.->|"RecordBatch + prune"| Postgres
+    Chat -->|Count and generate| Servers["llama.cpp backends"]
+    Chat -->|Rate limits, quota and accounting| Redis["Redis"]
+    Public -.->|Key cache miss| DB["Postgres"]
+    Admin -.->|Manage keys| DB
+    Workers -.->|Probe health| Servers
+    Workers -.->|Read pending records| Redis
+    Workers -.->|Write usage| DB
 ```
 
 *Solid arrows follow a client request; dashed arrows show background, miss,
@@ -87,60 +62,42 @@ recovery, or operator paths.*
 
 ## 2. Package layout
 
-`cmd/gateway` wires dependencies and owns server lifecycle. Each `internal/`
-package owns one concern; no internal package keeps old phase-specific
-constructors.
+The gateway and evaluator build as separate binaries. Follow each entry point
+to the packages it wires together, including dependencies passed through
+interfaces. Short package names are relative to `internal/`.
 
 ```mermaid
 flowchart LR
-    Cmd["cmd/gateway"] --> ReqLog["requestlog"]
-    Cmd --> Metrics["metrics"]
-    Cmd --> Acct["accounting"]
-    Cmd --> Backend["backend"]
-    Cmd --> Admin["admin"]
-    Cmd --> GW["gateway"]
+    Main["cmd/gateway/main.go"] --> Run["run.go"]
+    Run --> Keys["key_create.go"]
+    Run --> Setup["config.go / backends.go / server.go"]
+    Run --> HTTP["requestlog / metrics"]
+    Run --> Admin["admin"]
+    Admin --> Access["auth / store"]
+    Run --> Gateway["internal/gateway"]
+    Gateway --> Checks["api / auth / ratelimit"]
+    Gateway --> Route["router"]
+    Route --> Capacity["queue"]
+    Run --> Health["backend"]
+    Gateway --> Forward["quota / proxy"]
+    Gateway --> Usage["usage"]
+    Usage --> Accounting["accounting"]
+    Accounting --> Persist["quota / store"]
 
-    GW --> Auth["auth"]
-    GW --> RL["ratelimit"]
-    GW --> Router["router"]
-    GW --> Quota["quota"]
-    GW --> Usage["usage"]
-    GW --> Proxy["proxy"]
-    GW --> API["api"]
-
-    Router --> Queue["queue"]
-    Usage --> Acct
-    Auth --> Store["store"]
-    Admin --> Store
-    Admin --> Auth
-    Acct --> Store
-    Acct --> Quota
-    RL --> Redis["Redis"]
-    Quota --> Redis
-    Acct --> Redis
-    Store --> PG["Postgres"]
+    Eval["cmd/eval/main.go"] --> Modules["internal/eval"]
+    Modules --> Inputs["schema / generate / evidence"]
+    Modules --> Execution["runner / parse / score"]
 ```
 
-| Package | Owns | Boundary |
+| Layer | Responsibility | Key files |
 | --- | --- | --- |
-| [`cmd/gateway`](../cmd/gateway/run.go) | Configuration, component assembly, shared resources, listeners, shutdown, and local key-creation command. | Connects packages into a running service; handlers own request behavior. |
-| [`internal/gateway`](../internal/gateway/handler.go) | Public routes, validation, chat attempts, response commitment, and finalization. | Backend validates generation-specific fields. |
-| [`internal/auth`](../internal/auth/handler.go) | Caller identity, bounded identity cache, active-request tracking, and revocation coordination. | `store` persists keys; cancellation tracking belongs to this process. |
-| [`internal/ratelimit`](../internal/ratelimit/handler.go) | Redis-backed atomic request admission and its deadline. | Request credits count HTTP requests, not generated tokens. |
-| [`internal/quota`](../internal/quota/limiter.go) | Exact backend prompt counting, atomic daily reservations, output caps, and settlement. | Backend enforces generation limits; Redis owns shared budget state. |
-| [`internal/proxy`](../internal/proxy/forward.go) | Upstream HTTP forwarding, credential removal, JSON deadlines, and streaming flushes and idle cancellation. | `gateway` selects response mode; backend generates tokens. |
-| [`internal/router`](../internal/router/router.go) | Healthy least-loaded selection, circuit breakers, and local assignment lifetimes. | Does not retry or own health probes; caller releases inference assignments. |
-| [`internal/queue`](../internal/queue/queue.go) | Local FIFO inference capacity and bounded waiting. | Chat owns slot release; no quota or durable accounting state. |
-| [`internal/backend`](../internal/backend/registry.go) | Periodic health monitoring and snapshot-based readiness. | Publishes snapshots shared by readiness and routing. |
-| [`internal/usage`](../internal/usage/recorder.go) | Bounded JSON/SSE observation and durable admission/final handoffs. | Returns the observed outcome and writes usage when called; `gateway` owns metrics and quota finalization. |
-| [`internal/accounting`](../internal/accounting/queue.go) | Shared durable Redis slots, owner fencing, recovery, settlement replay, and retention. | Postgres and quota settlement finish before Redis acknowledgment; no inference body is retained. |
-| [`internal/store`](../internal/store/usage.go) | Postgres pool setup, key lifecycle, and atomic accounting batches. | Callers own pool lifetime and operation deadlines. |
-| [`internal/admin`](../internal/admin/handler.go) | Operator-token authentication and private key-management routes. | Creation calls `store`; revocation calls the shared authenticator. |
-| [`internal/metrics`](../internal/metrics/metrics.go) | Private Prometheus registry, bounded key labels, request observations, TTFT, active streams, and scraping. | Authentication tags identity; the usage observer supplies streaming events. Scraping reads no external dependencies. |
-| [`internal/requestlog`](../internal/requestlog/handler.go) | Request IDs and start/finish logs around handlers. | Normal handler return does not establish successful inference or delivery. |
-| [`internal/api`](../internal/api/error.go) | Shared JSON error envelope and writing it to HTTP responses. | Callers choose the status and error details. |
-| [`cmd/eval`](../cmd/eval/main.go) | CLI for `project`, `run`, and `score` subcommands over frozen eval schedules. | Independent tool; not included in the gateway container image. |
-| [`internal/eval`](../internal/eval/runner.go) | Versioned schedule/projection/manifest/JSONL schemas, strict JSON/SSE parser, open-loop monotonic runner, and offline 3-verdict scorer. | Pure Go stdlib; imports no gateway packages so measurements stay independent. |
+| Gateway entry point | Load configuration, wire handlers and manage server lifetime. | [`cmd/gateway/main.go`](../cmd/gateway/main.go), [`cmd/gateway/run.go`](../cmd/gateway/run.go), [`cmd/gateway/server.go`](../cmd/gateway/server.go) |
+| Public HTTP | Log requests, collect metrics, validate chat requests and format errors. | [`requestlog/handler.go`](../internal/requestlog/handler.go), [`metrics/metrics.go`](../internal/metrics/metrics.go), [`gateway/handler.go`](../internal/gateway/handler.go), [`gateway/chat.go`](../internal/gateway/chat.go), [`api/error.go`](../internal/api/error.go) |
+| Access control | Manage keys, authenticate callers and enforce request limits. | [`cmd/gateway/key_create.go`](../cmd/gateway/key_create.go), [`admin/handler.go`](../internal/admin/handler.go), [`auth/handler.go`](../internal/auth/handler.go), [`store/keys.go`](../internal/store/keys.go), [`ratelimit/handler.go`](../internal/ratelimit/handler.go) |
+| Backend selection | Track health, choose a backend and bound each FIFO queue. | [`backend/registry.go`](../internal/backend/registry.go), [`backend/readiness.go`](../internal/backend/readiness.go), [`router/router.go`](../internal/router/router.go), [`router/circuit.go`](../internal/router/circuit.go), [`queue/queue.go`](../internal/queue/queue.go) |
+| Generation | Coordinate retries, reserve tokens and forward JSON or SSE. | [`gateway/attempt.go`](../internal/gateway/attempt.go), [`quota/limiter.go`](../internal/quota/limiter.go), [`proxy/forward.go`](../internal/proxy/forward.go) |
+| Accounting | Observe usage, recover interrupted attempts and persist batches. | [`usage/recorder.go`](../internal/usage/recorder.go), [`usage/observe.go`](../internal/usage/observe.go), [`accounting/queue.go`](../internal/accounting/queue.go), [`store/usage.go`](../internal/store/usage.go) |
+| Evaluation | Generate schedules, run workloads and score recorded results independently of the gateway. | [`cmd/eval/main.go`](../cmd/eval/main.go), [`eval/schema/`](../internal/eval/schema/), [`eval/generate/`](../internal/eval/generate/), [`eval/evidence/`](../internal/eval/evidence/), [`eval/parse/`](../internal/eval/parse/), [`eval/runner/runner.go`](../internal/eval/runner/runner.go), [`eval/score/`](../internal/eval/score/) |
 
 ## 3. State and trust boundaries
 
@@ -151,235 +108,150 @@ flowchart LR
 | Process memory | Each gateway | Bounded FIFO auth cache, active-request cancellation registry, backend health snapshots, assignment counts, FIFO queues, circuit state, and Prometheus registry | Local to one process. Resets on restart. |
 | Request context | Per HTTP request | Request ID, logger, authenticated key identity, metrics state, and cancellation chain | Child deadlines for auth, rate limit, counting, and Redis do not limit stream lifetime. |
 
-## 4. Request flow and component deep dives
+## 4. How the gateway handles requests
 
-### 4.1 One chat request end-to-end
+### 4.1 How chat works
 
-For `POST /v1/chat/completions`, middleware runs in this exact order. Public
-probes (`/v1/healthz`, `/v1/readyz`) and scrapes (`/v1/metrics`) bypass storage
-guards, authentication, rate limiting, and inference queues. `GET /v1/models`
-authenticates and spends a request credit, then selects a healthy backend
-without entering a queue or reserving token quota.
+An admitted chat request spends one rate-limit credit. Each generation needs its own
+token reservation and durable usage record, even when the client sees one reply.
 
 ```mermaid
 flowchart TD
-    Req["POST /v1/chat/completions"] --> Log["1. requestlog (assign X-Request-ID, start timer)"]
-    Log --> Met["2. metrics.Observe (wrap writer, record duration on exit)"]
-    Met --> Guard["3. accounting.Protect (reject 503 if AOF unsafe/full)"]
-    Guard --> Auth["4. auth (cache or Postgres lookup + active registry)"]
-    Auth --> RL["5. ratelimit (Redis token bucket; spend 1 credit)"]
-    RL --> Val["6. Validate content-type, size, JSON, stream, max_tokens"]
-
-    Val --> Loop["7. Attempt loop (max 1 or 2 selections)"]
-    Loop --> Acq["router.Acquire + queue.Acquire (bounded FIFO wait)"]
-    Acq --> Count["quota.Admit (apply-template + tokenize + Redis reserve)"]
-    Count --> Admit["usage.Observe (Redis WAITAOF admission slot)"]
-    Admit --> Prox["proxy (strip Authorization, forward JSON or SSE)"]
-    Prox --> Done["Classify outcome + update circuit breaker"]
-    Done --> Rel["Stop active gauge + release slot & assignment"]
-    Rel --> Fin["usage.Write (Redis WAITAOF final slot)"]
-    Fin --> Settle["Permit.Finish (refund unused output on completed usage)"]
-    Fin -.->|"pre-commit 502/503/504 or transport err"| Loop
-    Acq -.->|"health lost or circuit opened"| Loop
-    Count -.->|"counting transport/read/5xx err"| Loop
+    Guard{"Redis AOF safe?"} -->|Yes| Check["Check key, rate and request body"]
+    Guard -->|No| Reject["503 · Storage unavailable"]
+    Check --> Route["Acquire a backend slot"]
+    Route --> Count["Count prompt tokens on that backend"]
+    Count --> Budget{"Room for output?"}
+    Budget -->|No| Limit["429 · Quota exhausted"]
+    Budget -->|Yes| Reserve["Reserve quota and log admission in Redis"]
+    Reserve --> Proxy["Return JSON or stream SSE"]
+    Proxy --> Final["Release slot and record usage"]
 ```
 
-#### Read the code
+For `POST /v1/chat/completions`, the gateway caps output to fit the remaining
+budget. Inference starts only after Redis confirms admission on disk.
 
-For `POST /v1/chat/completions` with `stream: true`, follow these entry points:
-
-1. [`run`](../cmd/gateway/run.go) constructs dependencies and assembles handlers.
-2. [`requestlog.NewHandler`](../internal/requestlog/handler.go) surrounds
-   [`metrics.Metrics.Observe`](../internal/metrics/metrics.go) and
-   [`accounting.Queue.Protect`](../internal/accounting/storage.go), then
-   [`gateway.NewHandler`](../internal/gateway/handler.go), which matches the route.
-3. [`auth.handler.ServeHTTP`](../internal/auth/handler.go) authenticates and
-   registers the request through [`lookupAndRegister`](../internal/auth/active.go).
-4. [`ratelimit.handler.ServeHTTP`](../internal/ratelimit/handler.go) checks admission
-   through [`RedisStore.Take`](../internal/ratelimit/store.go) and
-   [`bucket.lua`](../internal/ratelimit/bucket.lua).
-5. [`chatHandler.ServeHTTP`](../internal/gateway/chat.go) validates the body.
-   [`forward` and `attempt`](../internal/gateway/attempt.go) own the retry loop and
-   call [`Router.Acquire`](../internal/router/router.go) to select a healthy backend
-   and wait through [`Queue.Acquire`](../internal/queue/queue.go), then select its
-   response mode. [`Limiter.Admit`](../internal/quota/limiter.go) counts
-   input and reserves output. [`Recorder.Observe`](../internal/usage/recorder.go)
-   hands admission to [`accounting.Queue`](../internal/accounting/queue.go)
-   before preparing the response observer. The handler supplies the first-data
-   notification for metrics, and starts proxy metrics.
-6. [`streamHandler.ServeHTTP`](../internal/proxy/stream.go) adds idle cancellation;
-   [`newForwarder`](../internal/proxy/forward.go) rewrites the upstream request.
-   Go's reverse proxy copies the response through the
-   [observer](../internal/usage/observe.go). JSON delivery instead uses
-   [`NewNonStreamingHandler`](../internal/proxy/nonstream.go) and a total deadline.
-7. On normal return or panic unwinding, the chat handler releases the active-stream
-   gauge and inference slot, then gets the outcome from [`Observation.Finish`](../internal/usage/recorder.go).
-   It calls [`Recorder.Write`](../internal/usage/recorder.go) for the bounded
-   durable final handoff, then settles the permit through
-   [`Permit.Finish`](../internal/quota/limiter.go) only when handoff succeeds.
-   JSON and undeliverable SSE aborts continue after cleanup; a delivered terminal
-   SSE error lets the response finish.
+Model listing also requires a key and a request credit, but skips the inference
+queue and token reservation. Health checks and metrics are public.
 
 ### 4.2 Authentication, caching, and active revocation
 
-Both listeners share one `Authenticator`. Admin revocation updates Postgres
-first, then bumps a generation counter, clears every cached identity for that
-key, and cancels active requests after releasing the mutex. In-flight lookups
-crossing a revocation retry within their lookup deadline so stale reads cannot
-bypass revocation or repopulate the cache.
+#### Issue and revoke keys
+
+The local CLI and optional loopback admin API can issue keys. The API requires
+a separate operator token. The [key store](../internal/store/keys.go) generates
+32 random bytes and returns the `lg_` secret once. Postgres stores its SHA-256
+hash alongside the key's limits.
 
 ```mermaid
 flowchart TD
-    In["Protected request (Bearer key)"] --> Hash["SHA-256 hash presented key"]
-    Hash --> Cache{"Unexpired FIFO cache hit?"}
-    Cache -->|Yes| Reg["Under mutex: check generation & register cancel func"]
-    Cache -->|No| PG["LookupKey in Postgres (bounded deadline)"]
-    PG -->|Found| Gen{"Generation unchanged?"}
-    Gen -->|Yes| Fill["Store in cache (if not expired) & register cancel"]
-    Gen -->|No| Retry["Retry within lookup deadline"]
-    PG -->|"Missing / revoked"| R401["401 Unauthorized"]
-    PG -->|"DB error / timeout"| R503["503 Service Unavailable"]
-    Reg --> Next["Enter rate limiter (child deadline ended)"]
-    Fill --> Next
-
-    Op["DELETE /v1/admin/keys/{id} (loopback)"] --> OpAuth["Constant-time operator token check"]
-    OpAuth --> RevDB["RevokeKey in Postgres"]
-    RevDB -->|"committed"| Inval["Under mutex: bump generation, evict key, snapshot cancels"]
-    Inval -.->|"after unlock: cancel active ctx"| Next
+Admin["Loopback admin API"] --> DB["Commit revocation in Postgres"]
+    DB --> Cache["Evict key and advance counter"]
+    Cache -.-> Cancel["Cancel active local requests for that key"]
 ```
 
-Cache hits do not renew expiry. During a Postgres outage, unexpired cached
-identities can still authenticate (models continue; chat still requires a healthy
-Postgres writer marker in Redis), while cache misses fail closed with `503`.
-Direct SQL revocation bypasses this process's cache and cancellation registry;
-other gateway processes receive no local revocation signal.
+#### Authenticate a request
+
+```mermaid
+flowchart TD
+    Key["Hash the bearer key"] --> Cache{"Unexpired cache entry?"}
+    Cache -->|Yes| Register["Track the active request"]
+    Cache -.->|Miss| DB["Look up the hash in Postgres"]
+    DB -->|Active key| Save{"Counter unchanged?"}
+    Save -->|Yes, cache identity| Register
+    Save -.->|No, retry within deadline| DB
+    DB -->|Unknown or revoked| Deny["401 Unauthorized"]
+    DB -->|Unavailable| Fail["503 Service Unavailable"]
+```
+
+Each lookup snapshots the revocation counter. Checking it
+and registering the request under the same lock prevents an old lookup from
+restoring a revoked key. Cache hits never extend expiry. Direct SQL changes
+and revocations on another gateway bypass local cancellation.
+
+During a Postgres outage, cached keys can still list models. Chat also needs
+recent confirmation that the accounting writer can reach Postgres.
 
 ### 4.3 Backend health, routing, queues, and circuit breakers
 
-Each configured backend gets its own queue, prompt counter, JSON/SSE proxies,
-and usage recorder identity. The mixed GPU/CPU Compose deployment runs one CUDA
-process and one CPU process behind this same router, with shared model alias,
-context, and parallel-slot settings. Routing counts assigned requests rather
-than device speed, so the CPU backend stays occupied longer while the GPU
-repeatedly becomes free.
+Each backend has a bounded FIFO queue. The router counts waiting and running
+requests and rotates ties. A faster GPU can take more traffic than a slower
+CPU simply by freeing slots sooner.
 
 ```mermaid
 flowchart TD
-    Probe["Health monitor (GET /health, 1 worker/backend)"] --> Reg["Registry (healthy/unhealthy streaks + epoch signal)"]
-    Reg --> Ready["GET /v1/readyz (any healthy? 200 : 503)"]
-    Reg --> Select["Router.Acquire (under mutex)"]
-
-    subgraph Choice["Selection and wait"]
-        Select --> Filter["Skip excluded, unhealthy, open circuit, full queue"]
-        Filter --> Least["Pick fewest assigned (rotate ties) & assigned++"]
-        Least --> Wait["Queue.Acquire (FIFO tail, shared QueueWaitBudget)"]
-    end
-
-    Wait -->|"slot granted"| Recheck{"Healthy & circuit generation unchanged?"}
-    Recheck -->|Yes| Prep["quota.Admit (count & reserve on same backend)"]
-    Recheck -->|No| Interr["Release assignment & exclude backend"]
-    Reg -.->|"health lost (close channel)"| Wait
-    Circuit["Circuit breaker (closed / open / half-open trial)"] -.->|"circuit opened (close channel)"| Wait
-    Wait -.->|"interrupted"| Interr
-    Prep -.->|"transport / read / HTTP 5xx"| Interr
-    Interr -->|"attempts below max (2) and uncommitted"| Select
+    Pick["Exclude unhealthy, open, full or tried backends"] --> Choose["Choose the least loaded backend"]
+    Choose --> Wait["Join the backend queue"]
+    Wait -->|Slot granted| Check{"Health and circuit still valid?"}
+    Check -->|Yes| Run["Count tokens on this backend"]
+    Check -->|No| Release["Release assignment and exclude backend"]
+    Wait -.->|Health lost or circuit opened| Release
+    Release -.->|Retry with remaining budget| Pick
 ```
 
-#### Queued-request failover
-
-A request captures its backend's healthy-epoch signal and circuit-generation
-signal while selecting. The registry returns health and its signal together
-under its mutex; opening a circuit closes its generation signal under the router
-mutex. Recovery creates fresh signals, so an old waiter cannot miss an outage
-because the backend recovered before it resumed. The queue waits on these signals
-alongside its existing slot grant, deadline, and client cancellation without
-adding polling workers or per-waiter goroutines.
-
-One request-owned queue-wait budget starts from the first selected backend's
-configured wait limit. Each acquisition consumes elapsed time; rerouting gets
-only the remainder and joins the alternate's FIFO tail. Token counting,
-generation, and final accounting do not consume this budget. Cancellation and
-deadline expiry take priority over health/circuit interruption and racing slot
-grants. Queue-wait metrics include both acquisitions; a successful move is not
-counted as a rejection.
+On failover, the request joins the new queue at the tail. Only time spent waiting consumes
+the shared budget. Cancellation and expiry take priority over a simultaneous
+slot grant. Waiters track both the health epoch and circuit generation, so a quick
+recovery cannot hide an outage.
 
 #### Circuit breakers
 
-Each backend has circuit state inside the router, protected by the same mutex as
-selection. Closed circuits count consecutive eligible generation failures:
-transport errors, upstream HTTP 5xx responses, body-read errors, explicit SSE
-errors, and SSE EOF without a terminal marker. A completed 2xx response resets
-the streak. Client or ownership cancellation, failed client writes, HTTP 4xx
-responses, token-counting errors, quota failures, and accounting failures are
-neutral.
-
-At the failure threshold, the circuit opens and new selections exclude it.
-After cooldown, selection may reserve one chat recovery trial (half-open);
-concurrent requests and model listing still skip it. A successful trial closes
-the circuit; a failed or neutral trial starts another cooldown. Health probes
-cannot close a circuit, so `/v1/readyz` can return `200` while all circuits are
-open and chat returns `503`.
-
-Assignments carry the circuit generation selected before queue waiting.
-Opening or completing a trial advances that generation, so late outcomes from
-older requests cannot change recovery state. Opening a circuit interrupts
-waiters but does not cancel active work. Each generation reports its outcome
-before releasing capacity and before final accounting.
-
-#### Retry attempts and response commitment
-
-Chat allows at most two backend selections total, each on a different backend,
-shared by queue rerouting and generation retries. The gateway captures
-transport failures and backend `502`, `503`, or `504` responses before response
-commitment without buffering successful JSON or SSE bodies. A final header,
-backend informational response, body write, or flush blocks retry. The last
-attempt passes backend HTTP errors through normally. Model listing, malformed
-counting responses, shared quota errors, and durable-admission failures are not
-retried.
-
-Each generated attempt releases its inference assignment and saves final usage
-before the next can start. Failed final handoff stops retry. Unknown
-consumption keeps its quota charge. A retry recounts on its new backend,
-obtains a fresh reservation, and records a separate durable admission; it may
-receive `429` if the first attempt left insufficient budget. If no alternate
-can enter its bounded queue, the client receives the original upstream failure.
-
-The public request ID stays unchanged. Selection one uses that durable ID if it
-reaches inference; selection two appends `:attempt-2`. After a queued reroute,
-the only inference row therefore has the suffix, with no row for queued-only
-work. Selection one's usage interval starts at client arrival; selection two
-starts before its own queue wait, even when it is the only inference row.
-Captured failures have HTTP status zero in their usage row. Public HTTP status
-and full request duration still appear once in request metrics.
-
-### 4.4 Durable accounting, recovery, and quota settlement
-
-`accounting.Queue` decouples disk-acknowledged inference admission from batched
-Postgres writes. Each request reserves two fixed 8 KiB payload slots in Redis
-(`a:<id>` and `f:<id>`) before generation so finalization can always replace its
-reserved slot, even under Redis memory pressure.
+A health probe checks reachability. The circuit breaker tracks generation
+failures, so `/v1/readyz` can return `200` while all circuits are open and
+chat returns `503`.
 
 ```mermaid
 flowchart TD
-    Admit["quota.Admit + usage.Observe"] -->|"Lua admit + WAITAOF"| RSlots["Redis: llmgate:accounting:v1:records (2 x 8 KiB/req)"]
-    RSlots -->|"owner lost / expired"| Rec["recover.lua (interrupted, NULL tokens, recovered=true)"]
-    Fin["usage.Write (proxy end/abort)"] -->|"Lua finalize + WAITAOF"| RSlots
-
-    HB["Owner heartbeat (every lease/3)"] -.->|"renew owner or cancel local active"| RSlots
-    Guard["Storage check (AOF enabled, ok, below threshold)"] -.->|"false: cancel active, Protect returns 503"| Admit
-
-    subgraph Writer["Leased background writer (Queue.Run)"]
-        Poll["Poll FlushInterval (drain up to 8 full batches)"] --> Batch["store.RecordBatch (1 Postgres tx)"]
-        Batch --> Settle["Idempotent quota.Settle (original UTC day)"]
-        Settle --> Ack["Lua ack (free final slots if unchanged)"]
-    end
-
-    RSlots --> Poll
-    Rec --> Poll
-    Batch --> PG["Postgres (admissions + immutable usage)"]
-    Ack -.->|"delete acked final / update health marker"| RSlots
-    Prune["Retention sweep (30d default, bounded tx)"] -.-> PG
+    Closed["Closed · Accept traffic"] -->|Consecutive failures reach threshold| Open["Open · Skip backend and wake waiters"]
+    Open -->|Cooldown ends| Trial["Half-open · Allow one chat trial"]
+    Trial -->|Completed successfully| Closed
+    Trial -->|Failed or inconclusive| Open
 ```
+
+Transport errors, HTTP 5xx and broken responses count as failures. A completed
+2xx resets the streak. Client cancellations, HTTP 4xx and quota errors are
+neutral. Opening the circuit lets active work finish but advances a generation
+counter so late results cannot undo a newer recovery decision.
+
+#### Retry attempts and response commitment
+
+Queue failover, retryable prompt-counting failures and generation retries
+share a limit of **two backend selections**. A retry always changes backends.
+
+```mermaid
+flowchart TD
+    Failure["Transport error or HTTP 502, 503, 504"] --> Sent{"Response committed?"}
+    Sent -->|Yes| Stop["Never replay a started reply"]
+    Sent -->|No| Saved{"Outcome saved and retry allowed?"}
+    Saved -->|No| Fail["Stop retrying"]
+    Saved -->|Yes| Next["Try another backend with a fresh token reservation"]
+```
+
+Any header (even informational), body write or flush commits the response. Unknown usage keeps the
+first reservation charged, so a retry can hit `429`. Both attempts share
+the public request ID. The second selection adds `:attempt-2` to its usage
+record even if the first only waited in a queue.
+
+### 4.4 Durable accounting, recovery, and quota settlement
+
+Redis reserves two 8 KiB slots per attempt, one for admission and one for the
+outcome. Reserving both up front leaves space to finish even under memory
+pressure. Both writes wait for local disk confirmation with `WAITAOF`.
+
+```mermaid
+flowchart TD
+    Admit["Persist admission in Redis"] --> Run["Generate under a renewable owner lease"]
+    Run -->|Reply ends or aborts| Final["Persist outcome and settle quota"]
+    Run -.->|Lease expires without an outcome| Recover["Mark interrupted with unknown token counts"]
+    Final -.-> Batch["Writer commits a batch to Postgres"]
+    Recover -.-> Batch
+    Batch -.->|Commit fails| Keep["Keep records in Redis for retry"]
+    Batch -.->|Commit succeeds| Settle["Replay settlement idempotently"]
+    Settle -.-> Ack["Remove only unchanged records from Redis"]
+```
+
+The writer can finish settlement if the gateway crashes after saving the
+outcome. Settlement always uses the original UTC day and cannot charge twice.
 
 #### Token allowance ownership
 
@@ -470,35 +342,22 @@ cancellations, and unavailable admission). `gateway_rejected_total` counts
 
 `gateway_active_streams` increments before proxying (including prefill) and
 decrements before accounting begins. `gateway_ttft_seconds` always starts at
-client arrival (including failed attempts and retries), unlike `:attempt-2`
-usage `ttft_ms`. The metrics writer wraps `ResponseWriter` with atomic status
-updates and preserves flushes via `Unwrap`.
+client arrival (including failed attempts and retries), while the second
+attempt's usage record measures from its own queue wait.
 
 #### Startup and shutdown ownership
 
 ```mermaid
-flowchart LR
-    Cfg["Load config"] --> Pools["Open Postgres + Redis"]
-    Pools --> Acct["Start accounting loop"]
-    Acct --> Health["Start health monitors"]
-    Health --> Bind["Bind public (+ admin) listeners"]
-    Bind --> Serve["Serve traffic"]
-    Serve --> Drain["Close admission & drain"]
-    Drain --> Force["Force-close & cancel ctxs"]
-    Force --> Wait["Bounded cleanup wait (settlement + usage)"]
-    Wait --> Stop["Stop health & accounting workers"]
-    Stop --> Close["Close transport, Redis, Postgres"]
+flowchart TD
+    Start["Verify Redis persistence and start workers"] --> Serve["Accept requests"]
+    Serve -->|Signal or listener failure| Drain["Stop admission and drain requests"]
+    Drain -->|Requests drained| Stop
+    Drain -.->|Deadline expires| Cleanup["Close connections and allow cleanup"]
+    Cleanup --> Stop["Stop workers and close storage connections"]
 ```
 
-[`run`](../cmd/gateway/run.go) validates [subsystem config](../cmd/gateway/config.go)
-once, opens Postgres and Redis, verifies Redis persistence (`appendonly yes`,
-`appendfsync always`, `noeviction`), starts `accounting.Queue.Run` and
-`backend.Registry.Run` on independent contexts, and binds both enabled
-listeners before either serves. On signal or unexpected listener exit,
-[`runServers`](../cmd/gateway/server.go) closes admission atomically, drains
-within `shutdownTimeout`, force-closes overdue connections, and waits up to
-`shutdownCleanupTimeout` for active handlers to finish accounting before
-stopping background workers and closing pools.
+All enabled listeners bind before either serves. Workers and storage stay
+available for a bounded cleanup window so requests can record their outcomes.
 
 #### Container boundaries
 

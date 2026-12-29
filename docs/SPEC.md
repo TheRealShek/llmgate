@@ -461,7 +461,7 @@ tests or report support the whole phase.
   and [kill a backend with queued work](BENCHMARKS.md#queued-backend-death-check-phase-2-oct-29-2026)
   with and without a reachable alternate.
 - [x] Add an open-loop scheduled-arrival runner ([`cmd/eval`](../cmd/eval/main.go)
-  and [`internal/eval`](../internal/eval/runner.go)). Offline `httptest` tests
+  and [`internal/eval`](../internal/eval/)). Offline `httptest` tests
   verify start times, bounded workers, missed-start accounting, and drain
   cancellation. Historical scripts under `bench/` remain unchanged.
 - [x] Verify the [scoring rules](#what-counts-as-success) against hand-scored

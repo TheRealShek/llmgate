@@ -9,14 +9,35 @@ An OpenAI-compatible Go gateway for `llama.cpp`. It bounds waiting, enforces per
 ## Architecture
 
 ```mermaid
-flowchart LR
-    Client["Client"] --> Gateway["llmgate"]
-    Gateway --> Backends["llama.cpp backends"]
-    Gateway --> Redis["Redis"]
-    Gateway --> Postgres["Postgres"]
+flowchart TD
+    subgraph Clients["Clients and operations"]
+        Apps["OpenAI-compatible clients"]
+        Ops["Operators and monitoring"]
+    end
+    subgraph Gateway["llmgate"]
+        API["API and access control"]
+        Routing["Routing and inference"]
+        Usage["Usage and accounting"]
+    end
+    subgraph Engines["Inference engines"]
+        Servers["llama.cpp servers"]
+    end
+    subgraph Storage["Shared storage"]
+        Redis["Redis"]
+        PG["Postgres"]
+    end
+
+    Apps --> API
+    Ops --> API
+    API --> Routing
+    API --> Usage
+    Routing --> Engines
+    Gateway --> Storage
 ```
 
-This is intentionally minimal so it rarely changes. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full top-down design, package hierarchy, request flow, failure boundaries, and configuration defaults.
+llmgate supports multiple llama.cpp servers. vLLM and SGLang are possible future integrations.
+
+Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full top-down design, package responsibilities, request flow, failure boundaries, and configuration defaults.
 
 ## Quick start
 

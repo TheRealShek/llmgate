@@ -11,6 +11,29 @@ import (
 	"github.com/therealshek/llmgate/internal/store"
 )
 
+func TestStorageGuardModelsHEAD(t *testing.T) {
+	q := new(Queue)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler := q.Protect(mux)
+
+	for _, ready := range []bool{false, true} {
+		q.storageReady.Store(ready)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodHead, "/v1/models", nil))
+
+		want := http.StatusServiceUnavailable
+		if ready {
+			want = http.StatusNoContent
+		}
+		if w.Code != want {
+			t.Fatalf("ready=%t: HEAD models returned %d, want %d", ready, w.Code, want)
+		}
+	}
+}
+
 // TestStorageBudget checks exhaustion stops protected traffic before Redis credits and retains final-write headroom.
 func TestStorageBudget(t *testing.T) {
 	q := openQueue(t, sinkFunc(func(context.Context, []store.AccountingRecord) error { return nil }))

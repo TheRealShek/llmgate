@@ -546,11 +546,10 @@ Active non-obvious choices that shape the system:
 
 Defaults are validated by subsystem in `cmd/gateway/config*.go`. Durations accept Go values (`500ms`, `30s`) and must be positive.
 
-`key-create` reads only the Postgres settings, `GATEWAY_AUTH_LOOKUP_TIMEOUT`
-and `GATEWAY_QUOTA_GRACE_PERCENT`. Use the gateway’s grace setting when
-provisioning keys. Request limits, daily tokens including rounded-down grace,
-and the output cap must each be between 1 and 9,007,199,254,740,991 so Redis
-Lua can represent them exactly.
+`key-create` reads only the Postgres settings and `GATEWAY_AUTH_LOOKUP_TIMEOUT`.
+Request limits, daily tokens and the output cap must each be between 1 and
+9,007,199,254,740,991 so Redis Lua can represent them exactly. At request time
+the gateway also checks that daily tokens plus the current grace fit this range.
 
 | Environment variable | Default | Controls |
 | --- | --- | --- |
@@ -588,7 +587,7 @@ Lua can represent them exactly.
 | `GATEWAY_ADMIN_REVOKE_TIMEOUT` | `2s` | Admin revoke deadline |
 | `GATEWAY_ADDR` | `:8080` | Public listener address |
 | `GATEWAY_UPSTREAM_URL` | Unset | Single backend URL (`primary`); exclusive with `GATEWAY_BACKENDS` |
-| `GATEWAY_BACKENDS` | Unset | JSON array of 1–16 backends with unique names and normalized URLs (scheme, host, port and base path, without DNS lookup) |
+| `GATEWAY_BACKENDS` | Unset | JSON array of 1–16 backends with unique names and normalized URLs (scheme, host, port and escaped base path, ignoring one trailing slash) |
 | `GATEWAY_UPSTREAM_TIMEOUT` | `30s` | Total upstream deadline per model-list/JSON-chat attempt |
 | `GATEWAY_UPSTREAM_CONNECT_TIMEOUT` | `5s` | TCP connect + TLS handshake deadline |
 | `GATEWAY_UPSTREAM_HEADER_TIMEOUT` | `30s` | Upstream response-header wait |

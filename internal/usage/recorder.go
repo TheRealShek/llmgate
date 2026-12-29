@@ -112,8 +112,17 @@ func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadat
 		ReservationID: reservation.ID, ReservationDay: reservation.Day,
 		PromptTokens: reservation.PromptTokens, OutputTokens: reservation.OutputTokens,
 	}, metadata.Cancel)
-	if err != nil || admitCtx.Err() != nil {
-		requestlog.Logger(request.Context()).ErrorContext(request.Context(), "inference admission write failed", "key_id", key.ID)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+
+	if admitCtx.Err() != nil {
+		// The store owns this admission even though the caller cannot start inference.
+		record.Status = store.UsageCanceled
+		record.GenerationSkipped = true
+		record.Duration = time.Since(record.StartedAt)
+		_ = r.Write(request.Context(), record)
+
 		return nil, ErrUnavailable
 	}
 

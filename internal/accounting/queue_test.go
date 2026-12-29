@@ -500,6 +500,47 @@ func TestQuotaSettlementReplay(t *testing.T) {
 	}
 }
 
+func TestSkippedGenerationRefundBeforeRelease(t *testing.T) {
+	q := openQueue(t, sinkFunc(func(context.Context, []store.AccountingRecord) error { return nil }))
+	quotas := quota.NewRedisStore(q.client)
+	ctx := t.Context()
+	key := "llmgate:tokens:v1:19"
+	t.Cleanup(func() { _ = q.client.Del(context.Background(), key).Err() })
+
+	a, _ := queueRecord("late-admission")
+	a.KeyID = 19
+	r, err := quotas.Reserve(ctx, quota.Budget{
+		KeyID: a.KeyID, Limit: 100, HardLimit: 100, PromptTokens: a.PromptTokens, MaxOutputTokens: a.OutputTokens,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.ReservationID, a.ReservationDay = r.ID, r.Day
+	if err := q.RecordAdmission(ctx, a, func() {}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := q.RecordUsage(ctx, store.Usage{
+		RequestID: a.RequestID, KeyID: a.KeyID, Backend: a.Backend, StartedAt: a.StartedAt,
+		Status: store.UsageCanceled, GenerationSkipped: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := q.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := quotas.Settle(ctx, r, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if used, err := q.client.HGet(ctx, key, "used").Int64(); err != nil || used != 0 {
+		t.Fatal("delivery raced the unused permit refund", used, err)
+	}
+}
+
 // TestRecoveredQuotaAcrossMidnight checks old-day recovery cannot refund a new day's budget.
 func TestRecoveredQuotaAcrossMidnight(t *testing.T) {
 	q := openQueue(t, sinkFunc(func(context.Context, []store.AccountingRecord) error { return nil }))

@@ -39,6 +39,7 @@ type Usage struct {
 	HTTPStatus        int
 	Status            UsageStatus
 	StartedAt         time.Time
+	GenerationSkipped bool `json:",omitempty"` // Queue replay must refund an admission closed before inference.
 	Recovered         bool // Duration ends at lease recovery, not an observed inference completion.
 }
 
@@ -78,6 +79,11 @@ func (s *UsageStore) RecordUsage(ctx context.Context, record Usage) error {
 
 // Valid reports whether the record satisfies the persisted accounting bounds.
 func (record Usage) Valid() bool {
+	if record.GenerationSkipped && (record.Recovered || record.Status != UsageCanceled ||
+		record.HTTPStatus != 0 || record.PromptTokens != nil || record.TTFT != nil || record.ObservedSSEChunks != 0) {
+		return false
+	}
+
 	if record.Recovered && (record.Status != UsageInterrupted || record.PromptTokens != nil ||
 		record.CompletionTokens != nil || record.TTFT != nil || record.HTTPStatus != 0) {
 		return false

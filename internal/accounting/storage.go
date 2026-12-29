@@ -17,7 +17,7 @@ func (q *Queue) StorageReady() bool { return q.storageReady.Load() }
 func (q *Queue) Protect(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		protected := (r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions") ||
-			(r.Method == http.MethodGet && r.URL.Path == "/v1/models")
+			(r.URL.Path == "/v1/models" && (r.Method == http.MethodGet || r.Method == http.MethodHead))
 		if protected && !q.StorageReady() {
 			_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
 				Message: "accounting storage unavailable", Type: "server_error", Code: "accounting_storage_unavailable",

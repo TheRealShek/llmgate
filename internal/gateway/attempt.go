@@ -227,6 +227,7 @@ func (h *chatHandler) attempt(
 	if err != nil {
 		admission.Permit.Release(request.Context())
 
+		requestlog.Logger(r.Context()).ErrorContext(r.Context(), "inference admission write failed", "key_id", key.ID)
 		_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
 			Message: "usage recording unavailable", Type: "server_error", Code: "usage_unavailable",
 		})

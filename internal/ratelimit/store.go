@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/therealshek/llmgate/internal/store"
 )
 
 //go:embed bucket.lua
@@ -34,8 +35,7 @@ func NewRedisStore(client *redis.Client) *RedisStore {
 
 // Take atomically refills and consumes one request credit for id, with no automatic retries.
 func (s *RedisStore) Take(ctx context.Context, id, requestsPerMin int64) (Decision, error) {
-	// Lua doubles represent integers exactl                          y only through 2^53 - 1.
-	if id <= 0 || requestsPerMin <= 0 || requestsPerMin > 1<<53-1 {
+	if id <= 0 || requestsPerMin <= 0 || requestsPerMin > store.MaxExactLimit {
 		return Decision{}, fmt.Errorf("validate request bucket: %w", ErrInvalidLimit)
 	}
 

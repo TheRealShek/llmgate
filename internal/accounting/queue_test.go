@@ -500,6 +500,59 @@ func TestQuotaSettlementReplay(t *testing.T) {
 	}
 }
 
+func TestSkippedGenerationRefund(t *testing.T) {
+	for _, order := range [][2]string{{"delivery", "release"}, {"release", "delivery"}} {
+		t.Run(order[0]+" first", func(t *testing.T) {
+			q := openQueue(t, sinkFunc(func(context.Context, []store.AccountingRecord) error { return nil }))
+			quotas := quota.NewRedisStore(q.client)
+			ctx := t.Context()
+			key := "llmgate:tokens:v1:19"
+			t.Cleanup(func() { _ = q.client.Del(context.Background(), key).Err() })
+
+			a, _ := queueRecord("late-admission")
+			a.KeyID = 19
+			r, err := quotas.Reserve(ctx, quota.Budget{
+				KeyID: a.KeyID, Limit: 100, HardLimit: 100, PromptTokens: a.PromptTokens, MaxOutputTokens: a.OutputTokens,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			a.ReservationID, a.ReservationDay = r.ID, r.Day
+			if err := q.RecordAdmission(ctx, a, func() {}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := q.RecordUsage(ctx, store.Usage{
+				RequestID: a.RequestID, KeyID: a.KeyID, Backend: a.Backend, StartedAt: a.StartedAt,
+				Status: store.UsageCanceled, GenerationSkipped: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, step := range order {
+				if step == "delivery" {
+					if n, err := q.Flush(ctx); err != nil || n != 1 {
+						t.Fatalf("delivered %d records, want 1, error %v", n, err)
+					}
+				} else if err := quotas.Settle(ctx, r, 0); err != nil {
+					t.Fatal(err)
+				}
+
+				used, err := q.client.HGet(ctx, key, "used").Int64()
+				if err != nil || used != 0 {
+					t.Fatalf("after %s: used = %d, want 0, error %v", step, used, err)
+				}
+
+				pending, err := q.client.HExists(ctx, key, "r:"+r.ID).Result()
+				if err != nil || pending {
+					t.Fatalf("after %s: pending = %t, error %v", step, pending, err)
+				}
+			}
+		})
+	}
+}
+
 // TestRecoveredQuotaAcrossMidnight checks old-day recovery cannot refund a new day's budget.
 func TestRecoveredQuotaAcrossMidnight(t *testing.T) {
 	q := openQueue(t, sinkFunc(func(context.Context, []store.AccountingRecord) error { return nil }))

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/therealshek/llmgate/internal/accounting"
 	"github.com/therealshek/llmgate/internal/api"
 	"github.com/therealshek/llmgate/internal/auth"
 	"github.com/therealshek/llmgate/internal/metrics"
@@ -193,6 +194,9 @@ func (h *chatHandler) attempt(
 	// capped output allowance must not become the next attempt's requested cap.
 	requestCtx, cancelRequest := context.WithCancel(r.Context())
 	defer cancelRequest()
+
+	requestCtx, finishAttempt := accounting.WithAttempt(requestCtx)
+	defer finishAttempt()
 
 	captureCtx, outcome := proxy.NewAttempt(requestCtx, options.number < h.maxAttempts && len(h.backends) > 1)
 	request := r.Clone(captureCtx)

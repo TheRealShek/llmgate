@@ -386,13 +386,15 @@ func TestQueueRedisConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	owner := q.currentOwner()
+	renewErr := q.write(t.Context(), renewSource, q.ownerKeys(owner), "renew", owner, q.options.LeaseTimeout.Milliseconds())
 	finalErr := q.RecordUsage(t.Context(), u)
 	if err := q.client.ConfigSet(t.Context(), "maxmemory", settings["maxmemory"]).Err(); err != nil {
 		t.Fatal(err)
 	}
 
-	if finalErr != nil {
-		t.Fatal("reserved final slot failed under memory pressure", finalErr)
+	if renewErr != nil || finalErr != nil {
+		t.Fatal("lease or reserved final failed under memory pressure", renewErr, finalErr)
 	}
 }
 

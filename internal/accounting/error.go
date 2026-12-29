@@ -3,7 +3,7 @@ package accounting
 import "errors"
 
 var (
-	// ErrStorageFull means the AOF admission budget or its write health is exhausted.
+	// ErrStorageFull means the AOF admission budget is exhausted.
 	ErrStorageFull = errors.New("accounting storage budget exhausted")
 	// ErrOwnershipLost fences a request whose gateway lease has expired or been replaced.
 	ErrOwnershipLost = errors.New("accounting ownership lost")

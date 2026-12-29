@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/therealshek/llmgate/internal/store"
 )
@@ -57,7 +58,42 @@ func TestStorageBudget(t *testing.T) {
 		t.Fatal("protected work crossed the storage guard", calls)
 	}
 
-	if err := q.RecordUsage(t.Context(), u); err != nil {
+	owner := q.currentOwner()
+	before, err := q.client.ZScore(t.Context(), q.keys[4], owner).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		q.maintainOwnership(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+
+	deadline := time.Now().Add(q.options.LeaseTimeout)
+	for {
+		score, err := q.client.ZScore(t.Context(), q.keys[4], owner).Result()
+		if err != nil || time.Now().After(deadline) {
+			t.Fatal("storage pressure blocked renewal", err)
+		}
+		if score > before {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	failed, stop := context.WithCancel(t.Context())
+	stop()
+	if err := q.RecordUsage(failed, u); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("expected final write failure", err)
+	}
+
+	if _, err := q.Flush(t.Context()); !errors.Is(err, ErrStorageFull) {
+		t.Fatal("retry reopened admission", err)
+	}
+	if final, err := q.client.HGet(t.Context(), q.keys[0], "f:"+a.RequestID).Result(); err != nil || final == emptyFinal {
 		t.Fatal("storage guard consumed final-result headroom", err)
 	}
 

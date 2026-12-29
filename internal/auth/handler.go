@@ -147,7 +147,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Revoked distinguishes a local key revocation from a closed client connection.
 func Revoked(ctx context.Context) bool {
-	return context.Cause(ctx) == store.ErrKeyNotFound
+	return errors.Is(context.Cause(ctx), store.ErrKeyNotFound)
 }
 
 // WriteRevocation challenges a still-connected client before final headers.

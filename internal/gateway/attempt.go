@@ -342,8 +342,9 @@ func writeProxyFailure(w http.ResponseWriter, status int) {
 }
 
 // deliveryWriter observes commitment without buffering responses. Even an
-// informational header or explicit flush prevents retry. Flush can be concurrent
-// with proxy copying, so these flags use atomic operations.
+// informational header or explicit flush prevents retry. ReverseProxy may flush
+// on a timer, but stops pending flushes before returning, so watch can safely
+// clear the attempt callbacks after ServeHTTP returns.
 type deliveryWriter struct {
 	http.ResponseWriter
 	committed atomic.Bool

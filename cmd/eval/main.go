@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
-	"github.com/therealshek/llmgate/internal/eval"
+	"github.com/therealshek/llmgate/internal/eval/runner"
+	"github.com/therealshek/llmgate/internal/eval/schema"
+	"github.com/therealshek/llmgate/internal/eval/score"
 )
 
 func main() {
@@ -53,13 +56,13 @@ func runProject(args []string) error {
 		return fmt.Errorf("project requires -schedule and -out")
 	}
 
-	schedule, sha, err := eval.LoadSchedule(*schedulePath)
+	schedule, sha, err := schema.LoadSchedule(*schedulePath)
 	if err != nil {
 		return err
 	}
 
-	proj := eval.BuildProjection(schedule, sha)
-	if err := eval.WriteJSON(*outPath, proj); err != nil {
+	proj := schema.BuildProjection(schedule, sha)
+	if err := schema.WriteJSON(*outPath, proj); err != nil {
 		return err
 	}
 
@@ -73,8 +76,9 @@ func runEval(ctx context.Context, args []string) error {
 	targetURL := fs.String("target", "", "target gateway or backend base URL")
 	outDir := fs.String("out", "", "directory to write manifest.json and results.jsonl")
 	apiKeyEnv := fs.String("api-key-env", "LLMGATE_API_KEY", "env var containing optional Bearer API key")
-	connectionPolicy := fs.String("connection-policy", eval.ConnectionPolicyNewConnection, "new_connection or keep_alive")
+	connectionPolicy := fs.String("connection-policy", schema.ConnectionPolicyNewConnection, "new_connection or keep_alive")
 	maxWorkers := fs.Int("max-workers", 16, "number of pre-started concurrent workers")
+	warmupTimeout := fs.Duration("warmup-timeout", runner.DefaultWarmupTimeout, "timeout for each sequential warm-up request")
 	runID := fs.String("run-id", "", "optional run identifier")
 	repeatID := fs.String("repeat-id", "", "optional repeat identifier")
 	policy := fs.String("policy", "", "optional routing policy label")
@@ -91,16 +95,17 @@ func runEval(ctx context.Context, args []string) error {
 		return fmt.Errorf("run requires -schedule, -target, and -out")
 	}
 
-	schedule, sha, err := eval.LoadSchedule(*schedulePath)
+	schedule, sha, err := schema.LoadSchedule(*schedulePath)
 	if err != nil {
 		return err
 	}
 
-	cfg := eval.RunConfig{
+	cfg := runner.RunConfig{
 		TargetURL:        *targetURL,
 		APIKey:           os.Getenv(*apiKeyEnv),
 		ConnectionPolicy: *connectionPolicy,
 		MaxWorkers:       *maxWorkers,
+		WarmupTimeout:    *warmupTimeout,
 		RunID:            *runID,
 		RepeatID:         *repeatID,
 		Policy:           *policy,
@@ -113,7 +118,7 @@ func runEval(ctx context.Context, args []string) error {
 		OutputDir:        *outDir,
 	}
 
-	result, err := eval.Run(ctx, schedule, sha, cfg)
+	result, err := runner.Run(ctx, schedule, sha, cfg)
 	if err != nil {
 		return err
 	}
@@ -136,23 +141,23 @@ func runScore(args []string) error {
 		return fmt.Errorf("score requires -projection, -manifest, and -results")
 	}
 
-	proj, err := eval.LoadProjection(*projectionPath)
+	proj, err := schema.LoadProjection(*projectionPath)
 	if err != nil {
 		return err
 	}
-	manifest, err := eval.LoadManifest(*manifestPath)
+	manifest, err := schema.LoadManifest(*manifestPath)
 	if err != nil {
 		return err
 	}
-	rows, resultsSHA, err := eval.LoadResults(*resultsPath)
+	rows, resultsSHA, err := schema.LoadResults(*resultsPath)
 	if err != nil {
 		return err
 	}
 
-	report := eval.Score(proj, manifest, rows, resultsSHA)
+	report := score.Score(proj, manifest, rows, resultsSHA)
 	switch *format {
 	case "text":
-		fmt.Print(eval.FormatReportText(report))
+		fmt.Print(score.FormatReportText(report))
 	case "json":
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -163,8 +168,8 @@ func runScore(args []string) error {
 		return fmt.Errorf("unsupported format %q (expected text or json)", *format)
 	}
 
-	if report.Integrity.Status != eval.VerdictPass {
-		return fmt.Errorf("artifact integrity failed")
+	if report.Integrity.Status != score.VerdictPass {
+		return fmt.Errorf("%w: %s", score.ErrIntegrityFailed, strings.Join(report.Integrity.Reasons, "; "))
 	}
 	return nil
 }

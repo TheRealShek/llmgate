@@ -1,13 +1,14 @@
-package eval
+package parse
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"strings"
+
+	"github.com/therealshek/llmgate/internal/eval/schema"
 )
 
 const (
@@ -23,17 +24,17 @@ const (
 	maxErrorCodeLen = 64
 )
 
-// ParseLimits bounds bytes buffered from HTTP responses and SSE streams.
-type ParseLimits struct {
+// Limits bounds bytes buffered from HTTP responses and SSE streams.
+type Limits struct {
 	MaxResponseBytes  int64
 	MaxSSELineBytes   int64
 	MaxSSEEventBytes  int64
 	MaxErrorBodyBytes int64
 }
 
-// DefaultParseLimits returns conservative memory bounds for client evaluation parsing.
-func DefaultParseLimits() ParseLimits {
-	return ParseLimits{
+// DefaultLimits returns conservative memory bounds for client evaluation parsing.
+func DefaultLimits() Limits {
+	return Limits{
 		MaxResponseBytes:  DefaultMaxResponseBytes,
 		MaxSSELineBytes:   DefaultMaxSSELineBytes,
 		MaxSSEEventBytes:  DefaultMaxSSEEventBytes,
@@ -41,8 +42,8 @@ func DefaultParseLimits() ParseLimits {
 	}
 }
 
-// normalize fills zero limits with defaults.
-func (l ParseLimits) normalize() ParseLimits {
+// Normalize fills zero or negative limits with defaults.
+func (l Limits) Normalize() Limits {
 	if l.MaxResponseBytes <= 0 {
 		l.MaxResponseBytes = DefaultMaxResponseBytes
 	}
@@ -59,8 +60,8 @@ func (l ParseLimits) normalize() ParseLimits {
 	return l
 }
 
-// ParsedResponse holds protocol-level findings independently of HTTP status.
-type ParsedResponse struct {
+// Response holds protocol-level findings independently of HTTP status.
+type Response struct {
 	ClientStatus       string
 	ProtocolErrorKind  string
 	TransportErrorKind string
@@ -75,13 +76,13 @@ type ParsedResponse struct {
 	MaxContentGapNS    *int64
 	PromptTokens       *int64
 	CompletionTokens   *int64
-	Timings            *Timings
+	Timings            *schema.Timings
 	ResponseBytes      int64
 }
 
-// ParseErrorCode extracts a sanitized error.code from a bounded JSON error body.
+// ErrorCode extracts a sanitized error.code from a bounded JSON error body.
 // It never returns raw response text, error messages, or arbitrary strings.
-func ParseErrorCode(r io.Reader, maxBytes int64) string {
+func ErrorCode(r io.Reader, maxBytes int64) string {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxErrorBodyBytes
 	}
@@ -132,17 +133,17 @@ func sanitizeCode(code string) string {
 	return code
 }
 
-// ParseJSONResponse parses a bounded non-streaming chat completion body.
+// JSONResponse parses a bounded non-streaming chat completion body.
 // It keeps usage and llama.cpp timings strictly separate with no fallback between them.
-func ParseJSONResponse(ctx context.Context, r io.Reader, limits ParseLimits) ParsedResponse {
-	limits = limits.normalize()
-	var res ParsedResponse
+func JSONResponse(ctx context.Context, r io.Reader, limits Limits) Response {
+	limits = limits.Normalize()
+	var res Response
 
 	data, err := readBoundedAll(r, limits.MaxResponseBytes)
 	res.ResponseBytes = int64(len(data))
 	if err != nil {
 		if errors.Is(err, errResponseTooLarge) {
-			res.ClientStatus = ClientStatusProtocolError
+			res.ClientStatus = schema.ClientStatusProtocolError
 			res.ProtocolErrorKind = "response_too_large"
 			return res
 		}
@@ -163,7 +164,7 @@ func ParseJSONResponse(ctx context.Context, r io.Reader, limits ParseLimits) Par
 	}
 
 	if err := json.Unmarshal(data, &payload); err != nil {
-		res.ClientStatus = ClientStatusProtocolError
+		res.ClientStatus = schema.ClientStatusProtocolError
 		res.ProtocolErrorKind = "invalid_json"
 		return res
 	}
@@ -177,14 +178,14 @@ func ParseJSONResponse(ctx context.Context, r io.Reader, limits ParseLimits) Par
 	res.Timings = parseTimings(payload.Timings)
 
 	if len(payload.Choices) > 1 {
-		res.ClientStatus = ClientStatusProtocolError
+		res.ClientStatus = schema.ClientStatusProtocolError
 		res.ProtocolErrorKind = "multiple_choices"
 		return res
 	}
 	if len(payload.Choices) == 1 {
 		choice := payload.Choices[0]
 		if choice.Index != nil && *choice.Index != 0 {
-			res.ClientStatus = ClientStatusProtocolError
+			res.ClientStatus = schema.ClientStatusProtocolError
 			res.ProtocolErrorKind = "invalid_choice_index"
 			return res
 		}
@@ -194,7 +195,7 @@ func ParseJSONResponse(ctx context.Context, r io.Reader, limits ParseLimits) Par
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
 			reason, ok := sanitizeFinishReason(*choice.FinishReason)
 			if !ok {
-				res.ClientStatus = ClientStatusProtocolError
+				res.ClientStatus = schema.ClientStatusProtocolError
 				res.ProtocolErrorKind = "invalid_finish_reason"
 				return res
 			}
@@ -203,53 +204,47 @@ func ParseJSONResponse(ctx context.Context, r io.Reader, limits ParseLimits) Par
 	}
 
 	if res.SawTerminalError {
-		res.ClientStatus = ClientStatusProtocolError
+		res.ClientStatus = schema.ClientStatusProtocolError
 		res.ProtocolErrorKind = "terminal_error"
 		return res
 	}
 	if len(payload.Choices) == 0 || !res.SawNonemptyText {
-		res.ClientStatus = ClientStatusProtocolError
+		res.ClientStatus = schema.ClientStatusProtocolError
 		res.ProtocolErrorKind = "empty_content"
 		return res
 	}
 	if res.FinishReason == "" {
-		res.ClientStatus = ClientStatusProtocolError
+		res.ClientStatus = schema.ClientStatusProtocolError
 		res.ProtocolErrorKind = "missing_finish_reason"
 		return res
 	}
 
-	res.ClientStatus = ClientStatusOK
+	res.ClientStatus = schema.ClientStatusOK
 	return res
 }
 
-// ParseSSEResponse parses a bounded SSE stream, recording monotonic content event offsets.
+// SSEResponse parses a bounded SSE stream, recording monotonic content event offsets.
 // Event timestamps reflect SSE framing arrival, not per-token ITL or TPOT.
-func ParseSSEResponse(ctx context.Context, r io.Reader, limits ParseLimits, nowNS func() int64) ParsedResponse {
-	limits = limits.normalize()
+func SSEResponse(ctx context.Context, r io.Reader, limits Limits, nowNS func() int64) Response {
+	limits = limits.Normalize()
 	parser := sseParser{
 		limits: limits,
 		nowNS:  nowNS,
-		res:    ParsedResponse{},
 	}
 
-	reader := bufio.NewReaderSize(r, 16<<10)
+	buf := make([]byte, 16<<10)
 	var readErr error
 	for {
-		b, err := reader.ReadByte()
+		n, err := r.Read(buf)
+		if n > 0 {
+			parser.feedChunk(buf[:n])
+			if parser.res.SawDone || parser.protocolErr != "" {
+				break
+			}
+		}
+
 		if err != nil {
 			readErr = err
-			break
-		}
-
-		parser.res.ResponseBytes++
-		if parser.res.ResponseBytes > limits.MaxResponseBytes {
-			parser.res.ClientStatus = ClientStatusProtocolError
-			parser.res.ProtocolErrorKind = "response_too_large"
-			return parser.res
-		}
-
-		parser.feedByte(b)
-		if parser.res.SawDone || parser.protocolErr != "" {
 			break
 		}
 	}
@@ -260,47 +255,47 @@ func ParseSSEResponse(ctx context.Context, r io.Reader, limits ParseLimits, nowN
 	}
 
 	if parser.protocolErr != "" {
-		parser.res.ClientStatus = ClientStatusProtocolError
+		parser.res.ClientStatus = schema.ClientStatusProtocolError
 		parser.res.ProtocolErrorKind = parser.protocolErr
 		return parser.res
 	}
 
 	if len(parser.line) > 0 || parser.lineOverflow {
-		parser.res.ClientStatus = ClientStatusProtocolError
+		parser.res.ClientStatus = schema.ClientStatusProtocolError
 		parser.res.ProtocolErrorKind = "truncated_line"
 		return parser.res
 	}
 
 	// A blank line after the final data event may be omitted only if we already saw [DONE].
 	if parser.res.SawTerminalError {
-		parser.res.ClientStatus = ClientStatusProtocolError
+		parser.res.ClientStatus = schema.ClientStatusProtocolError
 		parser.res.ProtocolErrorKind = "terminal_error"
 		return parser.res
 	}
 	if !parser.res.SawDone {
-		parser.res.ClientStatus = ClientStatusProtocolError
+		parser.res.ClientStatus = schema.ClientStatusProtocolError
 		parser.res.ProtocolErrorKind = "missing_done"
 		return parser.res
 	}
 	if !parser.res.SawNonemptyText {
-		parser.res.ClientStatus = ClientStatusProtocolError
+		parser.res.ClientStatus = schema.ClientStatusProtocolError
 		parser.res.ProtocolErrorKind = "empty_content"
 		return parser.res
 	}
 	if parser.res.FinishReason == "" {
-		parser.res.ClientStatus = ClientStatusProtocolError
+		parser.res.ClientStatus = schema.ClientStatusProtocolError
 		parser.res.ProtocolErrorKind = "missing_finish_reason"
 		return parser.res
 	}
 
-	parser.res.ClientStatus = ClientStatusOK
+	parser.res.ClientStatus = schema.ClientStatusOK
 	return parser.res
 }
 
 type sseParser struct {
-	limits        ParseLimits
+	limits        Limits
 	nowNS         func() int64
-	res           ParsedResponse
+	res           Response
 	line          []byte
 	lineOverflow  bool
 	data          []byte
@@ -312,25 +307,78 @@ type sseParser struct {
 	protocolErr   string
 }
 
-func (p *sseParser) feedByte(b byte) {
-	if p.skipLF {
-		p.skipLF = false
-		if b == '\n' {
+func (p *sseParser) feedChunk(chunk []byte) {
+	for len(chunk) > 0 && !p.res.SawDone && p.protocolErr == "" {
+		if p.skipLF {
+			p.skipLF = false
+			if chunk[0] == '\n' {
+				if p.res.ResponseBytes >= p.limits.MaxResponseBytes {
+					p.res.ResponseBytes = p.limits.MaxResponseBytes + 1
+					p.protocolErr = "response_too_large"
+					return
+				}
+				p.res.ResponseBytes++
+				chunk = chunk[1:]
+				continue
+			}
+		}
+
+		// Scan for either CR or LF so bare CR, CRLF (even split across buffer reads), and LF match identically.
+		idx := bytes.IndexAny(chunk, "\r\n")
+		if idx < 0 {
+			if int64(len(chunk)) > p.limits.MaxResponseBytes-p.res.ResponseBytes {
+				p.res.ResponseBytes = p.limits.MaxResponseBytes + 1
+				p.protocolErr = "response_too_large"
+				return
+			}
+			p.res.ResponseBytes += int64(len(chunk))
+			p.appendLine(chunk)
 			return
 		}
-	}
 
-	if b == '\r' || b == '\n' {
+		step := idx + 1
+		if int64(step) > p.limits.MaxResponseBytes-p.res.ResponseBytes {
+			p.res.ResponseBytes = p.limits.MaxResponseBytes + 1
+			p.protocolErr = "response_too_large"
+			return
+		}
+		p.res.ResponseBytes += int64(step)
+
+		if idx > 0 {
+			p.appendLine(chunk[:idx])
+		}
+		term := chunk[idx]
+		chunk = chunk[idx+1:]
 		p.finishLine()
-		p.skipLF = b == '\r'
+		p.skipLF = term == '\r'
+		if p.res.SawDone && p.skipLF && len(chunk) > 0 && chunk[0] == '\n' {
+			p.skipLF = false
+			if p.res.ResponseBytes >= p.limits.MaxResponseBytes {
+				p.res.ResponseBytes = p.limits.MaxResponseBytes + 1
+				p.protocolErr = "response_too_large"
+				return
+			}
+			p.res.ResponseBytes++
+			chunk = chunk[1:]
+		}
+	}
+}
+
+func (p *sseParser) appendLine(s []byte) {
+	if p.lineOverflow {
 		return
 	}
 
-	if int64(len(p.line)) < p.limits.MaxSSELineBytes {
-		p.line = append(p.line, b)
-	} else {
+	remaining := p.limits.MaxSSELineBytes - int64(len(p.line))
+	if int64(len(s)) > remaining {
+		if remaining > 0 {
+			p.line = append(p.line, s[:remaining]...)
+		}
 		p.lineOverflow = true
+		return
 	}
+
+	p.line = append(p.line, s...)
 }
 
 func (p *sseParser) finishLine() {
@@ -533,19 +581,19 @@ func readBoundedAll(r io.Reader, maxBytes int64) ([]byte, error) {
 	return data, err
 }
 
-func classifyReadError(ctx context.Context, res ParsedResponse, err error) ParsedResponse {
+func classifyReadError(ctx context.Context, res Response, err error) Response {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		res.ClientStatus = ClientStatusTimeout
+		res.ClientStatus = schema.ClientStatusTimeout
 		res.TransportErrorKind = "deadline_exceeded"
 		return res
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-		res.ClientStatus = ClientStatusCanceled
+		res.ClientStatus = schema.ClientStatusCanceled
 		res.TransportErrorKind = "canceled"
 		return res
 	}
 
-	res.ClientStatus = ClientStatusTransportError
+	res.ClientStatus = schema.ClientStatusTransportError
 	res.TransportErrorKind = "read_error"
 	return res
 }
@@ -584,13 +632,13 @@ func parseUsage(raw json.RawMessage) (*int64, *int64) {
 }
 
 // parseTimings captures engine timings separately from usage counts.
-func parseTimings(raw json.RawMessage) *Timings {
+func parseTimings(raw json.RawMessage) *schema.Timings {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
 
-	var t Timings
+	var t schema.Timings
 	if err := json.Unmarshal(trimmed, &t); err != nil {
 		return nil
 	}
@@ -603,7 +651,7 @@ func parseTimings(raw json.RawMessage) *Timings {
 	return &t
 }
 
-func mergeTimings(dst, src *Timings) *Timings {
+func mergeTimings(dst, src *schema.Timings) *schema.Timings {
 	if dst == nil {
 		return src
 	}

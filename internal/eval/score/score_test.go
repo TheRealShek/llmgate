@@ -1,10 +1,12 @@
-package eval
+package score
 
 import (
 	"fmt"
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/therealshek/llmgate/internal/eval/schema"
 )
 
 func intPtr(v int) *int       { return &v }
@@ -12,70 +14,70 @@ func int64Ptr(v int64) *int64 { return &v }
 
 func testSHA(ch string) string { return strings.Repeat(ch, 64) }
 
-func testResultsSHA(t *testing.T, rows []ResultRow) string {
+func testResultsSHA(t *testing.T, rows []schema.ResultRow) string {
 	t.Helper()
-	data, err := MarshalJSONL(rows)
+	data, err := schema.MarshalJSONL(rows)
 	if err != nil {
 		t.Fatalf("MarshalJSONL: %v", err)
 	}
-	return SHA256Hex(data)
+	return schema.SHA256Hex(data)
 }
 
 func TestScoreSpecHundredRequestExample(t *testing.T) {
 	// 100 requests over 20s: 65 on-time, 10 late, 5 broken streams, 20 rejected => 65% on-time, 3.25 goodput.
-	var projReqs []ProjectionRequest
-	var rows []ResultRow
+	var projReqs []schema.ProjectionRequest
+	var rows []schema.ResultRow
 	for i := range 100 {
 		id := fmt.Sprintf("r-%03d", i)
 		arrivalMS := int64(i * 200)
-		projReqs = append(projReqs, ProjectionRequest{
+		projReqs = append(projReqs, schema.ProjectionRequest{
 			ID: id, Caller: "dev", IntervalID: "load", ArrivalMS: arrivalMS, Stream: true,
 		})
 
-		schedNS := arrivalMS * msToNS
-		row := ResultRow{
+		schedNS := arrivalMS * schema.MSToNS
+		row := schema.ResultRow{
 			RunID: "run-1", ID: id, Caller: "dev", IntervalID: "load", Stream: true,
 			ScheduledNS:   schedNS,
-			DispatchNS:    int64Ptr(schedNS + msToNS),
-			ActualStartNS: int64Ptr(schedNS + msToNS),
-			StartLagNS:    int64Ptr(msToNS),
+			DispatchNS:    int64Ptr(schedNS + schema.MSToNS),
+			ActualStartNS: int64Ptr(schedNS + schema.MSToNS),
+			StartLagNS:    int64Ptr(schema.MSToNS),
 		}
 
 		switch {
 		case i < 65:
 			row.HTTPStatus = intPtr(200)
-			row.ClientStatus = ClientStatusOK
+			row.ClientStatus = schema.ClientStatusOK
 			row.SawDone = true
 			row.SawNonemptyText = true
 			row.FinishReason = "stop"
-			row.FirstTextNS = int64Ptr(schedNS + 500*msToNS)
-			row.LastTextNS = int64Ptr(schedNS + 900*msToNS)
-			row.EndNS = int64Ptr(schedNS + 1000*msToNS)
+			row.FirstTextNS = int64Ptr(schedNS + 500*schema.MSToNS)
+			row.LastTextNS = int64Ptr(schedNS + 900*schema.MSToNS)
+			row.EndNS = int64Ptr(schedNS + 1000*schema.MSToNS)
 			row.PromptTokens = int64Ptr(40)
 			row.CompletionTokens = int64Ptr(20)
 		case i < 75:
 			row.HTTPStatus = intPtr(200)
-			row.ClientStatus = ClientStatusOK
+			row.ClientStatus = schema.ClientStatusOK
 			row.SawDone = true
 			row.SawNonemptyText = true
 			row.FinishReason = "stop"
-			row.FirstTextNS = int64Ptr(schedNS + 500*msToNS)
-			row.LastTextNS = int64Ptr(schedNS + 1500*msToNS)
-			row.EndNS = int64Ptr(schedNS + 2001*msToNS)
+			row.FirstTextNS = int64Ptr(schedNS + 500*schema.MSToNS)
+			row.LastTextNS = int64Ptr(schedNS + 1500*schema.MSToNS)
+			row.EndNS = int64Ptr(schedNS + 2001*schema.MSToNS)
 			row.PromptTokens = int64Ptr(40)
 			row.CompletionTokens = int64Ptr(20)
 		case i < 80:
 			row.HTTPStatus = intPtr(200)
-			row.ClientStatus = ClientStatusProtocolError
+			row.ClientStatus = schema.ClientStatusProtocolError
 			row.SawNonemptyText = true
 			row.SawTerminalError = true
-			row.FirstTextNS = int64Ptr(schedNS + 200*msToNS)
-			row.EndNS = int64Ptr(schedNS + 800*msToNS)
+			row.FirstTextNS = int64Ptr(schedNS + 200*schema.MSToNS)
+			row.EndNS = int64Ptr(schedNS + 800*schema.MSToNS)
 		default:
 			row.HTTPStatus = intPtr(429)
-			row.ClientStatus = ClientStatusHTTPError
+			row.ClientStatus = schema.ClientStatusHTTPError
 			row.ErrorCode = "queue_full"
-			row.EndNS = int64Ptr(schedNS + 5*msToNS)
+			row.EndNS = int64Ptr(schedNS + 5*schema.MSToNS)
 		}
 		rows = append(rows, row)
 	}
@@ -83,28 +85,28 @@ func TestScoreSpecHundredRequestExample(t *testing.T) {
 	resultsSHA := testResultsSHA(t, rows)
 	schedSHA := testSHA("a")
 
-	proj := Projection{
-		SchemaVersion:      ProjectionSchemaVersion,
-		ScoringRuleVersion: ScoringRuleVersion,
+	proj := schema.Projection{
+		SchemaVersion:      schema.ProjectionSchemaVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
 		ScheduleSHA256:     schedSHA,
 		ExperimentID:       "spec-100",
 		Split:              "fixture",
 		MeasuredWindowMS:   20_000,
 		DrainTimeoutMS:     5_000,
 		MaxStartDelayMS:    20,
-		Intervals:          []Interval{{ID: "load", StartMS: 0, EndMS: 20_000}},
-		Callers:            map[string]CallerSLO{"dev": {TTFTDeadlineMS: 500, E2EDeadlineMS: 2_000}},
-		WarmupSHA256:       WarmupDigest(nil),
+		Intervals:          []schema.Interval{{ID: "load", StartMS: 0, EndMS: 20_000}},
+		Callers:            map[string]schema.CallerSLO{"dev": {TTFTDeadlineMS: 500, E2EDeadlineMS: 2_000}},
+		WarmupSHA256:       schema.WarmupDigest(nil),
 		Requests:           projReqs,
 	}
-	manifest := Manifest{
-		ResultSchemaVersion: ResultSchemaVersion,
-		ScoringRuleVersion:  ScoringRuleVersion,
+	manifest := schema.Manifest{
+		ResultSchemaVersion: schema.ResultSchemaVersion,
+		ScoringRuleVersion:  schema.ScoringRuleVersion,
 		RunID:               "run-1",
 		ExperimentID:        "spec-100",
 		Split:               "fixture",
 		ScheduleSHA256:      schedSHA,
-		WarmupSHA256:        WarmupDigest(nil),
+		WarmupSHA256:        schema.WarmupDigest(nil),
 		WarmupCompleted:     true,
 		MaxWorkers:          8,
 		PeakActiveWorkers:   4,
@@ -144,24 +146,24 @@ func TestScoreSpecHundredRequestExample(t *testing.T) {
 
 func TestScoreRowRulesAndBoundaries(t *testing.T) {
 	schedSHA := testSHA("b")
-	proj := Projection{
-		SchemaVersion:      ProjectionSchemaVersion,
-		ScoringRuleVersion: ScoringRuleVersion,
+	proj := schema.Projection{
+		SchemaVersion:      schema.ProjectionSchemaVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
 		ScheduleSHA256:     schedSHA,
 		ExperimentID:       "fixtures",
 		Split:              "fixture",
 		MeasuredWindowMS:   2_000,
 		DrainTimeoutMS:     1_000,
 		MaxStartDelayMS:    10,
-		Intervals: []Interval{
+		Intervals: []schema.Interval{
 			{ID: "i1", StartMS: 0, EndMS: 1_000},
 			{ID: "i2", StartMS: 1_000, EndMS: 2_000},
 		},
-		Callers: map[string]CallerSLO{
+		Callers: map[string]schema.CallerSLO{
 			"dev": {TTFTDeadlineMS: 100, E2EDeadlineMS: 500},
 		},
-		WarmupSHA256: WarmupDigest(nil),
-		Requests: []ProjectionRequest{
+		WarmupSHA256: schema.WarmupDigest(nil),
+		Requests: []schema.ProjectionRequest{
 			{ID: "exact", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Stream: true},
 			{ID: "one_ns_late", Caller: "dev", IntervalID: "i1", ArrivalMS: 100, Stream: true},
 			{ID: "json_ok", Caller: "dev", IntervalID: "i1", ArrivalMS: 200, Stream: false},
@@ -180,109 +182,109 @@ func TestScoreRowRulesAndBoundaries(t *testing.T) {
 		},
 	}
 
-	started := func(id, iv string, arrivalMS int64, stream bool) ResultRow {
-		s := arrivalMS * msToNS
-		return ResultRow{
+	started := func(id, iv string, arrivalMS int64, stream bool) schema.ResultRow {
+		s := arrivalMS * schema.MSToNS
+		return schema.ResultRow{
 			RunID: "r-fix", ID: id, Caller: "dev", IntervalID: iv, Stream: stream,
 			ScheduledNS: s, DispatchNS: int64Ptr(s), ActualStartNS: int64Ptr(s), StartLagNS: int64Ptr(0),
 		}
 	}
 
-	rows := []ResultRow{
-		func() ResultRow {
+	rows := []schema.ResultRow{
+		func() schema.ResultRow {
 			r := started("exact", "i1", 0, true)
-			r.HTTPStatus, r.ClientStatus, r.SawDone, r.SawNonemptyText, r.FinishReason = intPtr(200), ClientStatusOK, true, true, "stop"
-			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(100*msToNS), int64Ptr(400*msToNS), int64Ptr(500*msToNS)
+			r.HTTPStatus, r.ClientStatus, r.SawDone, r.SawNonemptyText, r.FinishReason = intPtr(200), schema.ClientStatusOK, true, true, "stop"
+			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(100*schema.MSToNS), int64Ptr(400*schema.MSToNS), int64Ptr(500*schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("one_ns_late", "i1", 100, true)
-			r.HTTPStatus, r.ClientStatus, r.SawDone, r.SawNonemptyText, r.FinishReason = intPtr(200), ClientStatusOK, true, true, "stop"
-			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(200*msToNS+1), int64Ptr(250*msToNS), int64Ptr(300*msToNS)
+			r.HTTPStatus, r.ClientStatus, r.SawDone, r.SawNonemptyText, r.FinishReason = intPtr(200), schema.ClientStatusOK, true, true, "stop"
+			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(200*schema.MSToNS+1), int64Ptr(250*schema.MSToNS), int64Ptr(300*schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("json_ok", "i1", 200, false)
-			r.HTTPStatus, r.ClientStatus, r.SawNonemptyText, r.FinishReason = intPtr(200), ClientStatusOK, true, "stop"
-			r.EndNS = int64Ptr(700 * msToNS)
+			r.HTTPStatus, r.ClientStatus, r.SawNonemptyText, r.FinishReason = intPtr(200), schema.ClientStatusOK, true, "stop"
+			r.EndNS = int64Ptr(700 * schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("len_cap", "i1", 300, true)
-			r.HTTPStatus, r.ClientStatus, r.SawDone, r.SawNonemptyText, r.FinishReason = intPtr(200), ClientStatusOK, true, true, "length"
-			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(350*msToNS), int64Ptr(390*msToNS), int64Ptr(400*msToNS)
+			r.HTTPStatus, r.ClientStatus, r.SawDone, r.SawNonemptyText, r.FinishReason = intPtr(200), schema.ClientStatusOK, true, true, "length"
+			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(350*schema.MSToNS), int64Ptr(390*schema.MSToNS), int64Ptr(400*schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("len_broken", "i1", 400, true)
-			r.HTTPStatus, r.ClientStatus, r.SawDone, r.SawNonemptyText, r.FinishReason = intPtr(200), ClientStatusProtocolError, false, true, "length"
-			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(450*msToNS), int64Ptr(490*msToNS), int64Ptr(500*msToNS)
+			r.HTTPStatus, r.ClientStatus, r.SawDone, r.SawNonemptyText, r.FinishReason = intPtr(200), schema.ClientStatusProtocolError, false, true, "length"
+			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(450*schema.MSToNS), int64Ptr(490*schema.MSToNS), int64Ptr(500*schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("err_after_text", "i1", 500, true)
-			r.HTTPStatus, r.ClientStatus, r.SawNonemptyText, r.SawTerminalError = intPtr(200), ClientStatusProtocolError, true, true
-			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(520*msToNS), int64Ptr(570*msToNS), int64Ptr(580*msToNS)
+			r.HTTPStatus, r.ClientStatus, r.SawNonemptyText, r.SawTerminalError = intPtr(200), schema.ClientStatusProtocolError, true, true
+			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(520*schema.MSToNS), int64Ptr(570*schema.MSToNS), int64Ptr(580*schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("r429_rate", "i2", 1_000, true)
-			r.HTTPStatus, r.ClientStatus, r.ErrorCode, r.EndNS = intPtr(429), ClientStatusHTTPError, "rate_limit_exceeded", int64Ptr(1_005*msToNS)
+			r.HTTPStatus, r.ClientStatus, r.ErrorCode, r.EndNS = intPtr(429), schema.ClientStatusHTTPError, "rate_limit_exceeded", int64Ptr(1_005*schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("r429_quota", "i2", 1_050, true)
-			r.HTTPStatus, r.ClientStatus, r.ErrorCode, r.EndNS = intPtr(429), ClientStatusHTTPError, "token_quota_exceeded", int64Ptr(1_055*msToNS)
+			r.HTTPStatus, r.ClientStatus, r.ErrorCode, r.EndNS = intPtr(429), schema.ClientStatusHTTPError, "token_quota_exceeded", int64Ptr(1_055*schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("r503_queue", "i2", 1_100, true)
-			r.HTTPStatus, r.ClientStatus, r.ErrorCode, r.EndNS = intPtr(503), ClientStatusHTTPError, "queue_timeout", int64Ptr(1_200*msToNS)
+			r.HTTPStatus, r.ClientStatus, r.ErrorCode, r.EndNS = intPtr(503), schema.ClientStatusHTTPError, "queue_timeout", int64Ptr(1_200*schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("r503_store", "i2", 1_150, true)
-			r.HTTPStatus, r.ClientStatus, r.ErrorCode, r.EndNS = intPtr(503), ClientStatusHTTPError, "admission_unavailable", int64Ptr(1_160*msToNS)
+			r.HTTPStatus, r.ClientStatus, r.ErrorCode, r.EndNS = intPtr(503), schema.ClientStatusHTTPError, "admission_unavailable", int64Ptr(1_160*schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("r503_unknown", "i2", 1_200, true)
-			r.HTTPStatus, r.ClientStatus, r.ErrorCode, r.EndNS = intPtr(503), ClientStatusHTTPError, "custom_503", int64Ptr(1_210*msToNS)
+			r.HTTPStatus, r.ClientStatus, r.ErrorCode, r.EndNS = intPtr(503), schema.ClientStatusHTTPError, "custom_503", int64Ptr(1_210*schema.MSToNS)
 			return r
 		}(),
 		// Scheduled in i1, finishes in i2 after retry => still credited to i1, counted once.
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("retry_once", "i1", 900, true)
 			r.Attempts = intPtr(2)
-			r.HTTPStatus, r.ClientStatus, r.SawDone, r.SawNonemptyText, r.FinishReason = intPtr(200), ClientStatusOK, true, true, "stop"
-			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(990*msToNS), int64Ptr(1_200*msToNS), int64Ptr(1_250*msToNS)
+			r.HTTPStatus, r.ClientStatus, r.SawDone, r.SawNonemptyText, r.FinishReason = intPtr(200), schema.ClientStatusOK, true, true, "stop"
+			r.FirstTextNS, r.LastTextNS, r.EndNS = int64Ptr(990*schema.MSToNS), int64Ptr(1_200*schema.MSToNS), int64Ptr(1_250*schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("timeout", "i2", 1_300, true)
-			r.ClientStatus, r.EndNS = ClientStatusTimeout, int64Ptr(3_000*msToNS)
+			r.ClientStatus, r.EndNS = schema.ClientStatusTimeout, int64Ptr(3_000*schema.MSToNS)
 			return r
 		}(),
-		func() ResultRow {
+		func() schema.ResultRow {
 			r := started("canceled", "i2", 1_400, true)
-			r.ClientStatus, r.EndNS = ClientStatusCanceled, int64Ptr(1_500*msToNS)
+			r.ClientStatus, r.EndNS = schema.ClientStatusCanceled, int64Ptr(1_500*schema.MSToNS)
 			return r
 		}(),
 		{
 			RunID: "r-fix", ID: "missed", Caller: "dev", IntervalID: "i2", Stream: true,
-			ScheduledNS: 1_500 * msToNS, ClientStatus: ClientStatusMissedStart, MissedStartReason: MissedStartWorkerExhausted,
+			ScheduledNS: 1_500 * schema.MSToNS, ClientStatus: schema.ClientStatusMissedStart, MissedStartReason: schema.MissedStartWorkerExhausted,
 		},
 	}
 
 	resultsSHA := testResultsSHA(t, rows)
-	manifest := Manifest{
-		ResultSchemaVersion: ResultSchemaVersion,
-		ScoringRuleVersion:  ScoringRuleVersion,
+	manifest := schema.Manifest{
+		ResultSchemaVersion: schema.ResultSchemaVersion,
+		ScoringRuleVersion:  schema.ScoringRuleVersion,
 		RunID:               "r-fix",
 		ExperimentID:        "fixtures",
 		Split:               "fixture",
 		ScheduleSHA256:      schedSHA,
-		WarmupSHA256:        WarmupDigest(nil),
+		WarmupSHA256:        schema.WarmupDigest(nil),
 		WarmupCompleted:     true,
 		MaxWorkers:          4,
 		PeakActiveWorkers:   2,
@@ -325,35 +327,35 @@ func TestScoreRowRulesAndBoundaries(t *testing.T) {
 
 func TestScoreRejectsCorruptArtifactsAndMissingStartLag(t *testing.T) {
 	schedSHA := testSHA("c")
-	proj := Projection{
-		SchemaVersion:      ProjectionSchemaVersion,
-		ScoringRuleVersion: ScoringRuleVersion,
+	proj := schema.Projection{
+		SchemaVersion:      schema.ProjectionSchemaVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
 		ScheduleSHA256:     schedSHA,
 		ExperimentID:       "e",
 		Split:              "fixture",
 		MeasuredWindowMS:   100,
 		DrainTimeoutMS:     0,
 		MaxStartDelayMS:    10,
-		Intervals:          []Interval{{ID: "i1", StartMS: 0, EndMS: 100}},
-		Callers:            map[string]CallerSLO{"dev": {E2EDeadlineMS: 500}},
-		WarmupSHA256:       WarmupDigest(nil),
-		Requests:           []ProjectionRequest{{ID: "r1", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Stream: false}},
+		Intervals:          []schema.Interval{{ID: "i1", StartMS: 0, EndMS: 100}},
+		Callers:            map[string]schema.CallerSLO{"dev": {E2EDeadlineMS: 500}},
+		WarmupSHA256:       schema.WarmupDigest(nil),
+		Requests:           []schema.ProjectionRequest{{ID: "r1", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Stream: false}},
 	}
-	validRow := ResultRow{
+	validRow := schema.ResultRow{
 		RunID: "run-a", ID: "r1", Caller: "dev", IntervalID: "i1", Stream: false,
-		ScheduledNS: 0, DispatchNS: int64Ptr(1), ActualStartNS: int64Ptr(2), EndNS: int64Ptr(10 * msToNS),
-		HTTPStatus: intPtr(200), ClientStatus: ClientStatusOK, SawNonemptyText: true, FinishReason: "stop",
+		ScheduledNS: 0, DispatchNS: int64Ptr(1), ActualStartNS: int64Ptr(2), EndNS: int64Ptr(10 * schema.MSToNS),
+		HTTPStatus: intPtr(200), ClientStatus: schema.ClientStatusOK, SawNonemptyText: true, FinishReason: "stop",
 	}
-	makeManifest := func(rows []ResultRow) (Manifest, string) {
+	makeManifest := func(rows []schema.ResultRow) (schema.Manifest, string) {
 		sha := testResultsSHA(t, rows)
-		return Manifest{
-			ResultSchemaVersion: ResultSchemaVersion,
-			ScoringRuleVersion:  ScoringRuleVersion,
+		return schema.Manifest{
+			ResultSchemaVersion: schema.ResultSchemaVersion,
+			ScoringRuleVersion:  schema.ScoringRuleVersion,
 			RunID:               "run-a",
 			ExperimentID:        "e",
 			Split:               "fixture",
 			ScheduleSHA256:      schedSHA,
-			WarmupSHA256:        WarmupDigest(nil),
+			WarmupSHA256:        schema.WarmupDigest(nil),
 			WarmupCompleted:     true,
 			MaxWorkers:          2,
 			PeakActiveWorkers:   1,
@@ -368,11 +370,11 @@ func TestScoreRejectsCorruptArtifactsAndMissingStartLag(t *testing.T) {
 
 	t.Run("missing start_lag_ns still invalidates generator delay", func(t *testing.T) {
 		late := validRow
-		late.ActualStartNS = int64Ptr(50 * msToNS)
-		late.EndNS = int64Ptr(60 * msToNS)
+		late.ActualStartNS = int64Ptr(50 * schema.MSToNS)
+		late.EndNS = int64Ptr(60 * schema.MSToNS)
 		late.StartLagNS = nil
-		m, sha := makeManifest([]ResultRow{late})
-		r := Score(proj, m, []ResultRow{late}, sha)
+		m, sha := makeManifest([]schema.ResultRow{late})
+		r := Score(proj, m, []schema.ResultRow{late}, sha)
 		if r.Integrity.Status != VerdictPass {
 			t.Fatalf("unexpected integrity fail: %v", r.Integrity.Reasons)
 		}
@@ -383,17 +385,17 @@ func TestScoreRejectsCorruptArtifactsAndMissingStartLag(t *testing.T) {
 
 	t.Run("ok row ending after drain cutoff fails integrity", func(t *testing.T) {
 		past := validRow
-		past.EndNS = int64Ptr(200 * msToNS)
-		m, sha := makeManifest([]ResultRow{past})
-		r := Score(proj, m, []ResultRow{past}, sha)
+		past.EndNS = int64Ptr(200 * schema.MSToNS)
+		m, sha := makeManifest([]schema.ResultRow{past})
+		r := Score(proj, m, []schema.ResultRow{past}, sha)
 		if r.Integrity.Status != VerdictFail {
 			t.Fatalf("expected integrity fail for ok row past drain cutoff")
 		}
 	})
 
 	t.Run("results digest mismatch fails integrity", func(t *testing.T) {
-		m, _ := makeManifest([]ResultRow{validRow})
-		r := Score(proj, m, []ResultRow{validRow}, testSHA("9"))
+		m, _ := makeManifest([]schema.ResultRow{validRow})
+		r := Score(proj, m, []schema.ResultRow{validRow}, testSHA("9"))
 		if r.Integrity.Status != VerdictFail {
 			t.Fatalf("expected integrity fail for results_sha256 mismatch")
 		}
@@ -402,27 +404,27 @@ func TestScoreRejectsCorruptArtifactsAndMissingStartLag(t *testing.T) {
 	t.Run("row run_id mismatch fails integrity", func(t *testing.T) {
 		other := validRow
 		other.RunID = "run-b"
-		sha := testResultsSHA(t, []ResultRow{other})
-		m, _ := makeManifest([]ResultRow{validRow})
+		sha := testResultsSHA(t, []schema.ResultRow{other})
+		m, _ := makeManifest([]schema.ResultRow{validRow})
 		m.ResultsSHA256 = sha
-		r := Score(proj, m, []ResultRow{other}, sha)
+		r := Score(proj, m, []schema.ResultRow{other}, sha)
 		if r.Integrity.Status != VerdictFail {
 			t.Fatalf("expected integrity fail for row run_id mismatch")
 		}
 	})
 
 	t.Run("mismatched experiment metadata and worker bounds fail integrity", func(t *testing.T) {
-		m, sha := makeManifest([]ResultRow{validRow})
+		m, sha := makeManifest([]schema.ResultRow{validRow})
 		m.ExperimentID = "other"
 		m.PeakActiveWorkers = 99
-		r := Score(proj, m, []ResultRow{validRow}, sha)
+		r := Score(proj, m, []schema.ResultRow{validRow}, sha)
 		if r.Integrity.Status != VerdictFail {
 			t.Fatalf("expected integrity fail")
 		}
 	})
 
 	t.Run("duplicate row id", func(t *testing.T) {
-		rows := []ResultRow{validRow, validRow}
+		rows := []schema.ResultRow{validRow, validRow}
 		m, sha := makeManifest(rows)
 		r := Score(proj, m, rows, sha)
 		if r.Integrity.Status != VerdictFail {

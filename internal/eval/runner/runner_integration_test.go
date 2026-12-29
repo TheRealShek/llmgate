@@ -1,0 +1,164 @@
+package runner_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/therealshek/llmgate/internal/eval/runner"
+	"github.com/therealshek/llmgate/internal/eval/schema"
+	"github.com/therealshek/llmgate/internal/eval/score"
+)
+
+func testSHA(ch string) string { return strings.Repeat(ch, 64) }
+
+func writeSSEOK(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Request-ID", "req-test-1")
+	_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+	_, _ = fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1}}\n\n")
+	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+}
+
+func TestRunWarmupAPIKeyAndScoreRoundTrip(t *testing.T) {
+	const secretKey = "lg_super_secret_do_not_persist"
+	var order []string
+	var mu sync.Mutex
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+secretKey {
+			http.Error(w, "bad auth", http.StatusUnauthorized)
+			return
+		}
+		var body struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		order = append(order, body.Messages[0].Content)
+		mu.Unlock()
+		writeSSEOK(w)
+	}))
+	defer srv.Close()
+
+	sched := schema.Schedule{
+		SchemaVersion:      schema.ScheduleSchemaVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
+		ExperimentID:       "roundtrip",
+		Split:              "fixture",
+		MeasuredWindowMS:   50,
+		DrainTimeoutMS:     500,
+		MaxStartDelayMS:    50,
+		Intervals:          []schema.Interval{{ID: "i1", StartMS: 0, EndMS: 50}},
+		Callers:            map[string]schema.CallerSLO{"dev": {TTFTDeadlineMS: 500, E2EDeadlineMS: 500}},
+		Warmup: []schema.WarmupRequest{
+			{ID: "w1", Caller: "dev", Payload: json.RawMessage(`{"model":"m","stream":true,"messages":[{"role":"user","content":"warmup"}]}`)},
+		},
+		Requests: []schema.ScheduledRequest{
+			{ID: "r1", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Payload: json.RawMessage(`{"model":"m","stream":true,"messages":[{"role":"user","content":"measured"}]}`)},
+		},
+	}
+
+	outDir := t.TempDir()
+	res, err := runner.Run(context.Background(), sched, testSHA("d"), runner.RunConfig{
+		TargetURL:  srv.URL,
+		APIKey:     secretKey,
+		MaxWorkers: 2,
+		OutputDir:  outDir,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	mu.Lock()
+	if len(order) != 2 || order[0] != "warmup" || order[1] != "measured" {
+		t.Fatalf("unexpected request order: %v", order)
+	}
+	mu.Unlock()
+
+	for _, name := range []string{"manifest.json", "results.jsonl"} {
+		data, err := os.ReadFile(filepath.Join(outDir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if strings.Contains(string(data), secretKey) {
+			t.Fatalf("%s leaked API key", name)
+		}
+	}
+
+	manifest, err := schema.LoadManifest(filepath.Join(outDir, "manifest.json"))
+	if err != nil {
+		t.Fatalf("LoadManifest: %v", err)
+	}
+	rows, resultsSHA, err := schema.LoadResults(filepath.Join(outDir, "results.jsonl"))
+	if err != nil {
+		t.Fatalf("LoadResults: %v", err)
+	}
+	proj := schema.BuildProjection(sched, testSHA("d"))
+	report := score.Score(proj, manifest, rows, resultsSHA)
+	if report.Integrity.Status != score.VerdictPass || report.GeneratorValidity.Status != score.VerdictValid || report.Overall.OnTime != 1 {
+		t.Fatalf("unexpected report: integrity=%+v gen=%+v overall=%+v", report.Integrity, report.GeneratorValidity, report.Overall)
+	}
+	if res.Rows[0].RequestID != "req-test-1" {
+		t.Fatalf("expected X-Request-ID captured, got %q", res.Rows[0].RequestID)
+	}
+}
+
+func TestRunCalibrationFastServer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeSSEOK(w)
+	}))
+	defer srv.Close()
+
+	const count = 20
+	reqs := make([]schema.ScheduledRequest, 0, count)
+	for i := range count {
+		reqs = append(reqs, schema.ScheduledRequest{
+			ID:         fmt.Sprintf("cal-%02d", i),
+			Caller:     "dev",
+			IntervalID: "cal",
+			ArrivalMS:  int64(i * 10),
+			Payload:    json.RawMessage(`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+		})
+	}
+
+	sched := schema.Schedule{
+		SchemaVersion:      schema.ScheduleSchemaVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
+		ExperimentID:       "calibration",
+		Split:              "fixture",
+		MeasuredWindowMS:   250,
+		DrainTimeoutMS:     500,
+		MaxStartDelayMS:    25,
+		Intervals:          []schema.Interval{{ID: "cal", StartMS: 0, EndMS: 250, TargetRPS: 100}},
+		Callers:            map[string]schema.CallerSLO{"dev": {TTFTDeadlineMS: 200, E2EDeadlineMS: 200}},
+		Requests:           reqs,
+	}
+
+	res, err := runner.Run(context.Background(), sched, testSHA("5"), runner.RunConfig{
+		TargetURL:        srv.URL,
+		ConnectionPolicy: schema.ConnectionPolicyKeepAlive,
+		MaxWorkers:       8,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	report := score.Score(schema.BuildProjection(sched, testSHA("5")), res.Manifest, res.Rows, res.Manifest.ResultsSHA256)
+	if report.Integrity.Status != score.VerdictPass || report.GeneratorValidity.Status != score.VerdictValid {
+		t.Fatalf("calibration failed: integrity=%+v gen=%+v start_delay=%+v",
+			report.Integrity, report.GeneratorValidity, report.Overall.StartDelayMS)
+	}
+	if report.Overall.OnTime != count {
+		t.Fatalf("expected all %d calibration requests on time, got %d", count, report.Overall.OnTime)
+	}
+}

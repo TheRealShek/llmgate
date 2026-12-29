@@ -2,8 +2,10 @@ package parse
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/therealshek/llmgate/internal/eval/schema"
 )
@@ -186,6 +188,62 @@ func TestSSEResponse(t *testing.T) {
 		res := SSEResponse(context.Background(), strings.NewReader(stream), DefaultLimits(), makeClock(10))
 		if res.ClientStatus != schema.ClientStatusProtocolError || res.ProtocolErrorKind != "multiple_choices" {
 			t.Fatalf("expected multiple_choices, got %+v", res)
+		}
+	})
+
+	t.Run("bare CR DONE on open pipe returns without waiting for EOF", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+
+		doneCh := make(chan Response, 1)
+		go func() {
+			doneCh <- SSEResponse(context.Background(), pr, DefaultLimits(), makeClock(10))
+		}()
+
+		stream := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\r\rdata: [DONE]\r\r"
+		if _, err := io.WriteString(pw, stream); err != nil {
+			t.Fatalf("write stream: %v", err)
+		}
+
+		select {
+		case res := <-doneCh:
+			if res.ClientStatus != schema.ClientStatusOK || !res.SawDone || !res.SawNonemptyText || res.FinishReason != "stop" {
+				t.Fatalf("unexpected bare CR pipe result: %+v", res)
+			}
+			if res.ResponseBytes != int64(len(stream)) {
+				t.Fatalf("ResponseBytes=%d, want %d", res.ResponseBytes, len(stream))
+			}
+		case <-time.After(time.Second):
+			t.Fatal("SSEResponse blocked waiting for EOF or newline after bare-CR [DONE]")
+		}
+	})
+
+	t.Run("trailing bytes after DONE do not trigger response_too_large", func(t *testing.T) {
+		valid := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+		trailing := strings.Repeat("x", 1024)
+
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+
+		doneCh := make(chan Response, 1)
+		go func() {
+			doneCh <- SSEResponse(context.Background(), pr, Limits{MaxResponseBytes: int64(len(valid))}, makeClock(10))
+		}()
+
+		if _, err := io.WriteString(pw, valid+trailing); err != nil {
+			t.Fatalf("write stream: %v", err)
+		}
+
+		select {
+		case res := <-doneCh:
+			if res.ClientStatus != schema.ClientStatusOK || !res.SawDone {
+				t.Fatalf("expected ok after [DONE] with trailing bytes, got %+v", res)
+			}
+			if res.ResponseBytes != int64(len(valid)) {
+				t.Fatalf("ResponseBytes=%d, want %d", res.ResponseBytes, len(valid))
+			}
+		case <-time.After(time.Second):
+			t.Fatal("SSEResponse blocked after [DONE] with trailing bytes")
 		}
 	})
 }

@@ -1,7 +1,6 @@
 package parse
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -233,29 +232,17 @@ func SSEResponse(ctx context.Context, r io.Reader, limits Limits, nowNS func() i
 		nowNS:  nowNS,
 	}
 
-	reader := bufio.NewReaderSize(r, 16<<10)
+	buf := make([]byte, 16<<10)
 	var readErr error
 	for {
-		chunk, err := reader.ReadSlice('\n')
-		if len(chunk) > 0 {
-			remaining := limits.MaxResponseBytes - parser.res.ResponseBytes
-			if int64(len(chunk)) > remaining {
-				parser.res.ResponseBytes = limits.MaxResponseBytes + 1
-				parser.res.ClientStatus = schema.ClientStatusProtocolError
-				parser.res.ProtocolErrorKind = "response_too_large"
-				return parser.res
-			}
-			parser.res.ResponseBytes += int64(len(chunk))
-
-			parser.feedChunk(chunk)
+		n, err := r.Read(buf)
+		if n > 0 {
+			parser.feedChunk(buf[:n])
 			if parser.res.SawDone || parser.protocolErr != "" {
 				break
 			}
 		}
 
-		if err == bufio.ErrBufferFull {
-			continue
-		}
 		if err != nil {
 			readErr = err
 			break
@@ -325,6 +312,12 @@ func (p *sseParser) feedChunk(chunk []byte) {
 		if p.skipLF {
 			p.skipLF = false
 			if chunk[0] == '\n' {
+				if p.res.ResponseBytes >= p.limits.MaxResponseBytes {
+					p.res.ResponseBytes = p.limits.MaxResponseBytes + 1
+					p.protocolErr = "response_too_large"
+					return
+				}
+				p.res.ResponseBytes++
 				chunk = chunk[1:]
 				continue
 			}
@@ -333,9 +326,23 @@ func (p *sseParser) feedChunk(chunk []byte) {
 		// Scan for either CR or LF so bare CR, CRLF (even split across buffer reads), and LF match identically.
 		idx := bytes.IndexAny(chunk, "\r\n")
 		if idx < 0 {
+			if int64(len(chunk)) > p.limits.MaxResponseBytes-p.res.ResponseBytes {
+				p.res.ResponseBytes = p.limits.MaxResponseBytes + 1
+				p.protocolErr = "response_too_large"
+				return
+			}
+			p.res.ResponseBytes += int64(len(chunk))
 			p.appendLine(chunk)
 			return
 		}
+
+		step := idx + 1
+		if int64(step) > p.limits.MaxResponseBytes-p.res.ResponseBytes {
+			p.res.ResponseBytes = p.limits.MaxResponseBytes + 1
+			p.protocolErr = "response_too_large"
+			return
+		}
+		p.res.ResponseBytes += int64(step)
 
 		if idx > 0 {
 			p.appendLine(chunk[:idx])

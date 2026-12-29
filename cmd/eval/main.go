@@ -78,6 +78,7 @@ func runEval(ctx context.Context, args []string) error {
 	apiKeyEnv := fs.String("api-key-env", "LLMGATE_API_KEY", "env var containing optional Bearer API key")
 	connectionPolicy := fs.String("connection-policy", schema.ConnectionPolicyNewConnection, "new_connection or keep_alive")
 	maxWorkers := fs.Int("max-workers", 16, "number of pre-started concurrent workers")
+	warmupTimeout := fs.Duration("warmup-timeout", runner.DefaultWarmupTimeout, "timeout for each sequential warm-up request")
 	runID := fs.String("run-id", "", "optional run identifier")
 	repeatID := fs.String("repeat-id", "", "optional repeat identifier")
 	policy := fs.String("policy", "", "optional routing policy label")
@@ -104,6 +105,7 @@ func runEval(ctx context.Context, args []string) error {
 		APIKey:           os.Getenv(*apiKeyEnv),
 		ConnectionPolicy: *connectionPolicy,
 		MaxWorkers:       *maxWorkers,
+		WarmupTimeout:    *warmupTimeout,
 		RunID:            *runID,
 		RepeatID:         *repeatID,
 		Policy:           *policy,

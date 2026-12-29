@@ -91,7 +91,7 @@ func TestDialWithFallback(t *testing.T) {
 
 func TestWarmupTimeoutConfigAndEnforcement(t *testing.T) {
 	badCfg := RunConfig{TargetURL: "http://127.0.0.1:8080", MaxWorkers: 1, WarmupTimeout: -time.Second}
-	if _, err := badCfg.NormalizeAndValidate(); !errors.Is(err, schema.ErrInvalidConfig) {
+	if _, err := badCfg.NormalizeAndValidate(); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for negative WarmupTimeout, got %v", err)
 	}
 
@@ -130,7 +130,7 @@ func TestWarmupTimeoutConfigAndEnforcement(t *testing.T) {
 		MaxWorkers:    1,
 		WarmupTimeout: 40 * time.Millisecond,
 	})
-	if !errors.Is(err, schema.ErrWarmupFailed) || !strings.Contains(err.Error(), "deadline_exceeded") {
+	if !errors.Is(err, ErrWarmupFailed) || !strings.Contains(err.Error(), "deadline_exceeded") {
 		t.Fatalf("expected warmup deadline_exceeded error, got %v", err)
 	}
 }
@@ -194,7 +194,7 @@ func TestRunRedactsEchoedAPIKeyMetadata(t *testing.T) {
 	}
 
 	badCfg := RunConfig{TargetURL: srv.URL, APIKey: "secret ", MaxWorkers: 1}
-	if _, err := badCfg.NormalizeAndValidate(); !errors.Is(err, schema.ErrInvalidConfig) {
+	if _, err := badCfg.NormalizeAndValidate(); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for API key with trailing whitespace, got %v", err)
 	}
 }

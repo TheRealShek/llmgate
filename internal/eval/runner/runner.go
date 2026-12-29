@@ -66,13 +66,13 @@ type RunResult struct {
 func (c *RunConfig) NormalizeAndValidate() (*url.URL, error) {
 	parsed, err := url.Parse(strings.TrimSpace(c.TargetURL))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return nil, fmt.Errorf("%w: target_url must be a valid http or https URL", schema.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: target_url must be a valid http or https URL", ErrInvalidConfig)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, fmt.Errorf("%w: unsupported target scheme %q", schema.ErrInvalidConfig, parsed.Scheme)
+		return nil, fmt.Errorf("%w: unsupported target scheme %q", ErrInvalidConfig, parsed.Scheme)
 	}
 	if parsed.User != nil {
-		return nil, fmt.Errorf("%w: target_url must not contain credentials", schema.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: target_url must not contain credentials", ErrInvalidConfig)
 	}
 
 	// Build request URLs from scheme and host only so unexpected paths or queries cannot leak.
@@ -82,19 +82,19 @@ func (c *RunConfig) NormalizeAndValidate() (*url.URL, error) {
 		c.ConnectionPolicy = schema.ConnectionPolicyNewConnection
 	}
 	if c.ConnectionPolicy != schema.ConnectionPolicyNewConnection && c.ConnectionPolicy != schema.ConnectionPolicyKeepAlive {
-		return nil, fmt.Errorf("%w: unsupported connection_policy %q", schema.ErrInvalidConfig, c.ConnectionPolicy)
+		return nil, fmt.Errorf("%w: unsupported connection_policy %q", ErrInvalidConfig, c.ConnectionPolicy)
 	}
 	if c.MaxWorkers <= 0 {
-		return nil, fmt.Errorf("%w: max_workers must be positive", schema.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: max_workers must be positive", ErrInvalidConfig)
 	}
 	if c.WarmupTimeout < 0 {
-		return nil, fmt.Errorf("%w: warmup_timeout must be non-negative", schema.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: warmup_timeout must be non-negative", ErrInvalidConfig)
 	}
 	if c.WarmupTimeout == 0 {
 		c.WarmupTimeout = DefaultWarmupTimeout
 	}
 	if c.APIKey != "" && c.APIKey != strings.TrimSpace(c.APIKey) {
-		return nil, fmt.Errorf("%w: api_key must not have leading or trailing whitespace", schema.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: api_key must not have leading or trailing whitespace", ErrInvalidConfig)
 	}
 	if c.RunID == "" {
 		c.RunID = newRunID()
@@ -165,7 +165,7 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	if err := runWarmup(ctx, client, endpointURL, cfg, schedule.Warmup); err != nil {
 		manifest.FinishedAtUTC = time.Now().UTC().Format(time.RFC3339Nano)
 		manifest.ForcedTermination = ctx.Err() != nil
-		warmupErr := fmt.Errorf("%w: %w", schema.ErrWarmupFailed, err)
+		warmupErr := fmt.Errorf("%w: %w", ErrWarmupFailed, err)
 		if cfg.OutputDir != "" {
 			if writeErr := schema.WriteJSON(filepath.Join(cfg.OutputDir, "manifest.json"), manifest); writeErr != nil {
 				return RunResult{Manifest: manifest}, errors.Join(warmupErr, fmt.Errorf("write failed warmup manifest: %w", writeErr))
@@ -237,9 +237,7 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 
 	for _, entry := range plan {
 		req := schedule.Requests[entry.index]
-		if stream, err := schema.ParsePayloadStream(req.Payload); err == nil {
-			req.Stream = stream
-		}
+		req.Stream = entry.stream
 		scheduledNS := req.ArrivalMS * schema.MSToNS
 		scheduledAt := t0.Add(time.Duration(scheduledNS))
 
@@ -322,6 +320,7 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 type dispatchEntry struct {
 	index     int
 	arrivalMS int64
+	stream    bool
 }
 
 type dispatchJob struct {
@@ -332,10 +331,15 @@ type dispatchJob struct {
 }
 
 // buildDispatchPlan sorts indices by arrival time while keeping schedule order for ties.
+// It derives each request's stream flag before t0 so timed dispatch never unmarshals payloads.
 func buildDispatchPlan(requests []schema.ScheduledRequest) []dispatchEntry {
 	plan := make([]dispatchEntry, len(requests))
 	for i, req := range requests {
-		plan[i] = dispatchEntry{index: i, arrivalMS: req.ArrivalMS}
+		stream := req.Stream
+		if parsed, err := schema.ParsePayloadStream(req.Payload); err == nil {
+			stream = parsed
+		}
+		plan[i] = dispatchEntry{index: i, arrivalMS: req.ArrivalMS, stream: stream}
 	}
 	slices.SortStableFunc(plan, func(a, b dispatchEntry) int {
 		if a.arrivalMS < b.arrivalMS {
@@ -370,8 +374,11 @@ func newEvalTransport(ctx context.Context, baseURL *url.URL, policy string, maxW
 		resolveCtx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
 		addrs, err := resolver.LookupHost(resolveCtx, host)
 		cancel()
-		if err != nil || len(addrs) == 0 {
-			return nil, fmt.Errorf("%w: resolve target host %q: %v", schema.ErrInvalidConfig, host, err)
+		if err != nil {
+			return nil, fmt.Errorf("%w: resolve target host %q: %w", ErrInvalidConfig, host, err)
+		}
+		if len(addrs) == 0 {
+			return nil, fmt.Errorf("%w: resolve target host %q: no addresses returned", ErrInvalidConfig, host)
 		}
 
 		dialAddrs = make([]string, len(addrs))

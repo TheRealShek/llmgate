@@ -349,29 +349,24 @@ func (s Schedule) Validate() error {
 	reqIDs := make(map[string]struct{}, len(s.Requests))
 	for i := range s.Requests {
 		req := &s.Requests[i]
-		stream, err := ParsePayloadStream(req.Payload)
-		if err != nil && strings.TrimSpace(req.ID) != "" {
-			if _, ok := s.Callers[req.Caller]; ok {
-				if iv, ok := intervals[req.IntervalID]; ok && req.ArrivalMS >= iv.StartMS && req.ArrivalMS < iv.EndMS {
-					return fmt.Errorf("%w: request %q payload: %w", ErrInvalidSchedule, req.ID, err)
-				}
-			}
-		}
-
-		if err := validateRequestRef(requestRef{
-			index:          i,
-			id:             req.ID,
-			caller:         req.Caller,
-			intervalID:     req.IntervalID,
-			arrivalMS:      req.ArrivalMS,
-			stream:         stream,
-			ttftDeadlineMS: req.TTFTDeadlineMS,
-			e2eDeadlineMS:  req.E2EDeadlineMS,
-		}, reqIDs, s.Callers, intervals, ErrInvalidSchedule); err != nil {
+		callerSLO, err := validateRequestRef(requestRef{
+			index:      i,
+			id:         req.ID,
+			caller:     req.Caller,
+			intervalID: req.IntervalID,
+			arrivalMS:  req.ArrivalMS,
+		}, reqIDs, s.Callers, intervals, ErrInvalidSchedule)
+		if err != nil {
 			return err
 		}
+
+		stream, err := ParsePayloadStream(req.Payload)
 		if err != nil {
 			return fmt.Errorf("%w: request %q payload: %w", ErrInvalidSchedule, req.ID, err)
+		}
+
+		if err := validateDeadlines(req.ID, stream, callerSLO, req.TTFTDeadlineMS, req.E2EDeadlineMS, ErrInvalidSchedule); err != nil {
+			return err
 		}
 	}
 
@@ -476,16 +471,18 @@ func (p Projection) Validate() error {
 
 	seen := make(map[string]struct{}, len(p.Requests))
 	for i, req := range p.Requests {
-		if err := validateRequestRef(requestRef{
-			index:          i,
-			id:             req.ID,
-			caller:         req.Caller,
-			intervalID:     req.IntervalID,
-			arrivalMS:      req.ArrivalMS,
-			stream:         req.Stream,
-			ttftDeadlineMS: req.TTFTDeadlineMS,
-			e2eDeadlineMS:  req.E2EDeadlineMS,
-		}, seen, p.Callers, intervals, ErrInvalidProjection); err != nil {
+		callerSLO, err := validateRequestRef(requestRef{
+			index:      i,
+			id:         req.ID,
+			caller:     req.Caller,
+			intervalID: req.IntervalID,
+			arrivalMS:  req.ArrivalMS,
+		}, seen, p.Callers, intervals, ErrInvalidProjection)
+		if err != nil {
+			return err
+		}
+
+		if err := validateDeadlines(req.ID, req.Stream, callerSLO, req.TTFTDeadlineMS, req.E2EDeadlineMS, ErrInvalidProjection); err != nil {
 			return err
 		}
 	}
@@ -718,39 +715,36 @@ func validateTimelineHeader(h timelineHeader, sentinel error) (map[string]Interv
 }
 
 type requestRef struct {
-	index          int
-	id             string
-	caller         string
-	intervalID     string
-	arrivalMS      int64
-	stream         bool
-	ttftDeadlineMS *int64
-	e2eDeadlineMS  *int64
+	index      int
+	id         string
+	caller     string
+	intervalID string
+	arrivalMS  int64
 }
 
-func validateRequestRef(ref requestRef, seen map[string]struct{}, callers map[string]CallerSLO, intervals map[string]Interval, sentinel error) error {
+func validateRequestRef(ref requestRef, seen map[string]struct{}, callers map[string]CallerSLO, intervals map[string]Interval, sentinel error) (CallerSLO, error) {
 	if strings.TrimSpace(ref.id) == "" {
-		return fmt.Errorf("%w: requests[%d] id is required", sentinel, ref.index)
+		return CallerSLO{}, fmt.Errorf("%w: requests[%d] id is required", sentinel, ref.index)
 	}
 	if _, dup := seen[ref.id]; dup {
-		return fmt.Errorf("%w: duplicate request id %q", sentinel, ref.id)
+		return CallerSLO{}, fmt.Errorf("%w: duplicate request id %q", sentinel, ref.id)
 	}
 	seen[ref.id] = struct{}{}
 
 	callerSLO, ok := callers[ref.caller]
 	if !ok {
-		return fmt.Errorf("%w: request %q references unknown caller %q", sentinel, ref.id, ref.caller)
+		return CallerSLO{}, fmt.Errorf("%w: request %q references unknown caller %q", sentinel, ref.id, ref.caller)
 	}
 	interval, ok := intervals[ref.intervalID]
 	if !ok {
-		return fmt.Errorf("%w: request %q references unknown interval %q", sentinel, ref.id, ref.intervalID)
+		return CallerSLO{}, fmt.Errorf("%w: request %q references unknown interval %q", sentinel, ref.id, ref.intervalID)
 	}
 	if ref.arrivalMS < interval.StartMS || ref.arrivalMS >= interval.EndMS {
-		return fmt.Errorf("%w: request %q arrival_ms=%d outside interval %q [%d, %d)",
+		return CallerSLO{}, fmt.Errorf("%w: request %q arrival_ms=%d outside interval %q [%d, %d)",
 			sentinel, ref.id, ref.arrivalMS, interval.ID, interval.StartMS, interval.EndMS)
 	}
 
-	return validateDeadlines(ref.id, ref.stream, callerSLO, ref.ttftDeadlineMS, ref.e2eDeadlineMS, sentinel)
+	return callerSLO, nil
 }
 
 // validateIntervals ensures intervals are unique, non-empty, non-overlapping, and within measuredWindowMS.

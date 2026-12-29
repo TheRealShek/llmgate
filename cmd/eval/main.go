@@ -129,11 +129,13 @@ func runEval(ctx context.Context, args []string) error {
 }
 
 func runScore(args []string) error {
+	// Phase 1: parse and validate required flags.
 	fs := flag.NewFlagSet("score", flag.ContinueOnError)
 	projectionPath := fs.String("projection", "", "path to body-free projection JSON")
 	manifestPath := fs.String("manifest", "", "path to manifest.json")
 	resultsPath := fs.String("results", "", "path to results.jsonl")
 	format := fs.String("format", "text", "output format: text or json")
+	outPath := fs.String("out", "", "optional path to write report atomically instead of stdout")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -141,6 +143,7 @@ func runScore(args []string) error {
 		return fmt.Errorf("score requires -projection, -manifest, and -results")
 	}
 
+	// Phase 2: load projection, manifest, and results with digest verification.
 	proj, err := schema.LoadProjection(*projectionPath)
 	if err != nil {
 		return err
@@ -154,20 +157,37 @@ func runScore(args []string) error {
 		return err
 	}
 
+	// Phase 3: score artifacts and emit the report to file or stdout.
 	report := score.Score(proj, manifest, rows, resultsSHA)
-	switch *format {
-	case "text":
-		fmt.Print(score.FormatReportText(report))
-	case "json":
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(report); err != nil {
-			return err
+	if *outPath != "" {
+		switch *format {
+		case "text":
+			if err := schema.WriteFileAtomically(*outPath, []byte(score.FormatReportText(report))); err != nil {
+				return err
+			}
+		case "json":
+			if err := schema.WriteJSON(*outPath, report); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported format %q (expected text or json)", *format)
 		}
-	default:
-		return fmt.Errorf("unsupported format %q (expected text or json)", *format)
+	} else {
+		switch *format {
+		case "text":
+			fmt.Print(score.FormatReportText(report))
+		case "json":
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(report); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported format %q (expected text or json)", *format)
+		}
 	}
 
+	// Phase 4: exit non-zero when integrity checks failed.
 	if report.Integrity.Status != score.VerdictPass {
 		return fmt.Errorf("%w: %s", score.ErrIntegrityFailed, strings.Join(report.Integrity.Reasons, "; "))
 	}

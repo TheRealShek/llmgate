@@ -1,16 +1,22 @@
 package runner
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -162,7 +168,9 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	}
 
 	// Phase 2: complete warm-up requests sequentially before establishing t0.
-	if err := runWarmup(ctx, client, endpointURL, cfg, schedule.Warmup); err != nil {
+	warmupResults, err := runWarmup(ctx, client, endpointURL, cfg, schedule.Warmup)
+	manifest.WarmupResults = warmupResults
+	if err != nil {
 		manifest.FinishedAtUTC = time.Now().UTC().Format(time.RFC3339Nano)
 		manifest.ForcedTermination = ctx.Err() != nil
 		warmupErr := fmt.Errorf("%w: %w", ErrWarmupFailed, err)
@@ -175,9 +183,13 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	}
 	manifest.WarmupCompleted = true
 
-	// Phase 3: prepare dispatch order, derived stream flags, and pre-started workers with zero queue.
+	// Phase 3: prepare dispatch order, result sink, and pre-started workers with zero queue.
 	plan := buildDispatchPlan(schedule.Requests)
-	rows := make([]schema.ResultRow, len(schedule.Requests))
+	sink, err := newResultSink(cfg.OutputDir, len(schedule.Requests))
+	if err != nil {
+		return RunResult{Manifest: manifest}, err
+	}
+	defer sink.abort()
 
 	var activeWorkers atomic.Int64
 	var peakWorkers atomic.Int64
@@ -205,7 +217,8 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 				cur := activeWorkers.Add(1)
 				updateMax(&peakWorkers, cur)
 
-				rows[job.index] = executeRequest(runCtx, client, endpointURL, cfg, t0, drainCutoffNS, job)
+				row := executeRequest(runCtx, client, endpointURL, cfg, t0, drainCutoffNS, job)
+				sink.record(job.index, row)
 				activeWorkers.Add(-1)
 			}
 		}(ch)
@@ -266,13 +279,13 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 			if ctx.Err() != nil || errors.Is(runCtx.Err(), context.Canceled) {
 				reason = schema.MissedStartRunCanceled
 			}
-			rows[entry.index] = missedStartRow(cfg.RunID, req, scheduledNS, reason)
+			sink.record(entry.index, missedStartRow(cfg.RunID, req, scheduledNS, reason))
 			continue
 		}
 
 		dispatchNS := time.Since(t0).Nanoseconds()
 		if dispatchNS-scheduledNS > maxStartDelayNS {
-			rows[entry.index] = missedStartRow(cfg.RunID, req, scheduledNS, schema.MissedStartSchedulerLate)
+			sink.record(entry.index, missedStartRow(cfg.RunID, req, scheduledNS, schema.MissedStartSchedulerLate))
 			continue
 		}
 
@@ -285,7 +298,7 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 				dispatchNS:  dispatchNS,
 			}
 		default:
-			rows[entry.index] = missedStartRow(cfg.RunID, req, scheduledNS, schema.MissedStartWorkerExhausted)
+			sink.record(entry.index, missedStartRow(cfg.RunID, req, scheduledNS, schema.MissedStartWorkerExhausted))
 		}
 	}
 
@@ -298,23 +311,25 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	manifest.FinishedAtUTC = time.Now().UTC().Format(time.RFC3339Nano)
 	manifest.PeakActiveWorkers = int(peakWorkers.Load())
 	manifest.ForcedTermination = ctx.Err() != nil
-	manifest.ResultCount = len(rows)
-	jsonlBytes, err := schema.MarshalJSONL(rows)
-	if err != nil {
-		return RunResult{Manifest: manifest, Rows: rows}, err
+
+	resultsPath := ""
+	if cfg.OutputDir != "" {
+		resultsPath = filepath.Join(cfg.OutputDir, "results.jsonl")
 	}
-	manifest.ResultsSHA256 = schema.SHA256Hex(jsonlBytes)
+	resultCount, resultsSHA, err := sink.finish(resultsPath)
+	if err != nil {
+		return RunResult{Manifest: manifest, Rows: sink.rows}, err
+	}
+	manifest.ResultCount = resultCount
+	manifest.ResultsSHA256 = resultsSHA
 
 	if cfg.OutputDir != "" {
-		if err := schema.WriteFileAtomically(filepath.Join(cfg.OutputDir, "results.jsonl"), jsonlBytes); err != nil {
-			return RunResult{Manifest: manifest, Rows: rows}, err
-		}
 		if err := schema.WriteJSON(filepath.Join(cfg.OutputDir, "manifest.json"), manifest); err != nil {
-			return RunResult{Manifest: manifest, Rows: rows}, err
+			return RunResult{Manifest: manifest}, err
 		}
 	}
 
-	return RunResult{Manifest: manifest, Rows: rows}, nil
+	return RunResult{Manifest: manifest, Rows: sink.rows}, nil
 }
 
 type dispatchEntry struct {
@@ -430,27 +445,59 @@ func dialWithFallback(
 }
 
 // runWarmup executes warm-up requests sequentially before the measured timeline starts.
-func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg RunConfig, warmup []schema.WarmupRequest) error {
+func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg RunConfig, warmup []schema.WarmupRequest) ([]schema.WarmupResult, error) {
+	if len(warmup) == 0 {
+		return nil, nil
+	}
+
+	results := make([]schema.WarmupResult, 0, len(warmup))
 	for _, w := range warmup {
 		if err := ctx.Err(); err != nil {
-			return err
+			return results, err
 		}
 
+		stream, _ := schema.ParsePayloadStream(w.Payload)
+		res := schema.WarmupResult{
+			ID:     w.ID,
+			Caller: w.Caller,
+			Stream: stream,
+		}
+		start := time.Now()
+
+		// Phase 1: build the request with a dedicated per-warmup deadline.
 		reqCtx, cancel := context.WithTimeout(ctx, cfg.WarmupTimeout)
 		httpReq, err := newChatRequest(reqCtx, endpointURL, cfg.APIKey, w.Payload)
 		if err != nil {
 			cancel()
-			return fmt.Errorf("warmup %q build request: %w", w.ID, err)
+			res.E2EMS = float64(time.Since(start).Nanoseconds()) / float64(schema.MSToNS)
+			res.ClientStatus = schema.ClientStatusTransportError
+			results = append(results, res)
+			return results, fmt.Errorf("warmup %q build request: %w", w.ID, err)
 		}
 
+		// Phase 2: send the warm-up request and classify transport failures.
 		resp, err := client.Do(httpReq)
 		if err != nil {
 			kind := classifyTransportErr(reqCtx, err)
 			cancel()
-			return fmt.Errorf("warmup %q request failed: %s", w.ID, kind)
+			res.E2EMS = float64(time.Since(start).Nanoseconds()) / float64(schema.MSToNS)
+			switch kind {
+			case "deadline_exceeded":
+				res.ClientStatus = schema.ClientStatusTimeout
+			case "canceled":
+				res.ClientStatus = schema.ClientStatusCanceled
+			default:
+				res.ClientStatus = schema.ClientStatusTransportError
+			}
+			results = append(results, res)
+			return results, fmt.Errorf("warmup %q request failed: %s", w.ID, kind)
 		}
 
-		stream, _ := schema.ParsePayloadStream(w.Payload)
+		// Phase 3: parse the response body when HTTP 200 and capture compact metadata.
+		status := resp.StatusCode
+		res.HTTPStatus = &status
+		res.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey)
+
 		var parsed parse.Response
 		if resp.StatusCode == http.StatusOK {
 			if stream {
@@ -458,19 +505,29 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 			} else {
 				parsed = parse.JSONResponse(reqCtx, resp.Body, cfg.Limits)
 			}
+			res.PromptTokens = parsed.PromptTokens
+			res.CompletionTokens = parsed.CompletionTokens
+			res.Timings = parsed.Timings
+			res.ClientStatus = parsed.ClientStatus
+		} else {
+			res.ClientStatus = schema.ClientStatusHTTPError
 		}
 		_ = resp.Body.Close()
 		cancel()
 
+		res.E2EMS = float64(time.Since(start).Nanoseconds()) / float64(schema.MSToNS)
+		results = append(results, res)
+
+		// Phase 4: fail fast so the measured run never starts on an unwarmed target.
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("warmup %q returned HTTP %d", w.ID, resp.StatusCode)
+			return results, fmt.Errorf("warmup %q returned HTTP %d", w.ID, resp.StatusCode)
 		}
 		if parsed.ClientStatus != schema.ClientStatusOK {
-			return fmt.Errorf("warmup %q failed: %s (%s)", w.ID, parsed.ClientStatus, parsed.ProtocolErrorKind)
+			return results, fmt.Errorf("warmup %q failed: %s (%s)", w.ID, parsed.ClientStatus, parsed.ProtocolErrorKind)
 		}
 	}
 
-	return nil
+	return results, nil
 }
 
 // executeRequest sends one POST without automatic replay and captures exact monotonic offsets.
@@ -507,10 +564,36 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 	row.ActualStartNS = ptrInt64(actualStartNS)
 	row.StartLagNS = ptrInt64(actualStartNS - job.scheduledNS)
 
+	var wroteRequestNS atomic.Int64
+	wroteRequestNS.Store(-1)
+	var responseHeaderNS atomic.Int64
+	responseHeaderNS.Store(-1)
+	var connReused atomic.Int32
+	connReused.Store(-1)
+
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Reused {
+				connReused.Store(1)
+			} else {
+				connReused.Store(0)
+			}
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				wroteRequestNS.CompareAndSwap(-1, max(time.Since(t0).Nanoseconds(), actualStartNS))
+			}
+		},
+		GotFirstResponseByte: func() {
+			responseHeaderNS.CompareAndSwap(-1, max(time.Since(t0).Nanoseconds(), actualStartNS))
+		},
+	}
+	httpReq = httpReq.WithContext(httptrace.WithClientTrace(httpReq.Context(), trace))
+
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		endNS := time.Since(t0).Nanoseconds()
-		row.EndNS = ptrInt64(max(endNS, actualStartNS))
+		applyTraceFields(&row, &wroteRequestNS, &responseHeaderNS, &connReused)
+		row.EndNS = ptrInt64(floorEndNS(time.Since(t0).Nanoseconds(), actualStartNS, row))
 		kind := classifyTransportErr(ctx, err)
 		row.TransportErrorKind = kind
 		switch kind {
@@ -525,6 +608,8 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	applyTraceFields(&row, &wroteRequestNS, &responseHeaderNS, &connReused)
+
 	status := resp.StatusCode
 	row.HTTPStatus = &status
 	row.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey)
@@ -532,8 +617,7 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 
 	if status != http.StatusOK {
 		row.ErrorCode = redactIfSecret(parse.ErrorCode(resp.Body, cfg.Limits.MaxErrorBodyBytes), cfg.APIKey)
-		endNS := time.Since(t0).Nanoseconds()
-		row.EndNS = ptrInt64(max(endNS, actualStartNS))
+		row.EndNS = ptrInt64(floorEndNS(time.Since(t0).Nanoseconds(), actualStartNS, row))
 
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			row.ClientStatus = schema.ClientStatusTimeout
@@ -547,10 +631,15 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 		return row
 	}
 
+	minEventNS := actualStartNS
+	if row.ResponseHeaderNS != nil && *row.ResponseHeaderNS > minEventNS {
+		minEventNS = *row.ResponseHeaderNS
+	}
+
 	var parsed parse.Response
 	if job.req.Stream {
 		parsed = parse.SSEResponse(ctx, resp.Body, cfg.Limits, func() int64 {
-			return max(time.Since(t0).Nanoseconds(), actualStartNS)
+			return max(time.Since(t0).Nanoseconds(), minEventNS)
 		})
 	} else {
 		parsed = parse.JSONResponse(ctx, resp.Body, cfg.Limits)
@@ -560,7 +649,7 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 	if parsed.LastTextNS != nil && endNS < *parsed.LastTextNS {
 		endNS = *parsed.LastTextNS
 	}
-	row.EndNS = ptrInt64(max(endNS, actualStartNS))
+	row.EndNS = ptrInt64(floorEndNS(endNS, actualStartNS, row))
 	row.ClientStatus = parsed.ClientStatus
 	row.ProtocolErrorKind = parsed.ProtocolErrorKind
 	row.TransportErrorKind = parsed.TransportErrorKind
@@ -698,6 +787,148 @@ func updateMax(target *atomic.Int64, value int64) {
 			return
 		}
 	}
+}
+
+func applyTraceFields(row *schema.ResultRow, wroteRequestNS, responseHeaderNS *atomic.Int64, connReused *atomic.Int32) {
+	if v := wroteRequestNS.Load(); v >= 0 {
+		row.WroteRequestNS = ptrInt64(v)
+	}
+	if v := responseHeaderNS.Load(); v >= 0 {
+		row.ResponseHeaderNS = ptrInt64(v)
+	}
+	switch connReused.Load() {
+	case 0:
+		reused := false
+		row.ConnReused = &reused
+	case 1:
+		reused := true
+		row.ConnReused = &reused
+	}
+}
+
+func floorEndNS(endNS, actualStartNS int64, row schema.ResultRow) int64 {
+	if endNS < actualStartNS {
+		endNS = actualStartNS
+	}
+	if row.WroteRequestNS != nil && endNS < *row.WroteRequestNS {
+		endNS = *row.WroteRequestNS
+	}
+	if row.ResponseHeaderNS != nil && endNS < *row.ResponseHeaderNS {
+		endNS = *row.ResponseHeaderNS
+	}
+	return endNS
+}
+
+// resultSink streams rows directly to a sibling temp file when outputDir is set,
+// avoiding unbounded in-memory []ResultRow buffering on long runs.
+type resultSink struct {
+	mu       sync.Mutex
+	file     *os.File
+	tmpName  string
+	bw       *bufio.Writer
+	hasher   hash.Hash
+	enc      *json.Encoder
+	count    int
+	firstErr error
+	rows     []schema.ResultRow
+}
+
+func newResultSink(outputDir string, expectedCount int) (*resultSink, error) {
+	if outputDir == "" {
+		return &resultSink{rows: make([]schema.ResultRow, expectedCount)}, nil
+	}
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create dir %s: %w", outputDir, err)
+	}
+
+	tmp, err := os.CreateTemp(outputDir, ".results-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp results file in %s: %w", outputDir, err)
+	}
+	bw := bufio.NewWriter(tmp)
+	hasher := sha256.New()
+	enc := json.NewEncoder(io.MultiWriter(bw, hasher))
+	enc.SetEscapeHTML(false)
+
+	return &resultSink{
+		file:    tmp,
+		tmpName: tmp.Name(),
+		bw:      bw,
+		hasher:  hasher,
+		enc:     enc,
+	}, nil
+}
+
+func (s *resultSink) record(index int, row schema.ResultRow) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.file == nil {
+		s.rows[index] = row
+		return
+	}
+	if s.firstErr != nil {
+		return
+	}
+	if err := s.enc.Encode(row); err != nil {
+		s.firstErr = fmt.Errorf("stream result row %q: %w", row.ID, err)
+		return
+	}
+	s.count++
+}
+
+func (s *resultSink) finish(finalPath string) (int, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.file == nil {
+		jsonlBytes, err := schema.MarshalJSONL(s.rows)
+		if err != nil {
+			return 0, "", err
+		}
+		return len(s.rows), schema.SHA256Hex(jsonlBytes), nil
+	}
+
+	tmp := s.file
+	tmpName := s.tmpName
+	s.file = nil
+
+	if s.firstErr != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return 0, "", s.firstErr
+	}
+	if err := s.bw.Flush(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return 0, "", fmt.Errorf("flush %s: %w", tmpName, err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return 0, "", fmt.Errorf("close %s: %w", tmpName, err)
+	}
+	if err := os.Chmod(tmpName, 0o644); err != nil {
+		_ = os.Remove(tmpName)
+		return 0, "", fmt.Errorf("chmod %s: %w", tmpName, err)
+	}
+	if err := os.Rename(tmpName, finalPath); err != nil {
+		_ = os.Remove(tmpName)
+		return 0, "", fmt.Errorf("rename %s to %s: %w", tmpName, finalPath, err)
+	}
+
+	return s.count, hex.EncodeToString(s.hasher.Sum(nil)), nil
+}
+
+func (s *resultSink) abort() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.file == nil {
+		return
+	}
+	_ = s.file.Close()
+	_ = os.Remove(s.tmpName)
+	s.file = nil
 }
 
 func ptrInt64(v int64) *int64 { return &v }

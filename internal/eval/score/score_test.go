@@ -439,4 +439,330 @@ func TestScoreRejectsCorruptArtifactsAndMissingStartLag(t *testing.T) {
 			t.Fatalf("expected integrity fail")
 		}
 	})
+
+	t.Run("response_header_ns after first_text_ns fails integrity", func(t *testing.T) {
+		streamProj := proj
+		streamProj.Callers = map[string]schema.CallerSLO{"dev": {TTFTDeadlineMS: 100, E2EDeadlineMS: 500}}
+		streamProj.Requests = []schema.ProjectionRequest{{ID: "r1", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Stream: true}}
+		bad := schema.ResultRow{
+			RunID: "run-a", ID: "r1", Caller: "dev", IntervalID: "i1", Stream: true,
+			ScheduledNS: 0, DispatchNS: int64Ptr(1), ActualStartNS: int64Ptr(2),
+			ResponseHeaderNS: int64Ptr(6 * schema.MSToNS),
+			FirstTextNS:      int64Ptr(5 * schema.MSToNS),
+			LastTextNS:       int64Ptr(8 * schema.MSToNS),
+			EndNS:            int64Ptr(10 * schema.MSToNS),
+			HTTPStatus:       intPtr(200), ClientStatus: schema.ClientStatusOK,
+			SawDone: true, SawNonemptyText: true, FinishReason: "stop",
+		}
+		m, sha := makeManifest([]schema.ResultRow{bad})
+		r := Score(streamProj, m, []schema.ResultRow{bad}, sha)
+		if r.Integrity.Status != VerdictFail {
+			t.Fatalf("expected integrity fail for response_header_ns after first_text_ns")
+		}
+	})
+
+	t.Run("wrote_request_ns before actual_start_ns fails integrity", func(t *testing.T) {
+		bad := validRow
+		bad.ActualStartNS = int64Ptr(5 * schema.MSToNS)
+		bad.WroteRequestNS = int64Ptr(4 * schema.MSToNS)
+		m, sha := makeManifest([]schema.ResultRow{bad})
+		r := Score(proj, m, []schema.ResultRow{bad}, sha)
+		if r.Integrity.Status != VerdictFail {
+			t.Fatalf("expected integrity fail for wrote_request_ns before actual_start_ns")
+		}
+	})
+
+	t.Run("missed_start with trace fields fails integrity", func(t *testing.T) {
+		reused := true
+		bad := schema.ResultRow{
+			RunID: "run-a", ID: "r1", Caller: "dev", IntervalID: "i1", Stream: false,
+			ScheduledNS: 0, ClientStatus: schema.ClientStatusMissedStart,
+			ConnReused: &reused,
+		}
+		m, sha := makeManifest([]schema.ResultRow{bad})
+		r := Score(proj, m, []schema.ResultRow{bad}, sha)
+		if r.Integrity.Status != VerdictFail {
+			t.Fatalf("expected integrity fail for missed_start carrying conn_reused")
+		}
+	})
+}
+
+func float64Ptr(v float64) *float64 { return &v }
+
+func TestScoreV2SlicesTimingsPercentilesAndTokens(t *testing.T) {
+	schedSHA := testSHA("7")
+	proj := schema.Projection{
+		SchemaVersion:      schema.ProjectionSchemaVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
+		ScheduleSHA256:     schedSHA,
+		ExperimentID:       "v2-features",
+		Split:              "fixture",
+		MeasuredWindowMS:   2_000,
+		DrainTimeoutMS:     1_000,
+		MaxStartDelayMS:    10,
+		Intervals:          []schema.Interval{{ID: "i1", StartMS: 0, EndMS: 2_000}},
+		Callers:            map[string]schema.CallerSLO{"dev": {E2EDeadlineMS: 500}},
+		WarmupSHA256:       schema.WarmupDigest(nil),
+		Requests: []schema.ProjectionRequest{
+			{ID: "r1", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Stream: false, Workload: "qa", PrefixID: "p1", PassageGroup: "g1"},
+			{ID: "r2", Caller: "dev", IntervalID: "i1", ArrivalMS: 100, Stream: false, Workload: "qa", PrefixID: "p1"},
+			{ID: "r3", Caller: "dev", IntervalID: "i1", ArrivalMS: 200, Stream: false, Workload: "sum"},
+		},
+	}
+	rows := []schema.ResultRow{
+		{
+			RunID: "run-v2", ID: "r1", Caller: "dev", IntervalID: "i1", Stream: false,
+			Workload: "qa", PrefixID: "p1", PassageGroup: "g1",
+			ScheduledNS: 0, DispatchNS: int64Ptr(0), ActualStartNS: int64Ptr(0),
+			EndNS: int64Ptr(100 * schema.MSToNS), HTTPStatus: intPtr(200),
+			ClientStatus: schema.ClientStatusOK, SawNonemptyText: true, FinishReason: "stop",
+			PromptTokens: int64Ptr(10), CompletionTokens: int64Ptr(20),
+			Timings: &schema.Timings{
+				PromptN: int64Ptr(10), CacheN: int64Ptr(4), PredictedN: int64Ptr(20),
+				PromptMS: float64Ptr(12.5), PredictedMS: float64Ptr(50.0), PredictedPerSecond: float64Ptr(400.0),
+			},
+		},
+		{
+			RunID: "run-v2", ID: "r2", Caller: "dev", IntervalID: "i1", Stream: false,
+			Workload: "qa", PrefixID: "p1",
+			ScheduledNS: 100 * schema.MSToNS, DispatchNS: int64Ptr(100 * schema.MSToNS), ActualStartNS: int64Ptr(100 * schema.MSToNS),
+			EndNS: int64Ptr(700 * schema.MSToNS), HTTPStatus: intPtr(200),
+			ClientStatus: schema.ClientStatusOK, SawNonemptyText: true, FinishReason: "stop",
+			PromptTokens: int64Ptr(10), CompletionTokens: int64Ptr(30),
+			Timings: &schema.Timings{
+				PromptN: int64Ptr(6), CacheN: int64Ptr(2), PredictedN: int64Ptr(30),
+				PromptMS: float64Ptr(7.5), PredictedMS: float64Ptr(100.0), PredictedPerSecond: float64Ptr(300.0),
+			},
+		},
+		{
+			RunID: "run-v2", ID: "r3", Caller: "dev", IntervalID: "i1", Stream: false,
+			Workload:    "sum",
+			ScheduledNS: 200 * schema.MSToNS, DispatchNS: int64Ptr(200 * schema.MSToNS), ActualStartNS: int64Ptr(200 * schema.MSToNS),
+			EndNS: int64Ptr(400 * schema.MSToNS), HTTPStatus: intPtr(200),
+			ClientStatus: schema.ClientStatusOK, SawNonemptyText: true, FinishReason: "length",
+			PromptTokens: int64Ptr(10), CompletionTokens: int64Ptr(50),
+		},
+	}
+
+	sha := testResultsSHA(t, rows)
+	manifest := schema.Manifest{
+		ResultSchemaVersion: schema.ResultSchemaVersion,
+		ScoringRuleVersion:  schema.ScoringRuleVersion,
+		RunID:               "run-v2",
+		ExperimentID:        "v2-features",
+		Split:               "fixture",
+		ScheduleSHA256:      schedSHA,
+		WarmupSHA256:        schema.WarmupDigest(nil),
+		WarmupCompleted:     true,
+		MaxWorkers:          2,
+		PeakActiveWorkers:   1,
+		MeasuredWindowMS:    2_000,
+		DrainTimeoutMS:      1_000,
+		MaxStartDelayMS:     10,
+		ScheduledCount:      3,
+		ResultCount:         3,
+		ResultsSHA256:       sha,
+	}
+
+	report := Score(proj, manifest, rows, sha)
+	if report.Integrity.Status != VerdictPass {
+		t.Fatalf("integrity failed: %v", report.Integrity.Reasons)
+	}
+	if report.Overall.LengthCappedTokens != 50 {
+		t.Fatalf("LengthCappedTokens=%d, want 50", report.Overall.LengthCappedTokens)
+	}
+	if math.Abs(report.Overall.CompleteCompletionTPS-25.0) > 1e-9 {
+		t.Fatalf("CompleteCompletionTPS=%v, want 25.0", report.Overall.CompleteCompletionTPS)
+	}
+	if math.Abs(report.Overall.KnownCompletionTPS-50.0) > 1e-9 {
+		t.Fatalf("KnownCompletionTPS=%v, want 50.0", report.Overall.KnownCompletionTPS)
+	}
+	if report.Overall.Timings == nil || report.Overall.Timings.SampleCount != 2 {
+		t.Fatalf("unexpected Timings: %+v", report.Overall.Timings)
+	}
+	tm := report.Overall.Timings
+	if tm.PromptN != 16 || tm.CacheN != 6 || tm.PredictedN != 50 || math.Abs(tm.PromptMS-20.0) > 1e-9 || math.Abs(tm.PredictedMS-150.0) > 1e-9 || math.Abs(tm.PredictedPerSecond-350.0) > 1e-9 {
+		t.Fatalf("unexpected aggregated Timings: %+v", tm)
+	}
+	if len(report.ByWorkload) != 2 || report.ByWorkload["qa"].Scheduled != 2 || report.ByWorkload["sum"].LengthCapped != 1 {
+		t.Fatalf("unexpected ByWorkload: %+v", report.ByWorkload)
+	}
+	if len(report.ByPrefixID) != 1 || report.ByPrefixID["p1"].Scheduled != 2 {
+		t.Fatalf("unexpected ByPrefixID: %+v", report.ByPrefixID)
+	}
+	if len(report.ByPassageGroup) != 1 || report.ByPassageGroup["g1"].Scheduled != 1 {
+		t.Fatalf("unexpected ByPassageGroup: %+v", report.ByPassageGroup)
+	}
+
+	samples := make([]int64, 100)
+	for i := range samples {
+		samples[i] = int64(i+1) * schema.MSToNS
+	}
+	stats := computeLatencyStats(samples)
+	if stats.P90MS != 90 || stats.P95MS != 95 || stats.P99MS != 99 || stats.MaxMS != 100 {
+		t.Fatalf("unexpected percentiles: %+v", stats)
+	}
+}
+
+func TestScoreRejectsContradictoryWarmupResultsAndNumericOverflow(t *testing.T) {
+	schedSHA := testSHA("d")
+	warmupSHA := testSHA("e")
+	baseProj := schema.Projection{
+		SchemaVersion:      schema.ProjectionSchemaVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
+		ScheduleSHA256:     schedSHA,
+		ExperimentID:       "warmup-numeric",
+		Split:              "fixture",
+		MeasuredWindowMS:   1_000,
+		DrainTimeoutMS:     500,
+		MaxStartDelayMS:    10,
+		Intervals:          []schema.Interval{{ID: "i1", StartMS: 0, EndMS: 1_000}},
+		Callers:            map[string]schema.CallerSLO{"dev": {E2EDeadlineMS: 500}},
+		WarmupCount:        2,
+		WarmupSHA256:       warmupSHA,
+		Requests: []schema.ProjectionRequest{
+			{ID: "r1", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Stream: false},
+			{ID: "r2", Caller: "dev", IntervalID: "i1", ArrivalMS: 100, Stream: false},
+		},
+	}
+	baseRows := []schema.ResultRow{
+		{
+			RunID: "run-w", ID: "r1", Caller: "dev", IntervalID: "i1", Stream: false,
+			ScheduledNS: 0, DispatchNS: int64Ptr(0), ActualStartNS: int64Ptr(0),
+			EndNS: int64Ptr(10 * schema.MSToNS), HTTPStatus: intPtr(200),
+			ClientStatus: schema.ClientStatusOK, SawNonemptyText: true, FinishReason: "stop",
+		},
+		{
+			RunID: "run-w", ID: "r2", Caller: "dev", IntervalID: "i1", Stream: false,
+			ScheduledNS: 100 * schema.MSToNS, DispatchNS: int64Ptr(100 * schema.MSToNS), ActualStartNS: int64Ptr(100 * schema.MSToNS),
+			EndNS: int64Ptr(110 * schema.MSToNS), HTTPStatus: intPtr(200),
+			ClientStatus: schema.ClientStatusOK, SawNonemptyText: true, FinishReason: "stop",
+		},
+	}
+	makeManifest := func(rows []schema.ResultRow) (schema.Manifest, string) {
+		sha := testResultsSHA(t, rows)
+		return schema.Manifest{
+			ResultSchemaVersion: schema.ResultSchemaVersion,
+			ScoringRuleVersion:  schema.ScoringRuleVersion,
+			RunID:               "run-w",
+			ExperimentID:        "warmup-numeric",
+			Split:               "fixture",
+			ScheduleSHA256:      schedSHA,
+			WarmupCount:         2,
+			WarmupSHA256:        warmupSHA,
+			WarmupCompleted:     true,
+			WarmupResults: []schema.WarmupResult{
+				{ID: "w1", Caller: "dev", HTTPStatus: intPtr(200), ClientStatus: schema.ClientStatusOK},
+				{ID: "w2", Caller: "dev", HTTPStatus: intPtr(200), ClientStatus: schema.ClientStatusOK},
+			},
+			MaxWorkers:        2,
+			PeakActiveWorkers: 1,
+			MeasuredWindowMS:  1_000,
+			DrainTimeoutMS:    500,
+			MaxStartDelayMS:   10,
+			ScheduledCount:    len(rows),
+			ResultCount:       len(rows),
+			ResultsSHA256:     sha,
+		}, sha
+	}
+
+	t.Run("valid completed warmup results pass integrity", func(t *testing.T) {
+		m, sha := makeManifest(baseRows)
+		r := Score(baseProj, m, baseRows, sha)
+		if r.Integrity.Status != VerdictPass {
+			t.Fatalf("expected integrity pass, got %v", r.Integrity.Reasons)
+		}
+	})
+
+	t.Run("partial warmup results allowed when warmup_completed is false", func(t *testing.T) {
+		m, sha := makeManifest(baseRows)
+		m.WarmupCompleted = false
+		m.WarmupResults = []schema.WarmupResult{
+			{ID: "w1", Caller: "dev", HTTPStatus: intPtr(503), ClientStatus: schema.ClientStatusHTTPError},
+		}
+		r := Score(baseProj, m, baseRows, sha)
+		if r.Integrity.Status != VerdictPass {
+			t.Fatalf("expected integrity pass for partial failed warmup, got %v", r.Integrity.Reasons)
+		}
+		if r.GeneratorValidity.Status != VerdictInvalid {
+			t.Fatalf("expected generator invalid when warmup did not complete")
+		}
+	})
+
+	t.Run("http 503 with warmup_completed true fails integrity", func(t *testing.T) {
+		m, sha := makeManifest(baseRows)
+		m.WarmupResults[1] = schema.WarmupResult{
+			ID: "w2", Caller: "dev", HTTPStatus: intPtr(503), ClientStatus: schema.ClientStatusHTTPError,
+		}
+		r := Score(baseProj, m, baseRows, sha)
+		if r.Integrity.Status != VerdictFail {
+			t.Fatalf("expected integrity fail for HTTP 503 with warmup_completed=true")
+		}
+	})
+
+	t.Run("wrong warmup count with warmup_completed true fails integrity", func(t *testing.T) {
+		m, sha := makeManifest(baseRows)
+		m.WarmupResults = m.WarmupResults[:1]
+		r := Score(baseProj, m, baseRows, sha)
+		if r.Integrity.Status != VerdictFail {
+			t.Fatalf("expected integrity fail for wrong warmup_results count")
+		}
+	})
+
+	t.Run("duplicate warmup ids fail integrity", func(t *testing.T) {
+		m, sha := makeManifest(baseRows)
+		m.WarmupResults[1].ID = "w1"
+		r := Score(baseProj, m, baseRows, sha)
+		if r.Integrity.Status != VerdictFail {
+			t.Fatalf("expected integrity fail for duplicate warmup ids")
+		}
+	})
+
+	t.Run("int64 overflow in token totals fails integrity", func(t *testing.T) {
+		rows := []schema.ResultRow{baseRows[0], baseRows[1]}
+		rows[0].PromptTokens = int64Ptr(math.MaxInt64)
+		rows[1].PromptTokens = int64Ptr(1)
+		m, sha := makeManifest(rows)
+		r := Score(baseProj, m, rows, sha)
+		if r.Integrity.Status != VerdictFail {
+			t.Fatalf("expected integrity fail for prompt_tokens overflow")
+		}
+	})
+
+	t.Run("int64 overflow in timings.prompt_n fails integrity", func(t *testing.T) {
+		rows := []schema.ResultRow{baseRows[0], baseRows[1]}
+		rows[0].Timings = &schema.Timings{PromptN: int64Ptr(math.MaxInt64)}
+		rows[1].Timings = &schema.Timings{PromptN: int64Ptr(1)}
+		m, sha := makeManifest(rows)
+		r := Score(baseProj, m, rows, sha)
+		if r.Integrity.Status != VerdictFail {
+			t.Fatalf("expected integrity fail for timings.prompt_n overflow")
+		}
+	})
+
+	t.Run("non-finite float in timings fails integrity", func(t *testing.T) {
+		rows := []schema.ResultRow{baseRows[0], baseRows[1]}
+		rows[0].Timings = &schema.Timings{PromptMS: float64Ptr(math.MaxFloat64)}
+		rows[1].Timings = &schema.Timings{PromptMS: float64Ptr(math.MaxFloat64)}
+		m, sha := makeManifest(rows)
+		r := Score(baseProj, m, rows, sha)
+		if r.Integrity.Status != VerdictFail {
+			t.Fatalf("expected integrity fail for overflowing timings.prompt_ms")
+		}
+	})
+
+	t.Run("nan and inf in timings fail row validation", func(t *testing.T) {
+		nanVal := math.NaN()
+		infVal := math.Inf(1)
+		reasons := validateRowConsistency("run-w", 1_500*schema.MSToNS, schema.ResultRow{
+			RunID: "run-w", ID: "r1", Caller: "dev", IntervalID: "i1", Stream: false,
+			ScheduledNS: 0, DispatchNS: int64Ptr(0), ActualStartNS: int64Ptr(0),
+			EndNS: int64Ptr(10 * schema.MSToNS), HTTPStatus: intPtr(200),
+			ClientStatus: schema.ClientStatusOK,
+			Timings:      &schema.Timings{PromptMS: &nanVal, PredictedMS: &infVal},
+		}, baseProj.Requests[0])
+		if len(reasons) < 2 {
+			t.Fatalf("expected NaN and Inf validation errors, got %v", reasons)
+		}
+	})
 }

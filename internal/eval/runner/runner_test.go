@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -168,7 +169,7 @@ func TestRunRedactsEchoedAPIKeyMetadata(t *testing.T) {
 	}
 
 	outDir := t.TempDir()
-	res, err := Run(context.Background(), sched, testSHA("e"), RunConfig{
+	_, err := Run(context.Background(), sched, testSHA("e"), RunConfig{
 		TargetURL:  srv.URL,
 		APIKey:     secretKey,
 		MaxWorkers: 1,
@@ -177,11 +178,19 @@ func TestRunRedactsEchoedAPIKeyMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run failed: %v", err)
 	}
-	if res.Rows[0].RequestID != "" || res.Rows[0].RetryAfter != "" || res.Rows[0].ErrorCode != "" {
-		t.Fatalf("expected echoed API key metadata stripped on 429, got %+v", res.Rows[0])
+	rows, _, err := schema.LoadResults(filepath.Join(outDir, "results.jsonl"))
+	if err != nil {
+		t.Fatalf("LoadResults: %v", err)
 	}
-	if res.Rows[1].RequestID != "" || res.Rows[1].RetryAfter != "" || res.Rows[1].FinishReason != "" {
-		t.Fatalf("expected echoed API key metadata stripped on 200, got %+v", res.Rows[1])
+	byID := make(map[string]schema.ResultRow, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	if byID["r1"].RequestID != "" || byID["r1"].RetryAfter != "" || byID["r1"].ErrorCode != "" {
+		t.Fatalf("expected echoed API key metadata stripped on 429, got %+v", byID["r1"])
+	}
+	if byID["r2"].RequestID != "" || byID["r2"].RetryAfter != "" || byID["r2"].FinishReason != "" {
+		t.Fatalf("expected echoed API key metadata stripped on 200, got %+v", byID["r2"])
 	}
 	for _, name := range []string{"manifest.json", "results.jsonl"} {
 		data, err := os.ReadFile(filepath.Join(outDir, name))
@@ -498,4 +507,112 @@ func TestRunDoesNotReplayPostOnDrop(t *testing.T) {
 	if res.Rows[1].ClientStatus != schema.ClientStatusTransportError {
 		t.Fatalf("expected transport_error on dropped connection, got %+v", res.Rows[1])
 	}
+	if res.Rows[0].ConnReused == nil || *res.Rows[0].ConnReused {
+		t.Fatalf("expected first request conn_reused=false, got %v", res.Rows[0].ConnReused)
+	}
+	if res.Rows[0].WroteRequestNS == nil || res.Rows[0].ResponseHeaderNS == nil {
+		t.Fatalf("expected httptrace timestamps captured on first request: %+v", res.Rows[0])
+	}
+}
+
+func TestResultSinkFailuresCleanUpAndPreserveExisting(t *testing.T) {
+	assertNoTempFiles := func(t *testing.T, dir string) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("ReadDir %s: %v", dir, err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".results-") {
+				t.Fatalf("temp file leaked: %s", entry.Name())
+			}
+		}
+	}
+
+	assertExistingPreserved := func(t *testing.T, path string, want []byte) {
+		t.Helper()
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read existing %s: %v", path, err)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("existing %s modified: got %q, want %q", path, got, want)
+		}
+	}
+
+	t.Run("encode failure cleans up temp file and preserves results.jsonl", func(t *testing.T) {
+		dir := t.TempDir()
+		finalPath := filepath.Join(dir, "results.jsonl")
+		existing := []byte("{\"id\":\"existing\"}\n")
+		if err := os.WriteFile(finalPath, existing, 0o644); err != nil {
+			t.Fatalf("write existing: %v", err)
+		}
+
+		sink, err := newResultSink(dir, 1)
+		if err != nil {
+			t.Fatalf("newResultSink: %v", err)
+		}
+
+		badVal := math.NaN()
+		sink.record(0, schema.ResultRow{
+			ID:      "r-nan",
+			Timings: &schema.Timings{PromptMS: &badVal},
+		})
+
+		if _, _, err := sink.finish(finalPath); err == nil {
+			t.Fatalf("expected encode failure from finish")
+		}
+		assertNoTempFiles(t, dir)
+		assertExistingPreserved(t, finalPath, existing)
+	})
+
+	t.Run("flush failure cleans up temp file and preserves results.jsonl", func(t *testing.T) {
+		dir := t.TempDir()
+		finalPath := filepath.Join(dir, "results.jsonl")
+		existing := []byte("{\"id\":\"existing\"}\n")
+		if err := os.WriteFile(finalPath, existing, 0o644); err != nil {
+			t.Fatalf("write existing: %v", err)
+		}
+
+		sink, err := newResultSink(dir, 1)
+		if err != nil {
+			t.Fatalf("newResultSink: %v", err)
+		}
+
+		sink.record(0, schema.ResultRow{ID: "r-ok", ClientStatus: schema.ClientStatusOK})
+		// Close the underlying fd so bufio.Writer.Flush fails on commit.
+		if err := sink.file.Close(); err != nil {
+			t.Fatalf("close temp file: %v", err)
+		}
+
+		if _, _, err := sink.finish(finalPath); err == nil {
+			t.Fatalf("expected flush failure from finish")
+		}
+		assertNoTempFiles(t, dir)
+		assertExistingPreserved(t, finalPath, existing)
+	})
+
+	t.Run("rename failure cleans up temp file and preserves destination", func(t *testing.T) {
+		dir := t.TempDir()
+		finalPath := filepath.Join(dir, "results.jsonl")
+		if err := os.Mkdir(finalPath, 0o755); err != nil {
+			t.Fatalf("mkdir destination: %v", err)
+		}
+		sentinel := filepath.Join(finalPath, "keep.txt")
+		if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
+			t.Fatalf("write sentinel: %v", err)
+		}
+
+		sink, err := newResultSink(dir, 1)
+		if err != nil {
+			t.Fatalf("newResultSink: %v", err)
+		}
+
+		sink.record(0, schema.ResultRow{ID: "r-ok", ClientStatus: schema.ClientStatusOK})
+		if _, _, err := sink.finish(finalPath); err == nil {
+			t.Fatalf("expected rename failure from finish")
+		}
+		assertNoTempFiles(t, dir)
+		assertExistingPreserved(t, sentinel, []byte("keep"))
+	})
 }

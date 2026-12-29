@@ -3,6 +3,7 @@ package score
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -53,8 +54,22 @@ type Verdict struct {
 type LatencyStats struct {
 	Count    int     `json:"count"`
 	MedianMS float64 `json:"median_ms"`
+	P90MS    float64 `json:"p90_ms"`
+	P95MS    float64 `json:"p95_ms"`
 	P99MS    float64 `json:"p99_ms"`
 	MaxMS    float64 `json:"max_ms"`
+}
+
+// TimingsSummary aggregates engine-reported timing fields across rows that included timings.
+type TimingsSummary struct {
+	SampleCount        int     `json:"sample_count"`
+	PromptN            int64   `json:"prompt_n"`
+	CacheN             int64   `json:"cache_n"`
+	PredictedN         int64   `json:"predicted_n"`
+	PromptMS           float64 `json:"prompt_ms"`
+	PredictedMS        float64 `json:"predicted_ms"`
+	PredictedPerSecond float64 `json:"predicted_per_second"`
+	PredictedPPSCount  int     `json:"predicted_per_second_count,omitempty"`
 }
 
 // SummaryBucket holds exact outcome counts and timing distributions for one slice of requests.
@@ -82,8 +97,11 @@ type SummaryBucket struct {
 	ErrorCodes             map[string]int          `json:"error_codes,omitempty"`
 	KnownPromptTokens      int64                   `json:"known_prompt_tokens"`
 	KnownCompletionTokens  int64                   `json:"known_completion_tokens"`
+	LengthCappedTokens     int64                   `json:"length_capped_tokens"`
 	UnknownUsageCount      int                     `json:"unknown_usage_count"`
 	KnownCompletionTPS     float64                 `json:"known_completion_tps"`
+	CompleteCompletionTPS  float64                 `json:"complete_completion_tps"`
+	Timings                *TimingsSummary         `json:"timings,omitempty"`
 	StartDelayMS           LatencyStats            `json:"start_delay_ms"`
 	TTFTMS                 LatencyStats            `json:"ttft_ms"`
 	E2EMS                  LatencyStats            `json:"e2e_ms"`
@@ -91,7 +109,7 @@ type SummaryBucket struct {
 	RejectionLatencyByCode map[string]LatencyStats `json:"rejection_latency_by_code,omitempty"`
 }
 
-// Report contains the three independent verdicts and whole-run, per-caller, and per-interval scores.
+// Report contains the three independent verdicts and whole-run and sliced scores.
 type Report struct {
 	ScoringRuleVersion int                      `json:"scoring_rule_version"`
 	RunID              string                   `json:"run_id"`
@@ -106,6 +124,9 @@ type Report struct {
 	Overall            SummaryBucket            `json:"overall"`
 	ByCaller           map[string]SummaryBucket `json:"by_caller"`
 	ByInterval         map[string]SummaryBucket `json:"by_interval"`
+	ByWorkload         map[string]SummaryBucket `json:"by_workload,omitempty"`
+	ByPrefixID         map[string]SummaryBucket `json:"by_prefix_id,omitempty"`
+	ByPassageGroup     map[string]SummaryBucket `json:"by_passage_group,omitempty"`
 }
 
 // Score validates saved artifacts offline and computes the three independent verdicts.
@@ -143,15 +164,19 @@ func Score(proj schema.Projection, manifest schema.Manifest, rows []schema.Resul
 		expected[req.ID] = req
 	}
 
-	overall := newAccumulator(float64(proj.MeasuredWindowMS) / 1000.0)
+	windowSeconds := float64(proj.MeasuredWindowMS) / 1000.0
+	overall := newAccumulator(windowSeconds)
 	byCaller := make(map[string]*bucketAccumulator, len(proj.Callers))
 	for caller := range proj.Callers {
-		byCaller[caller] = newAccumulator(float64(proj.MeasuredWindowMS) / 1000.0)
+		byCaller[caller] = newAccumulator(windowSeconds)
 	}
 	byInterval := make(map[string]*bucketAccumulator, len(proj.Intervals))
 	for _, iv := range proj.Intervals {
 		byInterval[iv.ID] = newAccumulator(float64(iv.EndMS-iv.StartMS) / 1000.0)
 	}
+	byWorkload := make(map[string]*bucketAccumulator)
+	byPrefixID := make(map[string]*bucketAccumulator)
+	byPassageGroup := make(map[string]*bucketAccumulator)
 
 	maxStartDelayNS := proj.MaxStartDelayMS * schema.MSToNS
 	var lateStarts int
@@ -176,6 +201,9 @@ func Score(proj schema.Projection, manifest schema.Manifest, rows []schema.Resul
 		overall.add(row, outcome)
 		byCaller[req.Caller].add(row, outcome)
 		byInterval[req.IntervalID].add(row, outcome)
+		addLabeled(byWorkload, req.Workload, windowSeconds, row, outcome)
+		addLabeled(byPrefixID, req.PrefixID, windowSeconds, row, outcome)
+		addLabeled(byPassageGroup, req.PassageGroup, windowSeconds, row, outcome)
 	}
 
 	report.Overall = overall.finalize()
@@ -185,7 +213,25 @@ func Score(proj schema.Projection, manifest schema.Manifest, rows []schema.Resul
 	for id, acc := range byInterval {
 		report.ByInterval[id] = acc.finalize()
 	}
+	report.ByWorkload = finalizeSliceMap(byWorkload)
+	report.ByPrefixID = finalizeSliceMap(byPrefixID)
+	report.ByPassageGroup = finalizeSliceMap(byPassageGroup)
 
+	if len(overall.overflowReasons) > 0 {
+		report.Integrity = Verdict{
+			Status:  VerdictFail,
+			Reasons: overall.overflowReasons,
+		}
+		report.GeneratorValidity = Verdict{
+			Status:  VerdictInvalid,
+			Reasons: []string{"artifact integrity failed"},
+		}
+		report.Acceptance = Verdict{
+			Status:  VerdictFail,
+			Reasons: []string{"artifact integrity failed"},
+		}
+		return report
+	}
 	if !verifyBucketTotal(report.Overall) {
 		report.Integrity = Verdict{
 			Status:  VerdictFail,
@@ -269,23 +315,24 @@ func FormatReportText(report Report) string {
 		report.Overall.WindowSeconds, report.Overall.Scheduled)
 	writeBucket(&b, "  ", report.Overall)
 
-	if len(report.ByCaller) > 0 {
-		b.WriteString("\nBy caller:\n")
-		for _, caller := range slices.Sorted(maps.Keys(report.ByCaller)) {
-			fmt.Fprintf(&b, "  [%s]\n", caller)
-			writeBucket(&b, "    ", report.ByCaller[caller])
-		}
-	}
-
-	if len(report.ByInterval) > 0 {
-		b.WriteString("\nBy interval:\n")
-		for _, id := range slices.Sorted(maps.Keys(report.ByInterval)) {
-			fmt.Fprintf(&b, "  [%s]\n", id)
-			writeBucket(&b, "    ", report.ByInterval[id])
-		}
-	}
+	writeSliceSection(&b, "By caller", report.ByCaller)
+	writeSliceSection(&b, "By interval", report.ByInterval)
+	writeSliceSection(&b, "By workload", report.ByWorkload)
+	writeSliceSection(&b, "By prefix_id", report.ByPrefixID)
+	writeSliceSection(&b, "By passage_group", report.ByPassageGroup)
 
 	return b.String()
+}
+
+func writeSliceSection(b *strings.Builder, title string, buckets map[string]SummaryBucket) {
+	if len(buckets) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n%s:\n", title)
+	for _, key := range slices.Sorted(maps.Keys(buckets)) {
+		fmt.Fprintf(b, "  [%s]\n", key)
+		writeBucket(b, "    ", buckets[key])
+	}
 }
 
 func formatVerdict(v Verdict) string {
@@ -308,16 +355,16 @@ func writeBucket(b *strings.Builder, indent string, s SummaryBucket) {
 	fmt.Fprintf(b, "%srejected_429=%d rejected_503=%d other_http=%d timeout=%d canceled=%d missed_start=%d\n",
 		indent, s.Rejected429, s.Rejected503, s.OtherHTTPError, s.Timeout, s.Canceled, s.MissedStart)
 	if s.TTFTMS.Count > 0 {
-		fmt.Fprintf(b, "%sttft_ms: n=%d median=%.2f p99=%.2f max=%.2f\n",
-			indent, s.TTFTMS.Count, s.TTFTMS.MedianMS, s.TTFTMS.P99MS, s.TTFTMS.MaxMS)
+		fmt.Fprintf(b, "%sttft_ms: n=%d median=%.2f p90=%.2f p95=%.2f p99=%.2f max=%.2f\n",
+			indent, s.TTFTMS.Count, s.TTFTMS.MedianMS, s.TTFTMS.P90MS, s.TTFTMS.P95MS, s.TTFTMS.P99MS, s.TTFTMS.MaxMS)
 	}
 	if s.E2EMS.Count > 0 {
-		fmt.Fprintf(b, "%se2e_ms: n=%d median=%.2f p99=%.2f max=%.2f\n",
-			indent, s.E2EMS.Count, s.E2EMS.MedianMS, s.E2EMS.P99MS, s.E2EMS.MaxMS)
+		fmt.Fprintf(b, "%se2e_ms: n=%d median=%.2f p90=%.2f p95=%.2f p99=%.2f max=%.2f\n",
+			indent, s.E2EMS.Count, s.E2EMS.MedianMS, s.E2EMS.P90MS, s.E2EMS.P95MS, s.E2EMS.P99MS, s.E2EMS.MaxMS)
 	}
 	if s.StartDelayMS.Count > 0 {
-		fmt.Fprintf(b, "%sstart_delay_ms: n=%d median=%.2f p99=%.2f max=%.2f\n",
-			indent, s.StartDelayMS.Count, s.StartDelayMS.MedianMS, s.StartDelayMS.P99MS, s.StartDelayMS.MaxMS)
+		fmt.Fprintf(b, "%sstart_delay_ms: n=%d median=%.2f p90=%.2f p95=%.2f p99=%.2f max=%.2f\n",
+			indent, s.StartDelayMS.Count, s.StartDelayMS.MedianMS, s.StartDelayMS.P90MS, s.StartDelayMS.P95MS, s.StartDelayMS.P99MS, s.StartDelayMS.MaxMS)
 	}
 	if len(s.Rejected429ByCode) > 0 {
 		fmt.Fprintf(b, "%s429_codes: %v\n", indent, s.Rejected429ByCode)
@@ -328,8 +375,12 @@ func writeBucket(b *strings.Builder, indent string, s SummaryBucket) {
 	if len(s.MissedStartByReason) > 0 {
 		fmt.Fprintf(b, "%smissed_start_reasons: %v\n", indent, s.MissedStartByReason)
 	}
-	fmt.Fprintf(b, "%susage: prompt_tokens=%d completion_tokens=%d unknown_usage=%d completion_tps=%.2f\n",
-		indent, s.KnownPromptTokens, s.KnownCompletionTokens, s.UnknownUsageCount, s.KnownCompletionTPS)
+	fmt.Fprintf(b, "%susage: prompt_tokens=%d completion_tokens=%d length_capped_tokens=%d unknown_usage=%d completion_tps=%.2f complete_tps=%.2f\n",
+		indent, s.KnownPromptTokens, s.KnownCompletionTokens, s.LengthCappedTokens, s.UnknownUsageCount, s.KnownCompletionTPS, s.CompleteCompletionTPS)
+	if s.Timings != nil {
+		fmt.Fprintf(b, "%stimings: n=%d prompt_n=%d cache_n=%d predicted_n=%d prompt_ms=%.2f predicted_ms=%.2f predicted_tps=%.2f\n",
+			indent, s.Timings.SampleCount, s.Timings.PromptN, s.Timings.CacheN, s.Timings.PredictedN, s.Timings.PromptMS, s.Timings.PredictedMS, s.Timings.PredictedPerSecond)
+	}
 }
 
 func validateArtifactIntegrity(proj schema.Projection, manifest schema.Manifest, rows []schema.ResultRow, resultsSHA256 string) []string {
@@ -374,6 +425,7 @@ func validateArtifactIntegrity(proj schema.Projection, manifest schema.Manifest,
 	if manifest.WarmupCount != proj.WarmupCount || !schema.IsValidSHA256(manifest.WarmupSHA256) || manifest.WarmupSHA256 != proj.WarmupSHA256 {
 		reasons = append(reasons, "manifest warmup metadata does not match projection")
 	}
+	reasons = append(reasons, validateWarmupResults(manifest)...)
 	if manifest.MaxWorkers <= 0 {
 		reasons = append(reasons, "manifest max_workers must be positive")
 	}
@@ -464,7 +516,16 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row schem
 	}
 
 	if row.ClientStatus == schema.ClientStatusMissedStart {
-		if row.DispatchNS != nil || row.ActualStartNS != nil || row.FirstTextNS != nil || row.LastTextNS != nil || row.EndNS != nil || row.HTTPStatus != nil {
+		hasUnexpectedFields := row.DispatchNS != nil ||
+			row.ActualStartNS != nil ||
+			row.WroteRequestNS != nil ||
+			row.ResponseHeaderNS != nil ||
+			row.ConnReused != nil ||
+			row.FirstTextNS != nil ||
+			row.LastTextNS != nil ||
+			row.EndNS != nil ||
+			row.HTTPStatus != nil
+		if hasUnexpectedFields {
 			reasons = append(reasons, fmt.Sprintf("row %q missed_start must not carry dispatch/response fields", row.ID))
 		}
 	} else {
@@ -496,6 +557,31 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row schem
 		}
 		if row.StartLagNS != nil && *row.StartLagNS != *row.ActualStartNS-row.ScheduledNS {
 			reasons = append(reasons, fmt.Sprintf("row %q start_lag_ns mismatch", row.ID))
+		}
+	}
+	if row.WroteRequestNS != nil {
+		if *row.WroteRequestNS < row.ScheduledNS {
+			reasons = append(reasons, fmt.Sprintf("row %q wrote_request_ns before scheduled_ns", row.ID))
+		}
+		if row.ActualStartNS != nil && *row.WroteRequestNS < *row.ActualStartNS {
+			reasons = append(reasons, fmt.Sprintf("row %q wrote_request_ns before actual_start_ns", row.ID))
+		}
+		if row.EndNS != nil && *row.WroteRequestNS > *row.EndNS {
+			reasons = append(reasons, fmt.Sprintf("row %q wrote_request_ns after end_ns", row.ID))
+		}
+	}
+	if row.ResponseHeaderNS != nil {
+		if *row.ResponseHeaderNS < row.ScheduledNS {
+			reasons = append(reasons, fmt.Sprintf("row %q response_header_ns before scheduled_ns", row.ID))
+		}
+		if row.ActualStartNS != nil && *row.ResponseHeaderNS < *row.ActualStartNS {
+			reasons = append(reasons, fmt.Sprintf("row %q response_header_ns before actual_start_ns", row.ID))
+		}
+		if row.FirstTextNS != nil && *row.ResponseHeaderNS > *row.FirstTextNS {
+			reasons = append(reasons, fmt.Sprintf("row %q response_header_ns after first_text_ns", row.ID))
+		}
+		if row.EndNS != nil && *row.ResponseHeaderNS > *row.EndNS {
+			reasons = append(reasons, fmt.Sprintf("row %q response_header_ns after end_ns", row.ID))
 		}
 	}
 	if row.EndNS != nil {
@@ -543,12 +629,82 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row schem
 		if row.Timings.PredictedN != nil && *row.Timings.PredictedN < 0 {
 			reasons = append(reasons, fmt.Sprintf("row %q has negative timings.predicted_n", row.ID))
 		}
+		if row.Timings.PromptMS != nil && !isFiniteNonNegative(*row.Timings.PromptMS) {
+			reasons = append(reasons, fmt.Sprintf("row %q has invalid timings.prompt_ms", row.ID))
+		}
+		if row.Timings.PredictedMS != nil && !isFiniteNonNegative(*row.Timings.PredictedMS) {
+			reasons = append(reasons, fmt.Sprintf("row %q has invalid timings.predicted_ms", row.ID))
+		}
+		if row.Timings.PredictedPerSecond != nil && !isFiniteNonNegative(*row.Timings.PredictedPerSecond) {
+			reasons = append(reasons, fmt.Sprintf("row %q has invalid timings.predicted_per_second", row.ID))
+		}
 	}
 	if row.ResponseBytes < 0 {
 		reasons = append(reasons, fmt.Sprintf("row %q has negative response_bytes", row.ID))
 	}
 
 	return reasons
+}
+
+func validateWarmupResults(manifest schema.Manifest) []string {
+	var reasons []string
+
+	if manifest.WarmupCompleted {
+		if len(manifest.WarmupResults) != manifest.WarmupCount {
+			reasons = append(reasons, fmt.Sprintf("manifest warmup_results count=%d does not match warmup_count=%d when warmup_completed=true",
+				len(manifest.WarmupResults), manifest.WarmupCount))
+		}
+	} else if len(manifest.WarmupResults) > manifest.WarmupCount {
+		reasons = append(reasons, fmt.Sprintf("manifest warmup_results count=%d exceeds warmup_count=%d",
+			len(manifest.WarmupResults), manifest.WarmupCount))
+	}
+
+	seen := make(map[string]struct{}, len(manifest.WarmupResults))
+	for i, w := range manifest.WarmupResults {
+		if strings.TrimSpace(w.ID) == "" {
+			reasons = append(reasons, fmt.Sprintf("warmup_results[%d] has empty id", i))
+			continue
+		}
+		if _, dup := seen[w.ID]; dup {
+			reasons = append(reasons, fmt.Sprintf("duplicate warmup result id %q", w.ID))
+			continue
+		}
+		seen[w.ID] = struct{}{}
+
+		if !isKnownClientStatus(w.ClientStatus) {
+			reasons = append(reasons, fmt.Sprintf("warmup result %q has unknown client_status=%q", w.ID, w.ClientStatus))
+			continue
+		}
+		if manifest.WarmupCompleted {
+			if w.ClientStatus != schema.ClientStatusOK {
+				reasons = append(reasons, fmt.Sprintf("warmup result %q has non-ok client_status=%q with warmup_completed=true", w.ID, w.ClientStatus))
+			}
+			if w.HTTPStatus == nil || *w.HTTPStatus != 200 {
+				reasons = append(reasons, fmt.Sprintf("warmup result %q requires http_status=200 with warmup_completed=true", w.ID))
+			}
+		}
+	}
+
+	return reasons
+}
+
+func isFiniteNonNegative(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+}
+
+func addNonNegativeInt64(a, b int64) (int64, bool) {
+	if a > math.MaxInt64-b {
+		return 0, false
+	}
+	return a + b, true
+}
+
+func addFiniteFloat64(a, b float64) (float64, bool) {
+	sum := a + b
+	if math.IsNaN(sum) || math.IsInf(sum, 0) {
+		return 0, false
+	}
+	return sum, true
 }
 
 func isKnownClientStatus(status string) bool {
@@ -654,13 +810,40 @@ func classify503Category(code string) string {
 }
 
 type bucketAccumulator struct {
-	windowSeconds float64
-	bucket        SummaryBucket
-	startDelayNS  []int64
-	ttftNS        []int64
-	e2eNS         []int64
-	maxGapNS      []int64
-	rejectNS      map[string][]int64
+	windowSeconds            float64
+	bucket                   SummaryBucket
+	completeCompletionTokens int64
+	timings                  TimingsSummary
+	predictedPPSSum          float64
+	startDelayNS             []int64
+	ttftNS                   []int64
+	e2eNS                    []int64
+	maxGapNS                 []int64
+	rejectNS                 map[string][]int64
+	overflowReasons          []string
+}
+
+func addLabeled(dst map[string]*bucketAccumulator, label string, windowSeconds float64, row schema.ResultRow, outcome string) {
+	if label == "" {
+		return
+	}
+	acc, ok := dst[label]
+	if !ok {
+		acc = newAccumulator(windowSeconds)
+		dst[label] = acc
+	}
+	acc.add(row, outcome)
+}
+
+func finalizeSliceMap(src map[string]*bucketAccumulator) map[string]SummaryBucket {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]SummaryBucket, len(src))
+	for label, acc := range src {
+		out[label] = acc.finalize()
+	}
+	return out
 }
 
 func newAccumulator(windowSeconds float64) *bucketAccumulator {
@@ -736,6 +919,9 @@ func (a *bucketAccumulator) add(row schema.ResultRow, outcome string) {
 
 	if outcome == OutcomeOnTime || outcome == OutcomeLate {
 		a.bucket.Complete++
+		if row.CompletionTokens != nil {
+			a.addInt64(&a.completeCompletionTokens, *row.CompletionTokens, row.ID, "complete_completion_tokens")
+		}
 		if row.EndNS != nil {
 			a.e2eNS = append(a.e2eNS, *row.EndNS-row.ScheduledNS)
 		}
@@ -747,15 +933,60 @@ func (a *bucketAccumulator) add(row schema.ResultRow, outcome string) {
 		}
 	}
 
+	if outcome == OutcomeLengthCapped && row.CompletionTokens != nil {
+		a.addInt64(&a.bucket.LengthCappedTokens, *row.CompletionTokens, row.ID, "length_capped_tokens")
+	}
+
 	if row.PromptTokens != nil {
-		a.bucket.KnownPromptTokens += *row.PromptTokens
+		a.addInt64(&a.bucket.KnownPromptTokens, *row.PromptTokens, row.ID, "prompt_tokens")
 	}
 	if row.CompletionTokens != nil {
-		a.bucket.KnownCompletionTokens += *row.CompletionTokens
+		a.addInt64(&a.bucket.KnownCompletionTokens, *row.CompletionTokens, row.ID, "completion_tokens")
 	}
 	if row.ClientStatus != schema.ClientStatusMissedStart && (row.PromptTokens == nil || row.CompletionTokens == nil) {
 		a.bucket.UnknownUsageCount++
 	}
+
+	if row.Timings != nil {
+		a.timings.SampleCount++
+		if row.Timings.PromptN != nil {
+			a.addInt64(&a.timings.PromptN, *row.Timings.PromptN, row.ID, "timings.prompt_n")
+		}
+		if row.Timings.CacheN != nil {
+			a.addInt64(&a.timings.CacheN, *row.Timings.CacheN, row.ID, "timings.cache_n")
+		}
+		if row.Timings.PredictedN != nil {
+			a.addInt64(&a.timings.PredictedN, *row.Timings.PredictedN, row.ID, "timings.predicted_n")
+		}
+		if row.Timings.PromptMS != nil {
+			a.addFloat64(&a.timings.PromptMS, *row.Timings.PromptMS, row.ID, "timings.prompt_ms")
+		}
+		if row.Timings.PredictedMS != nil {
+			a.addFloat64(&a.timings.PredictedMS, *row.Timings.PredictedMS, row.ID, "timings.predicted_ms")
+		}
+		if row.Timings.PredictedPerSecond != nil {
+			a.addFloat64(&a.predictedPPSSum, *row.Timings.PredictedPerSecond, row.ID, "timings.predicted_per_second")
+			a.timings.PredictedPPSCount++
+		}
+	}
+}
+
+func (a *bucketAccumulator) addInt64(dst *int64, delta int64, rowID, field string) {
+	sum, ok := addNonNegativeInt64(*dst, delta)
+	if !ok {
+		a.overflowReasons = append(a.overflowReasons, fmt.Sprintf("row %q overflows %s total", rowID, field))
+		return
+	}
+	*dst = sum
+}
+
+func (a *bucketAccumulator) addFloat64(dst *float64, delta float64, rowID, field string) {
+	sum, ok := addFiniteFloat64(*dst, delta)
+	if !ok {
+		a.overflowReasons = append(a.overflowReasons, fmt.Sprintf("row %q produces non-finite %s total", rowID, field))
+		return
+	}
+	*dst = sum
 }
 
 func (a *bucketAccumulator) finalize() SummaryBucket {
@@ -767,6 +998,14 @@ func (a *bucketAccumulator) finalize() SummaryBucket {
 		s.GoodputRPS = float64(s.OnTime) / a.windowSeconds
 		s.CompletedRPS = float64(s.Complete) / a.windowSeconds
 		s.KnownCompletionTPS = float64(s.KnownCompletionTokens) / a.windowSeconds
+		s.CompleteCompletionTPS = float64(a.completeCompletionTokens) / a.windowSeconds
+	}
+	if a.timings.SampleCount > 0 {
+		t := a.timings
+		if t.PredictedPPSCount > 0 {
+			t.PredictedPerSecond = a.predictedPPSSum / float64(t.PredictedPPSCount)
+		}
+		s.Timings = &t
 	}
 
 	s.StartDelayMS = computeLatencyStats(a.startDelayNS)
@@ -808,7 +1047,7 @@ func verifyBucketTotal(s SummaryBucket) bool {
 	return total == s.Scheduled
 }
 
-// computeLatencyStats computes exact median, nearest-rank p99, and max from ns samples.
+// computeLatencyStats computes exact median, nearest-rank p90/p95/p99, and max from ns samples.
 func computeLatencyStats(samples []int64) LatencyStats {
 	n := len(samples)
 	if n == 0 {
@@ -825,14 +1064,18 @@ func computeLatencyStats(samples []int64) LatencyStats {
 		medianNS = float64(sorted[n/2-1]+sorted[n/2]) / 2.0
 	}
 
-	// Nearest-rank p99 index: ceil(0.99 * n) - 1.
-	p99Idx := (99*n+99)/100 - 1
-	p99Idx = max(0, min(n-1, p99Idx))
-
 	return LatencyStats{
 		Count:    n,
 		MedianMS: medianNS / float64(schema.MSToNS),
-		P99MS:    float64(sorted[p99Idx]) / float64(schema.MSToNS),
+		P90MS:    float64(sorted[nearestRankIdx(n, 90)]) / float64(schema.MSToNS),
+		P95MS:    float64(sorted[nearestRankIdx(n, 95)]) / float64(schema.MSToNS),
+		P99MS:    float64(sorted[nearestRankIdx(n, 99)]) / float64(schema.MSToNS),
 		MaxMS:    float64(sorted[n-1]) / float64(schema.MSToNS),
 	}
+}
+
+// nearestRankIdx returns ceil((pct/100) * n) - 1 clamped to [0, n-1].
+func nearestRankIdx(n, pct int) int {
+	idx := (pct*n+99)/100 - 1
+	return max(0, min(n-1, idx))
 }

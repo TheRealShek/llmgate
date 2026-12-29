@@ -1,0 +1,105 @@
+# Experiments
+
+Historical and dated run logs for `llmgate`, plus reproduction commands. Current verified baselines live in [BENCHMARKS.md](BENCHMARKS.md).
+
+## Oct 29, 2026 — Queued backend-death reproduction
+
+Disposable test topology reusing `llmgate-learning-backend-1` as `reused-gpu` alongside a CPU `llama.cpp` server. Test probes used `200ms` intervals, `1` success/failure, `500ms` timeout, `20s` queue acquisition, and `120s` JSON/header deadlines.
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+report = json.loads(Path('bench/results/2026-10-29-queued-kill-after-fix.json').read_text())
+Path('/tmp/llmgate-kill-check.override.yml').write_text(report['compose_override'])
+PY
+PYTHONDONTWRITEBYTECODE=1 python3 bench/queued_failover_check.py \
+  --project llmgate-kill-check --env-file deploy/.env.two-backends \
+  -f deploy/docker-compose.two-backends.yml \
+  -f /tmp/llmgate-kill-check.override.yml \
+  --output /tmp/llmgate-queued-kill.json
+```
+
+Artifacts: [after-fix](../bench/results/2026-10-29-queued-kill-after-fix.json) · [before-fix](../bench/results/2026-10-29-queued-kill-before-fix.json).
+
+## Oct 29, 2026 — Two-client & sequential mixed GPU/CPU checks
+
+Sequential run completed 10 measured SSE streams per backend (plus 1 warm-up per backend and 2 JSON checks) with `GLM-Edge-4B-Chat Q6_K` (`b11681`, `2048`-token context, `1` parallel slot; GPU 6 threads, 41 layers on RTX 3060 / 3,692 MiB; CPU 2 threads).
+
+| Sequential run through gateway | GPU backend | CPU backend |
+| --- | ---: | ---: |
+| Successful measured streams | 10/10 | 10/10 |
+| Median client first-content latency | 32.13 ms | 128.34 ms |
+| Median time through `[DONE]` | 561.65 ms | 3558.68 ms |
+| Median backend decode speed | 58.39 tokens/s | 9.02 tokens/s |
+
+Artifacts:
+- Sequential: [raw results](../bench/results/2026-10-29-mixed-gpu-cpu.json) · [metadata](../bench/results/2026-10-29-mixed-gpu-cpu.metadata.json)
+- Two-client concurrent: [raw results](../bench/results/2026-10-29-concurrent-gpu-cpu.json) · [metadata](../bench/results/2026-10-29-concurrent-gpu-cpu.metadata.json)
+
+Note: A preliminary two-client trial reported two failures and two quota-admission warnings (exact failed dependency undetermined; wrapper discarded nonzero output before it was fixed).
+
+Reproduce concurrent or sequential runs against the isolated `llmgate-mixed-check` / `llmgate-concurrent-check` Compose topology:
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+metadata = json.loads(Path('bench/results/2026-10-29-mixed-gpu-cpu.metadata.json').read_text())
+Path('/tmp/llmgate-mixed-check.override.yml').write_text(metadata['compose_override'])
+PY
+docker compose -p llmgate-mixed-check --env-file deploy/.env.two-backends \
+  -f deploy/docker-compose.two-backends.yml \
+  -f /tmp/llmgate-mixed-check.override.yml up -d postgres redis
+docker network connect --alias reused-gpu llmgate-mixed-check_default llmgate-learning-backend-1
+docker compose -p llmgate-mixed-check --env-file deploy/.env.two-backends \
+  -f deploy/docker-compose.two-backends.yml \
+  -f /tmp/llmgate-mixed-check.override.yml up --build -d --wait --wait-timeout 240
+
+python3 bench/single_stream.py --gateway-only \
+  --gateway-url http://127.0.0.1:18092 --concurrency 2 \
+  --requests-per-path 20 --warmups-per-path 2 --max-tokens 32 --timeout 120 \
+  > /tmp/llmgate-concurrent-results.json
+```
+
+Detach the reused GPU container (`docker network disconnect`) before running `down`. Do not attach a test gateway to the learning network directly; both projects define services named `postgres` and `redis`.
+
+## Oct 25, 2026 — Fault, durability, and pre-durable baselines
+
+**Final fault & durability checks** ([results](../bench/results/2026-10-25-phase1-final-verification.json)): 14 deployed checks passed (JSON/SSE, decoding/prefill disconnects, per-key rates, Redis/Postgres outages, killed GPU mid-stream, gateway SIGKILL recovery, graceful/forced shutdown with 3 active requests, forced shutdown during Postgres outage, never-responding/idle backends, active admin revocation). One 867-token uncached prefill released in ~0.394 s; a killed gateway recovered as `recovered = true` after ~23.73 s lease expiry; forced shutdown saved all 3 canceled rows in 3.275 s (18.306 s with frozen Postgres). Separate tmpfs ENOSPC check (4 MiB tmpfs, 3 MiB filler) persisted 61 admissions before refusing writes and replayed all 61 after restart.
+
+**Authenticated baseline before durable admission (superseded)** ([results](../bench/results/2026-10-25-authenticated-gpu.json) · [metadata](../bench/results/2026-10-25-authenticated-gpu.metadata.json)): 50/50 streams per path, median first-content latency `18.50 ms` direct vs `27.73 ms` gateway (`+9.22 ms`), median total `1.745 s` vs `1.751 s`, decode `56.75` vs `56.84` tok/s. Predates synchronous Postgres admission and Redis AOF-always handoff.
+
+**Pre-durable verification & shutdown follow-up:** [2026-10-25-phase1-verification.json](../bench/results/2026-10-25-phase1-verification.json) · [2026-10-25-shutdown-accounting.json](../bench/results/2026-10-25-shutdown-accounting.json).
+
+## Oct 16, 2026 — Local CPU vs GPU feasibility check
+
+Official `llama.cpp` `b11681` CUDA 12.8 binary, `GLM-Edge-4B-Chat Q6_K`, 6 threads, `2048` context, `1` slot, 5 sequential direct requests per mode (1 excluded warm-up).
+
+| Measurement | CPU | CUDA on RTX 3060 |
+| --- | ---: | ---: |
+| Successful measured streams | 5/5 | 5/5 |
+| Median first-token latency | 74.60 ms | 23.79 ms |
+| Median total response time | 7.019 s | 1.935 s |
+| Median backend decode speed | 13.82 tokens/s | 51.27 tokens/s |
+
+GPU process used `3,692 MiB` VRAM (`3,244.16 MiB` model buffer, `240 MiB` KV cache, `74.01 MiB` compute buffer). Artifacts: [CPU](../bench/results/2026-10-16-glm-cpu-5.json) · [GPU](../bench/results/2026-10-16-glm-gpu-5.json) · [metadata](../bench/results/2026-10-16-glm-cpu-gpu.metadata.json).
+
+## Oct 14, 2026 — Early CPU baselines (GLM & Qwen)
+
+**GLM (CPU, `b11580`, no auth):** 50/50 streams per path, median first-token `77.55 ms` direct vs `77.89 ms` gateway, median total `7.186 s` vs `7.195 s`, decode `13.23` vs `13.20` tok/s. Artifacts: [raw](../bench/results/2026-10-14-glm-single-stream-100.json) · [metadata](../bench/results/2026-10-14-glm-single-stream-100.metadata.json).
+
+**Qwen (CPU, `Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M`, no auth):** 50/50 streams per path, median first-token `27.84 ms` direct vs `28.48 ms` gateway, median total `1.754 s` vs `1.757 s`, decode `39.99` vs `39.91` tok/s. Artifact: [raw](../bench/results/2026-10-14-single-stream-100.json).
+
+## Reproducing single-stream comparisons
+
+```sh
+DIRECT_URL="http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' llmgate-learning-backend-1):8080"
+python3 bench/single_stream.py \
+  --model glm-edge-4b-chat \
+  --direct-url "$DIRECT_URL" \
+  --gateway-url http://127.0.0.1:8080 \
+  --requests-per-path 50 > /tmp/llmgate-final-baseline.json
+```
+
+`bench/single_stream.py` uses Python stdlib only and measures client-observed `ttft_ms` (first nonempty `delta.content`) through `[DONE]`. Existing Python scripts under `bench/` remain unchanged for historical reproduction; new open-loop evaluations use `cmd/eval` (see [README.md](../README.md#eval-and-tests)).

@@ -1,74 +1,72 @@
 # llmgate
 
-A team shares a local language model. When a burst of long prompts fills the
-GPU, how long should a short chat request wait? If a backend dies after the
-first words arrive, can the gateway recover without repeating the answer?
+An OpenAI-compatible Go gateway for `llama.cpp`. It bounds waiting, enforces per-key request and token limits, and accounts for interrupted work.
 
-`llmgate` is an OpenAI-compatible Go gateway for llama.cpp. It bounds waiting,
-enforces per-key request and token limits, and accounts for interrupted work.
-Start with the [serving specification](docs/SPEC.md) for the
-workload, failure contract and experiments.
+**Phase 2 is in progress.** Single-stream durable accounting and queued backend-death failover are verified ([BENCHMARKS.md](docs/BENCHMARKS.md)). Sustainable open-loop capacity, overload recovery, and prefix/KV-aware routing remain unmeasured.
 
-**Phase 2 is in progress.** The [deployed backend-death check](docs/benchmarks.md#queued-backend-death-check-on-october-29-2026)
-showed queued requests moving to a healthy backend and an interrupted stream
-ending without replay. Sustainable capacity, recovery under sustained load
-and the benefit of prefix affinity and KV-aware routing remain unmeasured.
+> **Not production-ready.** Single-host, private deployment.
 
-> **Not production-ready.** This is a private, single-host deployment.
+## Architecture
+
+```mermaid
+flowchart LR
+    Client["Client"] --> Gateway["llmgate"]
+    Gateway --> Backends["llama.cpp backends"]
+    Gateway --> Redis["Redis"]
+    Gateway --> Postgres["Postgres"]
+```
+
+This is intentionally minimal so it rarely changes. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full top-down design, package hierarchy, request flow, failure boundaries, and configuration defaults.
 
 ## Quick start
 
-Follow the [Compose setup](docs/manual-testing.md#compose-deployment) for the
-model, NVIDIA runtime, local credentials, and API-key creation. After preparing
-`deploy/.env`, start the stack:
+Requires Docker Engine, Compose 2.30+, Buildx, NVIDIA Container Toolkit, and the **GLM-Edge-4B-Chat Q6_K** GGUF on disk (normally `~/.cache/llmgate/models/glm-edge-4b-chat/ggml-model-Q6_K.gguf`).
 
 ```sh
+cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
+# Set POSTGRES_PASSWORD and LLMGATE_MODEL_PATH in deploy/.env
+
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml config --quiet
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up --build -d --wait
 ```
 
-In a client terminal with `API_KEY` set, stream a response from the documented
-backend's `glm-edge-4b-chat` model:
+Create a key and stream a test reply:
 
 ```sh
+KEY_JSON="$(docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec -T gateway \
+  llmgate key-create -name compose-test -requests-per-min 60 -tokens-per-day 100000)"
+export API_KEY="$(printf '%s' "$KEY_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["api_key"])')"
+unset KEY_JSON
+
 curl -N http://127.0.0.1:8080/v1/chat/completions \
   -H "Authorization: Bearer $API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"model":"glm-edge-4b-chat","messages":[{"role":"user","content":"Hello"}],"stream":true}'
 ```
 
-## Architecture
+Stop without removing Postgres/Redis volumes: `docker compose --env-file deploy/.env -f deploy/docker-compose.yml down`.
+For config defaults, see [ARCHITECTURE.md](docs/ARCHITECTURE.md#6-configuration).
 
-```mermaid
-flowchart LR
-    Client["Client (API key)"] --> Pub["Public listener (:8080)"]
-    Scraper["Prometheus scraper"] --> Metrics["GET /v1/metrics"]
-    Op["Operator (admin token)"] -.->|"loopback only (optional)"| Admin["Admin listener (:8082)"]
+## Eval and tests
 
-    subgraph Gateway["llmgate (single Go process)"]
-        Pub --> Flow["Auth, limits, routing, queues, proxy"]
-        Metrics
-        Admin
-        Workers["Health probes + accounting writer"]
-    end
+Default smoke schedule: [two-caller-example.schedule.json](bench/schedules/two-caller-example.schedule.json). Client-only runs report `insufficient_evidence` until backend queue/slot/recovery evidence is captured alongside.
 
-    Flow -->|"1 to 16 named targets"| Backends["llama.cpp backends"]
-    Flow --> Redis["Redis (limits, quotas, durable queue)"]
-    Workers -->|"GET /health"| Backends
-    Workers -->|"batch flush + recovery"| Postgres["Postgres (keys, usage)"]
-    Workers <-->|"leases + AOF records"| Redis
-    Flow -.->|"auth cache miss"| Postgres
-    Admin -.-> Postgres
+```sh
+# Open-loop eval: project -> run -> score (pure stdlib, offline scoring)
+go run ./cmd/eval project -schedule bench/schedules/two-caller-example.schedule.json -out bench/schedules/two-caller-example.projection.json
+LLMGATE_API_KEY="$API_KEY" go run ./cmd/eval run -schedule bench/schedules/two-caller-example.schedule.json -target http://127.0.0.1:8080 -out bench/results/example-run -max-workers 8 -connection-policy new_connection
+go run ./cmd/eval score -projection bench/schedules/two-caller-example.projection.json -manifest bench/results/example-run/manifest.json -results bench/results/example-run/results.jsonl
+
+# Go tests (set LLMGATE_TEST_DATABASE_URL / LLMGATE_TEST_REDIS_URL for integration tests)
+go test ./... && go test -race ./... && go vet ./...
 ```
-
-Models and chat require an API key. Health, readiness, and metrics are public.
-The optional admin listener binds to loopback and requires a separate operator
-token. See [architecture](docs/architecture.md) for package boundaries and
-request-flow diagrams.
 
 ## Documentation
 
-- [Setup, configuration, and testing](docs/manual-testing.md)
-- [Architecture, package responsibilities, and code reading order](docs/architecture.md)
-- [Design decisions](docs/decisions.md)
-- [Benchmarks](docs/benchmarks.md)
-- [Six-phase roadmap](docs/SPEC.md#six-phase-roadmap)
+| Document | Purpose |
+| --- | --- |
+| [docs/SPEC.md](docs/SPEC.md) | Workload, service contract, acceptance criteria, six-phase roadmap |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Top-down design, package layout, request flow, decisions, config reference |
+| [docs/CONTEXT.md](docs/CONTEXT.md) | Inference gateway glossary |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Current verified baselines and key takeaways |
+| [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) | Dated historical run logs and reproduction commands |

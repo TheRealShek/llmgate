@@ -26,9 +26,10 @@ Now suppose ten questions start with the same manual. Can we save time by
 sending them to the same server? At what point does waiting for that server
 cost more than reading the manual again?
 
-Use the [architecture](architecture.md) to trace a request, [decisions](decisions.md)
-for rationale, [manual tests](manual-testing.md) to run it and
-[benchmarks](benchmarks.md) for measured results and reproduction commands.
+Use the [architecture](ARCHITECTURE.md) to trace a request and active design
+decisions, [CONTEXT.md](CONTEXT.md) for terminology, [README.md](../README.md)
+for setup and config, [BENCHMARKS.md](BENCHMARKS.md) for current baselines, and
+[EXPERIMENTS.md](EXPERIMENTS.md) for dated run logs and reproduction commands.
 
 ## Workload and deployment
 
@@ -38,7 +39,7 @@ local RTX 3060 for the baseline. The mixed GPU/CPU setup exercises routing and
 failure. A CPU and a GPU can have equal request counts and very different
 remaining work.
 
-One GPU process used [3,692 MiB in the local test](benchmarks.md#local-cpu-and-gpu-check-on-october-16-2026).
+One GPU process used [3,692 MiB in the local test](EXPERIMENTS.md#oct-16-2026--local-cpu-vs-gpu-feasibility-check).
 Two copies at that size exceed the laptop’s 6 GiB of GPU memory. For a
 local comparison, first try two CPU processes with matching thread counts,
 model, quantization, context, slots and cache settings. Check memory before
@@ -134,7 +135,7 @@ it has committed to that answer and can’t start over.
 With retries enabled, one request gets **at most two selections total**
 across queue moves, counting and generation. Set `GATEWAY_MAX_ATTEMPTS=1` to disable the alternate.
 A retry can extend end-to-end time because upstream deadlines
-apply per attempt. See [response commitment](architecture.md#retry-attempts-and-response-commitment)
+apply per attempt. See [response commitment](ARCHITECTURE.md#retry-attempts-and-response-commitment)
 for the exact boundary.
 
 ## Accounting and recovery
@@ -168,7 +169,7 @@ queue budget. You can join the back of B’s queue with 2 seconds left. If B
 then fails, there’s no third choice. Time spent counting tokens or generating
 an answer falls outside that queue budget.
 
-We saw a race in the [backend-death test](benchmarks.md#queued-backend-death-check-on-october-29-2026).
+We saw a race in the [backend-death test](BENCHMARKS.md#queued-backend-death-check-phase-2-oct-29-2026).
 A slot opened on server A before the probe noticed the outage. The next request
 tried to count tokens on A. That failure can now use the same move to B.
 The test used faster probes than usual. We still need to measure recovery
@@ -208,7 +209,7 @@ a comparison. The historical closed-loop script
 | HTTP 503 | Separate `queue_timeout`, `no_backend` and storage failures. Keep unknown errors visible. |
 | Client timeout, cancellation or missed start | Record each separately. None earns credit. |
 
-Why separate a capped reply? In the [mixed-backend check](benchmarks.md#two-client-mixed-gpucpu-check-on-october-29-2026),
+Why separate a capped reply? In the [mixed-backend check](BENCHMARKS.md#two-client-mixed-gpucpu-check-phase-2-oct-29-2026),
 all 20 streams reached their 32-token cap. That proved the gateway could
 deliver a fixed amount of work. It tells us little about whether a reader
 got a complete answer. Keep fixed-output tests separate from the chat score.
@@ -280,7 +281,7 @@ memory so we can tell when the load generator competes with the server.
 
 ### Failure checks
 
-Repeat the [two-client trial](benchmarks.md#two-client-mixed-gpucpu-check-on-october-29-2026)
+Repeat the [two-client trial](BENCHMARKS.md#two-client-mixed-gpucpu-check-phase-2-oct-29-2026)
 that saw two failures and quota warnings. Save client errors, request IDs
 and dependency timings even when the runner exits unsuccessfully. Investigate
 any recurrence before closing Phase 2. If it doesn’t recur, record what we
@@ -428,7 +429,7 @@ Phases 3 through 5 add metrics for cache and routing experiments.
 
 The gateway starts its TTFT clock when the request arrives. It stops when
 the writer accepts the first complete nonterminal SSE data event. That event
-might only describe the assistant’s role. The [client](benchmarks.md#what-the-measurements-mean)
+might only describe the assistant’s role. The [client](EXPERIMENTS.md#reproducing-single-stream-comparisons)
 waits for actual text. Gaps between events tell us how often the stream
 updates. One event can carry several tokens. On a retry, the second usage
 row starts its clock at the second attempt. The gateway metric still includes
@@ -448,7 +449,7 @@ tests or report support the whole phase.
   daily tokens before inference.
 - [x] Recover abandoned admissions, retry delivery and settle known usage
   once across restarts and UTC rollover. Reject unsafe storage.
-- [x] **Done** with the [authenticated GPU baseline and fault checks](benchmarks.md#final-authenticated-baseline-on-october-25-2026).
+- [x] **Done** with the [authenticated GPU baseline and fault checks](BENCHMARKS.md#final-authenticated-single-stream-baseline-phase-1-oct-25-2026).
 
 ### Phase 2. Multiple backends and overload protection
 
@@ -456,8 +457,8 @@ tests or report support the whole phase.
   queue and its active slots. Remove canceled waiters.
 - [x] Open circuits on repeated failures, allow a recovery trial and share
   one alternate across waiting, counting and pre-commit generation failures.
-- [x] Run [concurrent mixed-backend requests](benchmarks.md#two-client-mixed-gpucpu-check-on-october-29-2026)
-  and [kill a backend with queued work](benchmarks.md#queued-backend-death-check-on-october-29-2026)
+- [x] Run [concurrent mixed-backend requests](BENCHMARKS.md#two-client-mixed-gpucpu-check-phase-2-oct-29-2026)
+  and [kill a backend with queued work](BENCHMARKS.md#queued-backend-death-check-phase-2-oct-29-2026)
   with and without a reachable alternate.
 - [x] Add an open-loop scheduled-arrival runner ([`cmd/eval`](../cmd/eval/main.go)
   and [`internal/eval`](../internal/eval/runner.go)). Offline `httptest` tests

@@ -6,9 +6,10 @@ implemented. Open-loop load testing, `rate_limit` / backend-health metrics, a
 Grafana dashboard, and Phases 3 through 6 (prefix caching and routing
 experiments) are planned in [SPEC.md](SPEC.md).
 
-See [README.md](../README.md) for the quick start, [decisions.md](decisions.md)
-for rationale, [manual-testing.md](manual-testing.md) for configuration defaults
-and commands, and [benchmarks.md](benchmarks.md) for measurements.
+See [README.md](../README.md) for the quick start, configuration defaults,
+and commands; [CONTEXT.md](CONTEXT.md) for glossary terms;
+[BENCHMARKS.md](BENCHMARKS.md) for current baselines; and
+[EXPERIMENTS.md](EXPERIMENTS.md) for historical runs.
 
 ## 1. High-level overview
 
@@ -392,9 +393,8 @@ Before generation starts, a failed durable admission releases the unused
 allowance with a zero charge. Completed responses with valid usage refund
 unused output. Uncertain outcomes retain the full allowance while releasing the
 pending marker. Failed final handoff leaves the marker pending. Late settlement
-cannot refund a new day's account. See
-[decisions.md](decisions.md#daily-input-and-output-quotas) for grace and
-supported-input limits.
+cannot refund a new day's account. Quota grace percentage
+(`GATEWAY_QUOTA_GRACE_PERCENT`, `0`-`100`) is shared across keys.
 
 #### Usage records and missing information
 
@@ -510,14 +510,101 @@ ports, all on loopback; backends stay on the container network and admin HTTP
 stays on container loopback (disabled by default). Docker's stop grace covers
 drain, cleanup, and the pinned `pgx` driver's failed-connection teardown.
 
-## 5. Planned architecture (Phases 2-6)
+## 5. Key design decisions
+
+Active non-obvious choices that shape the system:
+
+- **Single construction path:** One gateway builder wires explicit dependencies
+  and limits so startup reads like the request flow; callers and tests update
+  together instead of keeping obsolete constructors.
+- **Durable accounting via Redis AOF (`always`, `noeviction`, `WAITAOF`):**
+  Every admitted request records ownership before inference starts and flushes
+  finals to Postgres in batches, so process crashes recover interrupted work
+  with unknown counts instead of silently dropping usage.
+- **Local routing, queues, and circuit breakers:** Slot limits, FIFO queues,
+  assigned-request counts, and generation-driven circuit breakers stay in the
+  gateway process. Health probes (`/health`) cannot close an open circuit; only
+  a real cooldown chat trial can.
+- **Bounded failover (`GATEWAY_MAX_ATTEMPTS`, `1` or `2`):** Prompt-counting
+  transport/5xx failures and pre-commitment failures can move once to another
+  backend within the shared queue-timeout budget. Once headers or stream bytes
+  are committed to the client, failures terminate without replay.
+- **Separate pure-stdlib eval harness (`cmd/eval`, `internal/eval`):** Split
+  into `project`, `run`, and `score` over versioned JSON/JSONL files with zero
+  imports from gateway packages, so measurements stay independent and the
+  production `Dockerfile` builds only `./cmd/gateway`. Legacy Python scripts
+  under `bench/` remain frozen for historical reproduction.
+
+## 6. Configuration
+
+Defaults are validated by subsystem in `cmd/gateway/config*.go`. Durations accept Go values (`500ms`, `30s`) and must be positive.
+
+| Environment variable | Default | Controls |
+| --- | --- | --- |
+| `GATEWAY_DATABASE_URL` | Required | PostgreSQL connection URL |
+| `GATEWAY_DATABASE_MAX_CONNS` | `10` | Max shared Postgres connections |
+| `GATEWAY_DATABASE_CONNECT_TIMEOUT` | `5s` | Postgres pool/connection deadline |
+| `GATEWAY_AUTH_LOOKUP_TIMEOUT` | `2s` | Auth lookup and local key insert deadline |
+| `GATEWAY_AUTH_CACHE_TTL` | `30s` | Cached identity lifetime |
+| `GATEWAY_AUTH_CACHE_CAPACITY` | `1024` | Max cached identities |
+| `GATEWAY_REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis URL (`redis://` or `rediss://`) |
+| `GATEWAY_REDIS_MAX_CONNS` | `10` | Max shared Redis connections |
+| `GATEWAY_REDIS_CONNECT_TIMEOUT` | `2s` | Redis startup/connection deadline |
+| `GATEWAY_RATE_LIMIT_TIMEOUT` | `500ms` | Request-credit decision deadline |
+| `GATEWAY_QUOTA_GRACE_PERCENT` | `0` | Shared daily overrun percentage (`0`–`100`) |
+| `GATEWAY_QUOTA_COUNT_TIMEOUT` | `2s` | Template render + tokenize deadline |
+| `GATEWAY_QUOTA_REDIS_TIMEOUT` | `500ms` | Token reserve/settle deadline |
+| `GATEWAY_QUOTA_COUNT_MAX_BYTES` | `8388608` | Max counting response body bytes |
+| `GATEWAY_METRICS_KEY_CAPACITY` | `0` | Max distinct key labels (`0` groups all as `other`) |
+| `GATEWAY_METRICS_MAX_SCRAPES` | `2` | Max simultaneous `/v1/metrics` scrapes |
+| `GATEWAY_METRICS_SCRAPE_TIMEOUT` | `2s` | Scrape response deadline |
+| `GATEWAY_USAGE_WRITE_TIMEOUT` | `2s` | Redis handoff and Postgres batch deadline |
+| `GATEWAY_USAGE_MAX_BYTES` | `65536` | JSON capture and SSE event observation bound |
+| `GATEWAY_ACCOUNTING_MAX_PENDING` | `1024` | Shared active + undelivered capacity |
+| `GATEWAY_ACCOUNTING_BATCH_SIZE` | `64` | Max requests per Postgres flush tx |
+| `GATEWAY_ACCOUNTING_FLUSH_INTERVAL` | `250ms` | Idle background flush poll interval |
+| `GATEWAY_ACCOUNTING_LEASE_TIMEOUT` | `30s` | Request-owner lease (`> 3 × (write + poll)`) |
+| `GATEWAY_ACCOUNTING_MAX_AOF_BYTES` | `268435456` | AOF admission budget |
+| `GATEWAY_ACCOUNTING_RETENTION` | `720h` | Age before final accounting rows can prune |
+| `GATEWAY_ACCOUNTING_PRUNE_INTERVAL` | `1h` | Retention sweep interval |
+| `GATEWAY_ADMIN_ENABLED` | `false` | Enable loopback admin HTTP |
+| `GATEWAY_ADMIN_ADDR` | `127.0.0.1:8082` | Literal loopback IP and port |
+| `GATEWAY_ADMIN_TOKEN` | Unset | Required when enabled (32–256 URL-safe ASCII) |
+| `GATEWAY_ADMIN_MAX_BODY_BYTES` | `4096` | Admin create body limit |
+| `GATEWAY_ADMIN_CREATE_TIMEOUT` | `2s` | Admin insert deadline |
+| `GATEWAY_ADMIN_REVOKE_TIMEOUT` | `2s` | Admin revoke deadline |
+| `GATEWAY_ADDR` | `:8080` | Public listener address |
+| `GATEWAY_UPSTREAM_URL` | Unset | Single backend URL (`primary`); exclusive with `GATEWAY_BACKENDS` |
+| `GATEWAY_BACKENDS` | Unset | JSON array of 1–16 named backends |
+| `GATEWAY_UPSTREAM_TIMEOUT` | `30s` | Total upstream deadline per model-list/JSON-chat attempt |
+| `GATEWAY_UPSTREAM_CONNECT_TIMEOUT` | `5s` | TCP connect + TLS handshake deadline |
+| `GATEWAY_UPSTREAM_HEADER_TIMEOUT` | `30s` | Upstream response-header wait |
+| `GATEWAY_STREAM_IDLE_TIMEOUT` | `30s` | Upstream stream read wait / terminal SSE error bound |
+| `GATEWAY_READINESS_TIMEOUT` | `2s` | Health probe deadline |
+| `GATEWAY_BACKEND_SLOTS` | `1` | Local active slots per backend (match `--parallel`) |
+| `GATEWAY_BACKEND_QUEUE_CAPACITY` | `4` | Max waiting chat requests per backend |
+| `GATEWAY_BACKEND_QUEUE_TIMEOUT` | `5s` | Cumulative queue wait budget (returns `503`) |
+| `GATEWAY_BACKEND_HEALTH_INTERVAL` | `5s` | Probe interval per backend |
+| `GATEWAY_BACKEND_HEALTH_FAILURES` | `3` | Consecutive failures to mark unhealthy |
+| `GATEWAY_BACKEND_HEALTH_SUCCESSES` | `2` | Consecutive successes to mark healthy |
+| `GATEWAY_BACKEND_CIRCUIT_FAILURES` | `3` | Consecutive eligible generation failures to open circuit |
+| `GATEWAY_BACKEND_CIRCUIT_COOLDOWN` | `10s` | Delay before one recovery chat trial |
+| `GATEWAY_MAX_BODY_BYTES` | `1048576` | Chat body limit (`413` oversized, `400` bad JSON, `415` bad type) |
+| `GATEWAY_MAX_TOKENS` | `1024` | Output-token cap and omitted default |
+| `GATEWAY_MAX_ATTEMPTS` | `2` | Backend selections per chat (`1` disables failover/retry) |
+| `GATEWAY_READ_TIMEOUT` | `10s` | Incoming header + body read deadline |
+| `GATEWAY_READ_HEADER_TIMEOUT` | `5s` | Incoming header read deadline |
+| `GATEWAY_IDLE_TIMEOUT` | `60s` | Idle client connection wait |
+| `GATEWAY_SHUTDOWN_TIMEOUT` | `10s` | Graceful drain deadline |
+| `GATEWAY_SHUTDOWN_CLEANUP_TIMEOUT` | `3s` | Extra accounting wait after forced cancel |
+
+## 7. Planned architecture (Phases 2-6)
 
 These components are specified in [SPEC.md](SPEC.md) and not yet implemented:
 
-- **Phase 2 (remaining):** open-loop scheduled-arrival runner and scorer,
-  `gateway_rejected_total{reason="rate_limit"}`,
+- **Phase 2 (remaining):** `gateway_rejected_total{reason="rate_limit"}`,
   `gateway_backend_healthy{backend}`, Prometheus scraping, one Grafana dashboard
-  under `deploy/grafana/`, and deployed overload/hang/recovery runs.
+  under `deploy/grafana/`, and deployed overload/hang/recovery runs via `cmd/eval`.
 - **Phase 3:** verified prefix caching behavior on one pinned `llama.cpp`
   backend, including cache-hit `usage.prompt_tokens` checks.
 - **Phase 4:** pre-selection rendering and rendezvous-hash prefix affinity

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -76,6 +77,19 @@ func runGenerate(args []string) error {
 	if *outPath == "" {
 		return fmt.Errorf("generate requires -out")
 	}
+	if *projectionOut != "" {
+		absOut, err := filepath.Abs(*outPath)
+		if err != nil {
+			return fmt.Errorf("resolve -out path: %w", err)
+		}
+		absProj, err := filepath.Abs(*projectionOut)
+		if err != nil {
+			return fmt.Errorf("resolve -projection-out path: %w", err)
+		}
+		if filepath.Clean(absOut) == filepath.Clean(absProj) {
+			return fmt.Errorf("-out and -projection-out must be different paths (%s)", filepath.Clean(absOut))
+		}
+	}
 
 	var rates []float64
 	if *profile == generate.ProfileSweep {
@@ -101,8 +115,8 @@ func runGenerate(args []string) error {
 		E2EDev:             *e2eDev,
 		TTFTAssistant:      *ttftAssistant,
 		E2EAssistant:       *e2eAssistant,
-		DrainTimeout:       *drainTimeout,
-		MaxStartDelay:      *maxStartDelay,
+		DrainTimeout:       drainTimeout,
+		MaxStartDelay:      maxStartDelay,
 		WarmupCount:        *warmupCount,
 	})
 	if err != nil {
@@ -120,7 +134,11 @@ func runGenerate(args []string) error {
 	sha := schema.SHA256Hex(raw)
 
 	if *projectionOut != "" {
-		proj := schema.BuildProjection(sched, sha)
+		parsed, err := schema.ParseSchedule(raw)
+		if err != nil {
+			return err
+		}
+		proj := schema.BuildProjection(parsed, sha)
 		if err := schema.WriteJSON(*projectionOut, proj); err != nil {
 			return err
 		}

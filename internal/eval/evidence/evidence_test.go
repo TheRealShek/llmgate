@@ -53,6 +53,44 @@ func TestParsePrometheusMetrics(t *testing.T) {
 	}
 }
 
+func TestParsePrometheusMetricsEdgeCases(t *testing.T) {
+	t.Run("rejects plain text", func(t *testing.T) {
+		if _, err := parsePrometheusMetrics([]byte("hello world\n")); err == nil {
+			t.Fatal("expected parse error for plain text")
+		}
+	})
+
+	t.Run("rejects unsupported metrics only", func(t *testing.T) {
+		if _, err := parsePrometheusMetrics([]byte(`unrelated_metric{foo="bar"} 99` + "\n")); err == nil {
+			t.Fatal("expected parse error when no supported gateway metrics are present")
+		}
+	})
+
+	t.Run("matches exact status label key", func(t *testing.T) {
+		body := `gateway_requests_total{upstream_status="503",status="200"} 4` + "\n"
+		snap, err := parsePrometheusMetrics([]byte(body))
+		if err != nil {
+			t.Fatalf("parsePrometheusMetrics failed: %v", err)
+		}
+		if snap.RequestsByStatus["200"] != 4 {
+			t.Fatalf("requests_by_status[200] = %v, want 4", snap.RequestsByStatus["200"])
+		}
+		if _, exists := snap.RequestsByStatus["503"]; exists {
+			t.Fatalf("unexpected upstream_status leaked into requests_by_status: %v", snap.RequestsByStatus)
+		}
+	})
+
+	t.Run("rejects aggregate float overflow", func(t *testing.T) {
+		body := strings.Join([]string{
+			`gateway_requests_total{status="200"} 1e308`,
+			`gateway_requests_total{status="200"} 1e308`,
+		}, "\n")
+		if _, err := parsePrometheusMetrics([]byte(body)); err == nil {
+			t.Fatal("expected parse error on float overflow")
+		}
+	})
+}
+
 func TestParseSlots(t *testing.T) {
 	body := `[
 		{"id": 0, "is_processing": true},
@@ -71,6 +109,9 @@ func TestParseSlots(t *testing.T) {
 
 	if _, err := parseSlots([]byte(`null`)); err == nil {
 		t.Fatalf("expected error for null slots JSON")
+	}
+	if _, err := parseSlots([]byte(`[null,{}]`)); err == nil {
+		t.Fatalf("expected error for null or empty slot entries")
 	}
 }
 

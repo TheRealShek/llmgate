@@ -40,6 +40,9 @@ const (
 	DefaultWarmupTimeout = 60 * time.Second
 )
 
+// startEvidence is overridden only in package tests to inject startup failures.
+var startEvidence = evidence.Start
+
 // RunConfig configures one open-loop evaluation execution against a single target.
 type RunConfig struct {
 	TargetURL        string
@@ -241,6 +244,18 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 			}
 		}(ch)
 	}
+	workersClosed := false
+	closeWorkers := func() {
+		if workersClosed {
+			return
+		}
+		workersClosed = true
+		for _, ch := range workerChans {
+			close(ch)
+		}
+		wg.Wait()
+	}
+	defer closeWorkers()
 
 	// Drain all distinct workers once before starting t0 so no worker lags behind spawn.
 	ready := make([]chan dispatchJob, cfg.MaxWorkers)
@@ -260,7 +275,7 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	// Start the optional HTTP-only sidecar sampler anchored to t0.
 	var sampler *evidence.Sampler
 	if cfg.OutputDir != "" && (cfg.MetricsURL != "" || len(cfg.SlotsURLs) > 0) {
-		sampler, err = evidence.Start(runCtx, t0, evidence.Config{
+		sampler, err = startEvidence(runCtx, t0, evidence.Config{
 			RunID:      cfg.RunID,
 			MetricsURL: cfg.MetricsURL,
 			SlotsURLs:  cfg.SlotsURLs,
@@ -337,15 +352,11 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	}
 
 	// Phase 5: close worker channels after waiting for every in-flight request to finish or hit drainDeadline.
-	for _, ch := range workerChans {
-		close(ch)
-	}
-	wg.Wait()
+	closeWorkers()
 
+	var samplerErr error
 	if sampler != nil {
-		if err := sampler.Close(); err != nil {
-			return RunResult{Manifest: manifest, Rows: sink.rows}, err
-		}
+		samplerErr = sampler.Close()
 	}
 
 	manifest.FinishedAtUTC = time.Now().UTC().Format(time.RFC3339Nano)
@@ -358,15 +369,18 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	}
 	resultCount, resultsSHA, err := sink.finish(resultsPath)
 	if err != nil {
-		return RunResult{Manifest: manifest, Rows: sink.rows}, err
+		return RunResult{Manifest: manifest, Rows: sink.rows}, errors.Join(samplerErr, err)
 	}
 	manifest.ResultCount = resultCount
 	manifest.ResultsSHA256 = resultsSHA
 
 	if cfg.OutputDir != "" {
 		if err := schema.WriteJSON(filepath.Join(cfg.OutputDir, "manifest.json"), manifest); err != nil {
-			return RunResult{Manifest: manifest}, err
+			return RunResult{Manifest: manifest}, errors.Join(samplerErr, err)
 		}
+	}
+	if samplerErr != nil {
+		return RunResult{Manifest: manifest, Rows: sink.rows}, samplerErr
 	}
 
 	return RunResult{Manifest: manifest, Rows: sink.rows}, nil

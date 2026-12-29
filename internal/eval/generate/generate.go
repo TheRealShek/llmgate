@@ -75,8 +75,8 @@ type Config struct {
 	E2EDev             time.Duration
 	TTFTAssistant      time.Duration
 	E2EAssistant       time.Duration
-	DrainTimeout       time.Duration
-	MaxStartDelay      time.Duration
+	DrainTimeout       *time.Duration
+	MaxStartDelay      *time.Duration
 	WarmupCount        int
 }
 
@@ -134,11 +134,13 @@ func (c *Config) NormalizeAndValidate() error {
 	if c.E2EAssistant == 0 {
 		c.E2EAssistant = DefaultE2EAssistant
 	}
-	if c.DrainTimeout == 0 {
-		c.DrainTimeout = DefaultDrainTimeout
+	if c.DrainTimeout == nil {
+		d := DefaultDrainTimeout
+		c.DrainTimeout = &d
 	}
-	if c.MaxStartDelay == 0 {
-		c.MaxStartDelay = DefaultMaxStartDelay
+	if c.MaxStartDelay == nil {
+		d := DefaultMaxStartDelay
+		c.MaxStartDelay = &d
 	}
 	if c.ExperimentID == "" {
 		c.ExperimentID = fmt.Sprintf("%s-seed-%d", c.Profile, c.Seed)
@@ -182,10 +184,10 @@ func (c *Config) NormalizeAndValidate() error {
 	if c.TTFTAssistant > c.E2EAssistant {
 		return fmt.Errorf("%w: ttft_assistant must not exceed e2e_assistant", ErrInvalidConfig)
 	}
-	if c.DrainTimeout < 0 {
+	if *c.DrainTimeout < 0 {
 		return fmt.Errorf("%w: drain_timeout must be non-negative", ErrInvalidConfig)
 	}
-	if c.MaxStartDelay < 0 {
+	if *c.MaxStartDelay < 0 {
 		return fmt.Errorf("%w: max_start_delay must be non-negative", ErrInvalidConfig)
 	}
 	if c.WarmupCount < 0 {
@@ -242,7 +244,17 @@ func Generate(cfg Config) (schema.Schedule, error) {
 	counts := make([]int, len(intervals))
 	totalRequests := 0
 	for i, iv := range intervals {
-		count := max(1, int(math.Round(iv.TargetRPS*stepSec)))
+		rawCount := math.Round(iv.TargetRPS * stepSec)
+		if math.IsNaN(rawCount) || math.IsInf(rawCount, 0) || rawCount < 1 {
+			return schema.Schedule{}, fmt.Errorf("%w: interval %q rate %g over %s rounds to %v requests (must be at least 1)", ErrInvalidConfig, iv.ID, iv.TargetRPS, cfg.StepDuration, rawCount)
+		}
+		if rawCount > float64(math.MaxInt) {
+			return schema.Schedule{}, fmt.Errorf("%w: interval %q request count overflows int", ErrInvalidConfig, iv.ID)
+		}
+		count := int(rawCount)
+		if totalRequests > math.MaxInt-count {
+			return schema.Schedule{}, fmt.Errorf("%w: total request count overflows int", ErrInvalidConfig)
+		}
 		counts[i] = count
 		totalRequests += count
 	}

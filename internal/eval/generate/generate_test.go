@@ -137,6 +137,7 @@ func TestGenerateValidationErrors(t *testing.T) {
 		{name: "sweep missing rates", cfg: Config{Profile: ProfileSweep}},
 		{name: "overload zero capacity", cfg: Config{Profile: ProfileOverload, CapacityRPS: 0}},
 		{name: "ttft exceeds e2e", cfg: Config{Profile: ProfileOverload, CapacityRPS: 1, TTFTDev: 5 * time.Second, E2EDev: 2 * time.Second}},
+		{name: "unrepresentable low rate", cfg: Config{Profile: ProfileSweep, Rates: []float64{0.1}, StepDuration: time.Second}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,6 +146,27 @@ func TestGenerateValidationErrors(t *testing.T) {
 				t.Fatalf("err = %v, want ErrInvalidConfig", err)
 			}
 		})
+	}
+}
+
+func TestGeneratePreservesExplicitZeroTimeouts(t *testing.T) {
+	zero := time.Duration(0)
+	sched, err := Generate(Config{
+		Profile:       ProfileSweep,
+		Seed:          1,
+		Rates:         []float64{1},
+		StepDuration:  time.Second,
+		DrainTimeout:  &zero,
+		MaxStartDelay: &zero,
+	})
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+	if sched.DrainTimeoutMS != 0 {
+		t.Fatalf("drain_timeout_ms = %d, want 0", sched.DrainTimeoutMS)
+	}
+	if sched.MaxStartDelayMS != 0 {
+		t.Fatalf("max_start_delay_ms = %d, want 0", sched.MaxStartDelayMS)
 	}
 }
 

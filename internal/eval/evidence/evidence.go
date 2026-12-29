@@ -176,6 +176,7 @@ type Sampler struct {
 
 // Start validates cfg, opens a temp output file, and launches the bounded polling goroutine anchored to t0.
 func Start(ctx context.Context, t0 time.Time, cfg Config) (*Sampler, error) {
+	// Phase 1: validate config and build sanitized polling targets.
 	if err := cfg.NormalizeAndValidate(); err != nil {
 		return nil, err
 	}
@@ -202,6 +203,7 @@ func Start(ctx context.Context, t0 time.Time, cfg Config) (*Sampler, error) {
 		targets = append(targets, target{rawURL: raw, source: src, kind: KindSlots})
 	}
 
+	// Phase 2: open a sibling temp file for streaming JSONL output.
 	dir := filepath.Dir(cfg.OutputPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create dir %s: %w", dir, err)
@@ -215,6 +217,7 @@ func Start(ctx context.Context, t0 time.Time, cfg Config) (*Sampler, error) {
 	enc := json.NewEncoder(bw)
 	enc.SetEscapeHTML(false)
 
+	// Phase 3: configure a bounded HTTP client and start the single polling goroutine.
 	dialer := &net.Dialer{Timeout: defaultDialTimeout, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		DialContext:         dialer.DialContext,
@@ -345,6 +348,7 @@ func (s *Sampler) pollAll(ctx context.Context, client *http.Client, t0 time.Time
 }
 
 func pollTarget(ctx context.Context, client *http.Client, t0 time.Time, runID string, timeout time.Duration, maxBytes int64, tgt target) Sample {
+	// Phase 1: anchor sample timestamp to t0 and build the bounded GET request.
 	offsetNS := max(int64(0), time.Since(t0).Nanoseconds())
 	sample := Sample{
 		RunID:    runID,
@@ -363,6 +367,7 @@ func pollTarget(ctx context.Context, client *http.Client, t0 time.Time, runID st
 		return sample
 	}
 
+	// Phase 2: execute the poll and reject non-200 or oversized responses.
 	resp, err := client.Do(req)
 	if err != nil {
 		kind := classifyPollError(reqCtx, err)
@@ -392,6 +397,7 @@ func pollTarget(ctx context.Context, client *http.Client, t0 time.Time, runID st
 		return sample
 	}
 
+	// Phase 3: parse only bounded numeric fields for the target kind.
 	switch tgt.kind {
 	case KindMetrics:
 		snapshot, err := parsePrometheusMetrics(data)
@@ -460,7 +466,7 @@ func parseAndSanitizeURL(raw string) (string, error) {
 // parsePrometheusMetrics extracts only bounded numeric gateway gauges and counters without storing raw text or key IDs.
 func parsePrometheusMetrics(data []byte) (MetricsSnapshot, error) {
 	var snap MetricsSnapshot
-	sawMetric := false
+	sawSupported := false
 
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 0, 16*1024), 1<<20)
@@ -475,7 +481,6 @@ func parsePrometheusMetrics(data []byte) (MetricsSnapshot, error) {
 		if !ok {
 			return MetricsSnapshot{}, fmt.Errorf("malformed prometheus line")
 		}
-		sawMetric = true
 
 		switch name {
 		case "gateway_active_streams":
@@ -483,39 +488,55 @@ func parsePrometheusMetrics(data []byte) (MetricsSnapshot, error) {
 			if err != nil {
 				return MetricsSnapshot{}, err
 			}
-			addFloat(&snap.ActiveStreams, val)
+			if err := addFloat(&snap.ActiveStreams, val); err != nil {
+				return MetricsSnapshot{}, err
+			}
+			sawSupported = true
 		case "gateway_queue_depth":
 			val, err := parseFiniteFloat(valStr)
 			if err != nil {
 				return MetricsSnapshot{}, err
 			}
-			addFloat(&snap.QueueDepth, val)
+			if err := addFloat(&snap.QueueDepth, val); err != nil {
+				return MetricsSnapshot{}, err
+			}
+			sawSupported = true
 		case "gateway_requests_total":
 			val, err := parseFiniteFloat(valStr)
 			if err != nil {
 				return MetricsSnapshot{}, err
 			}
-			addFloat(&snap.RequestsTotal, val)
+			if err := addFloat(&snap.RequestsTotal, val); err != nil {
+				return MetricsSnapshot{}, err
+			}
 			if status := extractNumericStatusLabel(labels); status != "" {
 				if snap.RequestsByStatus == nil {
 					snap.RequestsByStatus = make(map[string]float64)
 				}
-				snap.RequestsByStatus[status] += val
+				sum := snap.RequestsByStatus[status] + val
+				if math.IsNaN(sum) || math.IsInf(sum, 0) {
+					return MetricsSnapshot{}, fmt.Errorf("metric sum overflow")
+				}
+				snap.RequestsByStatus[status] = sum
 			}
+			sawSupported = true
 		case "gateway_rejected_total":
 			val, err := parseFiniteFloat(valStr)
 			if err != nil {
 				return MetricsSnapshot{}, err
 			}
-			addFloat(&snap.RejectedTotal, val)
+			if err := addFloat(&snap.RejectedTotal, val); err != nil {
+				return MetricsSnapshot{}, err
+			}
+			sawSupported = true
 		}
 	}
 
 	if err := scanner.Err(); err != nil {
 		return MetricsSnapshot{}, err
 	}
-	if !sawMetric {
-		return MetricsSnapshot{}, fmt.Errorf("no prometheus samples found")
+	if !sawSupported {
+		return MetricsSnapshot{}, fmt.Errorf("no supported gateway metrics found")
 	}
 
 	return snap, nil
@@ -548,23 +569,54 @@ func splitPrometheusLine(line string) (name, labels, valStr string, ok bool) {
 }
 
 func extractNumericStatusLabel(labels string) string {
-	const needle = `status="`
-	idx := strings.Index(labels, needle)
-	if idx < 0 {
-		return ""
-	}
-	start := idx + len(needle)
-	end := strings.IndexByte(labels[start:], '"')
-	if end <= 0 || end > 3 {
-		return ""
-	}
-	val := labels[start : start+end]
-	for _, r := range val {
-		if r < '0' || r > '9' {
+	for i := 0; i < len(labels); {
+		for i < len(labels) && (labels[i] == ' ' || labels[i] == '\t' || labels[i] == ',') {
+			i++
+		}
+		keyStart := i
+		for i < len(labels) && labels[i] != '=' {
+			i++
+		}
+		if i >= len(labels) {
 			return ""
 		}
+		key := strings.TrimSpace(labels[keyStart:i])
+		i++ // skip '='
+		for i < len(labels) && (labels[i] == ' ' || labels[i] == '\t') {
+			i++
+		}
+		if i >= len(labels) || labels[i] != '"' {
+			return ""
+		}
+		i++ // skip opening '"'
+		valStart := i
+		for i < len(labels) && labels[i] != '"' {
+			if labels[i] == '\\' && i+1 < len(labels) {
+				i += 2
+				continue
+			}
+			i++
+		}
+		if i >= len(labels) {
+			return ""
+		}
+		val := labels[valStart:i]
+		i++ // skip closing '"'
+
+		if key != "status" {
+			continue
+		}
+		if len(val) == 0 || len(val) > 3 {
+			return ""
+		}
+		for _, r := range val {
+			if r < '0' || r > '9' {
+				return ""
+			}
+		}
+		return val
 	}
-	return val
+	return ""
 }
 
 func parseFiniteFloat(s string) (float64, error) {
@@ -575,13 +627,18 @@ func parseFiniteFloat(s string) (float64, error) {
 	return v, nil
 }
 
-func addFloat(dst **float64, delta float64) {
+func addFloat(dst **float64, delta float64) error {
 	if *dst == nil {
 		v := delta
 		*dst = &v
-		return
+		return nil
 	}
-	**dst += delta
+	sum := **dst + delta
+	if math.IsNaN(sum) || math.IsInf(sum, 0) {
+		return fmt.Errorf("metric sum overflow")
+	}
+	**dst = sum
+	return nil
 }
 
 type rawSlot struct {
@@ -590,7 +647,7 @@ type rawSlot struct {
 }
 
 func parseSlots(data []byte) (SlotsSnapshot, error) {
-	var raw []rawSlot
+	var raw []*rawSlot
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return SlotsSnapshot{}, fmt.Errorf("decode slots json: %w", err)
 	}
@@ -599,16 +656,23 @@ func parseSlots(data []byte) (SlotsSnapshot, error) {
 	}
 
 	busy := 0
-	for _, slot := range raw {
+	for i, slot := range raw {
+		if slot == nil {
+			return SlotsSnapshot{}, fmt.Errorf("slots[%d] must be a JSON object", i)
+		}
 		if slot.IsProcessing != nil {
 			if *slot.IsProcessing {
 				busy++
 			}
 			continue
 		}
-		if slot.State != nil && *slot.State != 0 {
-			busy++
+		if slot.State != nil {
+			if *slot.State != 0 {
+				busy++
+			}
+			continue
 		}
+		return SlotsSnapshot{}, fmt.Errorf("slots[%d] missing is_processing or state", i)
 	}
 
 	return SlotsSnapshot{

@@ -223,6 +223,9 @@ func Generate(cfg Config) (schema.Schedule, error) {
 	measuredWindowMS := int64(len(intervals)) * stepMS
 
 	// Phase 2: build optional warm-up requests before the measured window.
+	if cfg.WarmupCount > maxGeneratedRequests {
+		return schema.Schedule{}, fmt.Errorf("%w: warmup_count %d exceeds limit %d", ErrInvalidConfig, cfg.WarmupCount, maxGeneratedRequests)
+	}
 	warmup := make([]schema.WarmupRequest, 0, cfg.WarmupCount)
 	for i := range cfg.WarmupCount {
 		caller := CallerDeveloper

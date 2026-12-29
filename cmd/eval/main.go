@@ -304,27 +304,32 @@ func runScore(args []string) error {
 	return nil
 }
 
-// resolveOutputPath resolves symlinks on existing target files or parent directories so aliases match.
+// resolveOutputPath resolves symlinks on the nearest existing ancestor so missing subdirs cannot mask aliases.
 func resolveOutputPath(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
-	abs = filepath.Clean(abs)
+	cur := filepath.Clean(abs)
 
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(resolved), nil
-	} else if !os.IsNotExist(err) {
-		return "", err
-	}
+	var missing []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
 
-	dir, base := filepath.Split(abs)
-	resolvedDir, err := filepath.EvalSymlinks(filepath.Clean(dir))
-	if err == nil {
-		return filepath.Join(resolvedDir, base), nil
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs), nil
+		}
+		missing = append(missing, filepath.Base(cur))
+		cur = parent
 	}
-	if !os.IsNotExist(err) {
-		return "", err
-	}
-	return abs, nil
 }

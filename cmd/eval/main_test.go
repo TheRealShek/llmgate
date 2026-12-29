@@ -46,6 +46,22 @@ func TestRunGenerateRejectsIdenticalOutAndProjectionPaths(t *testing.T) {
 	if _, statErr := os.Stat(same); !os.IsNotExist(statErr) {
 		t.Fatalf("expected no output file to be written for symlink alias, stat err = %v", statErr)
 	}
+
+	nestedReal := filepath.Join(dir, "new", "schedule.json")
+	nestedLink := filepath.Join(linkDir, "new", "schedule.json")
+	if err := runGenerate([]string{
+		"-profile", "sweep",
+		"-seed", "1",
+		"-rates", "1",
+		"-step-duration", "1s",
+		"-out", nestedReal,
+		"-projection-out", nestedLink,
+	}); err == nil {
+		t.Fatal("expected error when -out and -projection-out alias through a symlinked ancestor with missing subdir")
+	}
+	if _, statErr := os.Stat(nestedReal); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no nested output file to be written for symlink alias, stat err = %v", statErr)
+	}
 }
 
 func TestRunGenerateProjectionMatchesProjectWarmupDigest(t *testing.T) {

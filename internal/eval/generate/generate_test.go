@@ -195,4 +195,15 @@ func TestGenerateRejectsExcessiveRequestCount(t *testing.T) {
 	if !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for excessive request count, got %v", err)
 	}
+
+	_, err = Generate(Config{
+		Profile:      ProfileSweep,
+		Seed:         1,
+		Rates:        []float64{1},
+		StepDuration: time.Second,
+		WarmupCount:  maxGeneratedRequests + 1,
+	})
+	if !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for excessive warmup count, got %v", err)
+	}
 }

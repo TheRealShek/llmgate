@@ -128,6 +128,7 @@ func backendEndpoint(target *url.URL) string {
 	return target.Scheme + "://" + net.JoinHostPort(host, port) + base
 }
 
+// validBackendName reserves "none" for metrics recorded before backend selection.
 func validBackendName(name string) bool {
 	if name == "" || len(name) > 64 || name == "none" {
 		return false

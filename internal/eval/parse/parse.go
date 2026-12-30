@@ -139,6 +139,7 @@ func JSONResponse(ctx context.Context, r io.Reader, limits Limits) Response {
 	limits = limits.Normalize()
 	var res Response
 
+	// Read one bounded reply before decoding any fields.
 	data, err := readBoundedAll(r, limits.MaxResponseBytes)
 	res.ResponseBytes = int64(len(data))
 	if err != nil {
@@ -169,6 +170,7 @@ func JSONResponse(ctx context.Context, r io.Reader, limits Limits) Response {
 		return res
 	}
 
+	// Read backend errors and usage before checking the answer.
 	if hasJSONError(payload.Error) {
 		res.SawTerminalError = true
 		res.ErrorCode = extractErrorCode(data)
@@ -232,6 +234,7 @@ func SSEResponse(ctx context.Context, r io.Reader, limits Limits, nowNS func() i
 		nowNS:  nowNS,
 	}
 
+	// Feed the parser until a terminal marker, a protocol error or EOF.
 	buf := make([]byte, 16<<10)
 	var readErr error
 	for {
@@ -307,8 +310,10 @@ type sseParser struct {
 	protocolErr   string
 }
 
+// feedChunk carries unfinished SSE lines across reads and handles split CRLF pairs.
 func (p *sseParser) feedChunk(chunk []byte) {
 	for len(chunk) > 0 && !p.res.SawDone && p.protocolErr == "" {
+		// A CR at the end of the previous read may have a matching LF here.
 		if p.skipLF {
 			p.skipLF = false
 			if chunk[0] == '\n' {
@@ -364,6 +369,7 @@ func (p *sseParser) feedChunk(chunk []byte) {
 	}
 }
 
+// appendLine bounds the current line before adding more bytes to the buffer.
 func (p *sseParser) appendLine(s []byte) {
 	if p.lineOverflow {
 		return
@@ -381,6 +387,7 @@ func (p *sseParser) appendLine(s []byte) {
 	p.line = append(p.line, s...)
 }
 
+// finishLine processes one SSE field or ends the event on a blank line.
 func (p *sseParser) finishLine() {
 	line := p.line
 	if !p.sawFirstLine {
@@ -408,6 +415,7 @@ func (p *sseParser) finishLine() {
 		return
 	}
 
+	// Split at the first colon so the data can contain more colons.
 	field, value, _ := bytes.Cut(line, []byte(":"))
 	if len(value) > 0 && value[0] == ' ' {
 		value = value[1:]
@@ -434,8 +442,9 @@ func (p *sseParser) finishLine() {
 	}
 }
 
+// finishEvent checks the assembled event before updating answer timing and usage.
 func (p *sseParser) finishEvent() {
-	// Phase 1: check framing errors, terminal error events, and the [DONE] marker.
+	// Check framing errors, terminal error events, and the [DONE] marker.
 	defer func() {
 		p.data = p.data[:0]
 		p.hasData = false
@@ -467,7 +476,7 @@ func (p *sseParser) finishEvent() {
 		return
 	}
 
-	// Phase 2: decode event JSON and reject embedded error payloads.
+	// Decode event JSON and reject embedded error payloads.
 	var event struct {
 		Choices []struct {
 			Index *int `json:"index"`
@@ -495,7 +504,7 @@ func (p *sseParser) finishEvent() {
 		return
 	}
 
-	// Phase 3: enforce single-answer choice consistency and record content-event timing.
+	// Enforce single-answer choice consistency and record content-event timing.
 	if len(event.Choices) > 1 {
 		p.protocolErr = "multiple_choices"
 		return
@@ -543,7 +552,7 @@ func (p *sseParser) finishEvent() {
 		p.res.LastTextNS = &last
 	}
 
-	// Phase 4: capture billing usage and engine timings separately.
+	// Capture billing usage and engine timings separately.
 	if len(event.Usage) > 0 && !bytes.Equal(bytes.TrimSpace(event.Usage), []byte("null")) {
 		if prompt, completion := parseUsage(event.Usage); prompt != nil || completion != nil {
 			if prompt != nil {
@@ -572,6 +581,7 @@ func sanitizeFinishReason(reason string) (string, bool) {
 
 var errResponseTooLarge = errors.New("response exceeds max bytes")
 
+// readBoundedAll distinguishes a full response from one cut short by the byte limit.
 func readBoundedAll(r io.Reader, maxBytes int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if int64(len(data)) > maxBytes {
@@ -581,6 +591,7 @@ func readBoundedAll(r io.Reader, maxBytes int64) ([]byte, error) {
 	return data, err
 }
 
+// classifyReadError separates cancellation and timeouts from other read failures.
 func classifyReadError(ctx context.Context, res Response, err error) Response {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		res.ClientStatus = schema.ClientStatusTimeout
@@ -598,6 +609,7 @@ func classifyReadError(ctx context.Context, res Response, err error) Response {
 	return res
 }
 
+// hasJSONError checks for a non-null error field in the backend response.
 func hasJSONError(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
@@ -651,6 +663,7 @@ func parseTimings(raw json.RawMessage) *schema.Timings {
 	return &t
 }
 
+// mergeTimings keeps earlier measurements when a later event omits them.
 func mergeTimings(dst, src *schema.Timings) *schema.Timings {
 	if dst == nil {
 		return src

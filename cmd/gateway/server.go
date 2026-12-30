@@ -89,6 +89,7 @@ func (d *requestDrain) track(next http.Handler) http.Handler {
 	})
 }
 
+// finish wakes shutdown when the last registered handler returns.
 func (d *requestDrain) finish() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -114,6 +115,7 @@ func (d *requestDrain) stop() {
 	}
 }
 
+// count reports how many handlers still need cleanup.
 func (d *requestDrain) count() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()

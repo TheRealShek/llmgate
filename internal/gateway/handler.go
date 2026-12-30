@@ -93,7 +93,9 @@ func NewHandler(options HandlerOptions) http.Handler {
 	}
 
 	models := options.RequestLimits.Protect(&modelsHandler{
-		routing: routing, backends: backends, writeTimeout: options.Limits.StreamErrorTimeout,
+		routing:      routing,
+		backends:     backends,
+		writeTimeout: options.Limits.StreamErrorTimeout,
 	})
 	chat = options.RequestLimits.Protect(chat)
 
@@ -142,14 +144,15 @@ func (h *modelsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	delivery.finishCancellation(r.Context())
 }
 
+// healthHandler reports process liveness independently of backend health.
 func healthHandler(w http.ResponseWriter, r *http.Request) {
-	// Liveness only checks this process; an unavailable backend belongs to readiness.
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	// A failed write means the response could not be delivered; there is no further work.
 	_, _ = w.Write([]byte("ok\n"))
 }
 
+// backendHandler returns a 503 handler when the route has no configured target.
 func backendHandler(upstream http.Handler) http.Handler {
 	if upstream != nil {
 		return upstream
@@ -158,6 +161,7 @@ func backendHandler(upstream http.Handler) http.Handler {
 	return http.HandlerFunc(noBackendHandler)
 }
 
+// noBackendHandler reports that no inference server can take the request.
 func noBackendHandler(w http.ResponseWriter, r *http.Request) {
 	_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
 		Message: "no healthy backend available",

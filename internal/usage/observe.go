@@ -86,6 +86,7 @@ type observer struct {
 
 // feed buffers bounded JSON or assembles SSE lines across arbitrary writes.
 func (o *observer) feed(p []byte, at time.Time) {
+	// Discard oversized JSON metadata without interrupting the reply.
 	if !o.streaming {
 		if o.overflow {
 			return

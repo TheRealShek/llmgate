@@ -156,7 +156,7 @@ func (l *Limiter) Admit(ctx context.Context, key store.Key, body []byte) (Admiss
 }
 
 // Finish reconciles completed responses; uncertain outcomes retain the full reservation.
-// The independent deadline lets disconnects and revocation stop inference without skipping accounting.
+// Settlement has its own deadline so a disconnect cannot skip the final charge.
 func (p *Permit) Finish(ctx context.Context, record store.Usage) {
 	if p == nil {
 		return
@@ -171,6 +171,7 @@ func (p *Permit) Finish(ctx context.Context, record store.Usage) {
 	p.settle(ctx, charge)
 }
 
+// settle gives Redis a fresh deadline even when the client has disconnected.
 func (p *Permit) settle(ctx context.Context, charge int64) {
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
 	defer cancel()

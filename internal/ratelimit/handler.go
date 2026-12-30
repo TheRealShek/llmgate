@@ -47,7 +47,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Authentication supplies identity, client cancellation, and revocation signals.
+	// Use the authenticated key to spend one shared request credit.
 	// Only Redis admission gains this deadline; next keeps the original request context.
 	ctx, cancel := context.WithTimeout(r.Context(), h.limiter.timeout)
 	defer cancel()
@@ -89,6 +89,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.next.ServeHTTP(w, r)
 }
 
+// writeUnavailable rejects the request when the limiter cannot confirm a credit.
 func writeUnavailable(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{

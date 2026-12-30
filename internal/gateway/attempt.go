@@ -320,6 +320,7 @@ func (h *chatHandler) attempt(
 	return result
 }
 
+// writeProxyFailure sends the final upstream failure when no retry remains.
 func writeProxyFailure(w http.ResponseWriter, status int) {
 	_ = api.WriteError(w, status, api.Error{
 		Message: "upstream request failed",
@@ -373,6 +374,7 @@ func (w *deliveryWriter) watch(ctx context.Context, cancel context.CancelFunc) f
 	}
 }
 
+// deadline bounds one client operation and returns a function that clears its deadline.
 func (w *deliveryWriter) deadline(ctx context.Context) (func(), error) {
 	controller := http.NewResponseController(w.ResponseWriter)
 	if w.timeout <= 0 {
@@ -397,6 +399,7 @@ func (w *deliveryWriter) deadline(ctx context.Context) (func(), error) {
 	}, nil
 }
 
+// finishCancellation aborts the connection if delivery failed before cancellation.
 func (w *deliveryWriter) finishCancellation(_ context.Context) {
 	if w.failed.Load() {
 		panic(http.ErrAbortHandler)
@@ -427,6 +430,7 @@ func (w *deliveryWriter) fail() {
 	}
 }
 
+// begin refuses further writes after a delivery failure and starts the current write budget.
 func (w *deliveryWriter) begin() (func(), error) {
 	if w.failed.Load() {
 		return nil, io.ErrClosedPipe
@@ -453,6 +457,7 @@ func (w *deliveryWriter) WriteHeader(status int) {
 	w.commit(status)
 }
 
+// commit blocks replay on the first header, including an informational response.
 func (w *deliveryWriter) commit(status int) {
 	w.committed.Store(true)
 

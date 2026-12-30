@@ -80,6 +80,7 @@ func newForwarder(target *url.URL, transport http.RoundTripper) *httputil.Revers
 
 // handleUpstreamError maps transport and context failures into OpenAI-compatible HTTP error responses.
 func handleUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
+	// Find the attempt that can still choose another backend.
 	attempt, captured := r.Context().Value(attemptKey{}).(*Attempt)
 	if errors.Is(err, context.Canceled) && !captured {
 		return // Client disconnected early. Nothing to deliver.
@@ -97,6 +98,7 @@ func handleUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
 		status = responseError.status
 	}
 
+	// Save the outcome before deciding whether to send an error to the client.
 	if captured {
 		canceled := errors.Is(err, context.Canceled)
 		attempt.retryable = !canceled && !errors.Is(err, errResponseEncoding)

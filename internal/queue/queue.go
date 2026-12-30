@@ -161,6 +161,7 @@ func waitError(ctx context.Context, deadline time.Time, options WaitOptions) err
 	}
 }
 
+// release returns a slot under the same lock used to enqueue waiters.
 func (q *Queue) release() {
 	q.mu.Lock()
 	defer q.mu.Unlock()

@@ -91,6 +91,7 @@ func (c *RunConfig) NormalizeAndValidate() (*url.URL, error) {
 	// Build request URLs from scheme and host only so unexpected paths or queries cannot leak.
 	baseURL := &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
 
+	// Check how the runner will open connections and dispatch work.
 	if c.ConnectionPolicy == "" {
 		c.ConnectionPolicy = schema.ConnectionPolicyNewConnection
 	}
@@ -114,6 +115,7 @@ func (c *RunConfig) NormalizeAndValidate() (*url.URL, error) {
 	}
 	c.Limits = c.Limits.Normalize()
 
+	// Validate optional sampling before starting the workload.
 	if c.MetricsURL != "" || len(c.SlotsURLs) > 0 {
 		evCfg := evidence.Config{
 			MetricsURL: c.MetricsURL,
@@ -134,7 +136,7 @@ func (c *RunConfig) NormalizeAndValidate() (*url.URL, error) {
 // Run executes schedule against a single target using bounded pre-started workers and a monotonic clock.
 // When OutputDir is set, manifest.json and results.jsonl are written atomically before returning.
 func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, cfg RunConfig) (RunResult, error) {
-	// Phase 1: validate schedule and config, pre-resolve DNS, and build the HTTP client.
+	// Validate schedule and config, pre-resolve DNS, and build the HTTP client.
 	if err := schedule.Validate(); err != nil {
 		return RunResult{}, err
 	}
@@ -188,7 +190,7 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 		ScheduledCount:      len(schedule.Requests),
 	}
 
-	// Phase 2: complete warm-up requests sequentially before establishing t0.
+	// Complete warm-up requests sequentially before establishing t0.
 	warmupResults, err := runWarmup(ctx, client, endpointURL, cfg, schedule.Warmup)
 	manifest.WarmupResults = warmupResults
 	if err != nil {
@@ -204,7 +206,7 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	}
 	manifest.WarmupCompleted = true
 
-	// Phase 3: prepare dispatch order, result sink, and pre-started workers with zero queue.
+	// Prepare dispatch order, result sink, and pre-started workers with zero queue.
 	plan := buildDispatchPlan(schedule.Requests)
 	sink, err := newResultSink(cfg.OutputDir, len(schedule.Requests))
 	if err != nil {
@@ -257,7 +259,7 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	}
 	defer closeWorkers()
 
-	// Drain all distinct workers once before starting t0 so no worker lags behind spawn.
+	// Wait for every worker to be ready before starting the clock.
 	ready := make([]chan dispatchJob, cfg.MaxWorkers)
 	for i := range cfg.MaxWorkers {
 		ready[i] = <-idle
@@ -288,7 +290,7 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 		defer sampler.Abort()
 	}
 
-	// Phase 4: dispatch arrivals from monotonic t0 without buffering or catch-up bursts.
+	// Dispatch arrivals from monotonic t0 without buffering or catch-up bursts.
 	maxStartDelayNS := schedule.MaxStartDelayMS * schema.MSToNS
 	var timer *time.Timer
 	defer func() {
@@ -351,7 +353,7 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 		}
 	}
 
-	// Phase 5: close worker channels after waiting for every in-flight request to finish or hit drainDeadline.
+	// Close the job channels and wait for active requests to finish or hit the drain deadline.
 	closeWorkers()
 
 	var samplerErr error
@@ -435,6 +437,7 @@ func newEvalTransport(ctx context.Context, baseURL *url.URL, policy string, maxW
 		}
 	}
 
+	// Resolve the backend before measuring any client latency.
 	var dialAddrs []string
 	if net.ParseIP(host) != nil {
 		dialAddrs = []string{net.JoinHostPort(host, port)}
@@ -456,6 +459,7 @@ func newEvalTransport(ctx context.Context, baseURL *url.URL, policy string, maxW
 		}
 	}
 
+	// Keep the original host for TLS while dialing the resolved addresses.
 	dialer := &net.Dialer{
 		Timeout:   defaultDialTimeout,
 		KeepAlive: 30 * time.Second,
@@ -518,7 +522,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 		}
 		start := time.Now()
 
-		// Phase 1: build the request with a dedicated per-warmup deadline.
+		// Build the request with a dedicated per-warmup deadline.
 		reqCtx, cancel := context.WithTimeout(ctx, cfg.WarmupTimeout)
 		httpReq, err := newChatRequest(reqCtx, endpointURL, cfg.APIKey, w.Payload)
 		if err != nil {
@@ -529,7 +533,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 			return results, fmt.Errorf("warmup %q build request: %w", w.ID, err)
 		}
 
-		// Phase 2: send the warm-up request and classify transport failures.
+		// Send the warm-up request and classify transport failures.
 		resp, err := client.Do(httpReq)
 		if err != nil {
 			kind := classifyTransportErr(reqCtx, err)
@@ -547,7 +551,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 			return results, fmt.Errorf("warmup %q request failed: %s", w.ID, kind)
 		}
 
-		// Phase 3: parse the response body when HTTP 200 and capture compact metadata.
+		// Parse the response body when HTTP 200 and capture compact metadata.
 		status := resp.StatusCode
 		res.HTTPStatus = &status
 		res.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey)
@@ -572,7 +576,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 		res.E2EMS = float64(time.Since(start).Nanoseconds()) / float64(schema.MSToNS)
 		results = append(results, res)
 
-		// Phase 4: fail fast so the measured run never starts on an unwarmed target.
+		// Fail fast so the measured run never starts on an unwarmed target.
 		if resp.StatusCode != http.StatusOK {
 			return results, fmt.Errorf("warmup %q returned HTTP %d", w.ID, resp.StatusCode)
 		}
@@ -586,6 +590,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 
 // executeRequest sends one POST without automatic replay and captures exact monotonic offsets.
 func executeRequest(ctx context.Context, client *http.Client, endpointURL string, cfg RunConfig, t0 time.Time, drainCutoffNS int64, job dispatchJob) schema.ResultRow {
+	// Keep the scheduled arrival even if building the request fails.
 	row := schema.ResultRow{
 		RunID:        cfg.RunID,
 		ID:           job.req.ID,
@@ -614,6 +619,7 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 		return row
 	}
 
+	// Measure worker delay separately from connection and response time.
 	actualStartNS := time.Since(t0).Nanoseconds()
 	row.ActualStartNS = ptrInt64(actualStartNS)
 	row.StartLagNS = ptrInt64(actualStartNS - job.scheduledNS)
@@ -664,6 +670,7 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 
 	applyTraceFields(&row, &wroteRequestNS, &responseHeaderNS, &connReused)
 
+	// Record safe response metadata before reading the body.
 	status := resp.StatusCode
 	row.HTTPStatus = &status
 	row.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey)
@@ -690,6 +697,7 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 		minEventNS = *row.ResponseHeaderNS
 	}
 
+	// Use the requested response format to measure completion.
 	var parsed parse.Response
 	if job.req.Stream {
 		parsed = parse.SSEResponse(ctx, resp.Body, cfg.Limits, func() int64 {
@@ -699,6 +707,7 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 		parsed = parse.JSONResponse(ctx, resp.Body, cfg.Limits)
 	}
 
+	// Keep the end timestamp at or after every observed event.
 	endNS := time.Since(t0).Nanoseconds()
 	if parsed.LastTextNS != nil && endNS < *parsed.LastTextNS {
 		endNS = *parsed.LastTextNS
@@ -735,9 +744,13 @@ type noReplayBody struct {
 	r io.Reader
 }
 
+// Read streams the original payload without exposing a rewind operation.
 func (b noReplayBody) Read(p []byte) (int, error) { return b.r.Read(p) }
-func (noReplayBody) Close() error                 { return nil }
 
+// Close satisfies io.ReadCloser for the in-memory payload.
+func (noReplayBody) Close() error { return nil }
+
+// newChatRequest disables automatic replay so one arrival sends at most one POST.
 func newChatRequest(ctx context.Context, endpointURL, apiKey string, payload []byte) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, noReplayBody{r: bytes.NewReader(payload)})
 	if err != nil {
@@ -753,6 +766,7 @@ func newChatRequest(ctx context.Context, endpointURL, apiKey string, payload []b
 	return req, nil
 }
 
+// missedStartRow records a scheduled arrival that never reached the network.
 func missedStartRow(runID string, req schema.ScheduledRequest, scheduledNS int64, reason string) schema.ResultRow {
 	return schema.ResultRow{
 		RunID:             runID,
@@ -769,6 +783,7 @@ func missedStartRow(runID string, req schema.ScheduledRequest, scheduledNS int64
 	}
 }
 
+// classifyTransportErr distinguishes the run deadline from network timeouts.
 func classifyTransportErr(ctx context.Context, err error) string {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return "deadline_exceeded"
@@ -785,6 +800,7 @@ func classifyTransportErr(ctx context.Context, err error) string {
 	return "transport_error"
 }
 
+// redactIfSecret drops a value that contains the configured API key.
 func redactIfSecret(value, apiKey string) string {
 	if value == "" {
 		return ""
@@ -796,6 +812,7 @@ func redactIfSecret(value, apiKey string) string {
 	return value
 }
 
+// sanitizeRequestID keeps only short, safe identifiers for the result file.
 func sanitizeRequestID(value, apiKey string) string {
 	value = strings.TrimSpace(value)
 	if value == "" || len(value) > 128 {
@@ -816,6 +833,7 @@ func sanitizeRequestID(value, apiKey string) string {
 	return value
 }
 
+// sanitizeRetryAfter accepts a delay or HTTP date without retaining arbitrary header text.
 func sanitizeRetryAfter(value, apiKey string) string {
 	value = strings.TrimSpace(value)
 	if value == "" || len(value) > 64 {
@@ -834,6 +852,7 @@ func sanitizeRetryAfter(value, apiKey string) string {
 	return ""
 }
 
+// updateMax keeps the highest observed value across concurrent workers.
 func updateMax(target *atomic.Int64, value int64) {
 	for {
 		cur := target.Load()
@@ -843,6 +862,7 @@ func updateMax(target *atomic.Int64, value int64) {
 	}
 }
 
+// applyTraceFields copies only the connection events observed before the row closed.
 func applyTraceFields(row *schema.ResultRow, wroteRequestNS, responseHeaderNS *atomic.Int64, connReused *atomic.Int32) {
 	if v := wroteRequestNS.Load(); v >= 0 {
 		row.WroteRequestNS = ptrInt64(v)
@@ -860,6 +880,7 @@ func applyTraceFields(row *schema.ResultRow, wroteRequestNS, responseHeaderNS *a
 	}
 }
 
+// floorEndNS prevents a request from ending before its latest recorded network event.
 func floorEndNS(endNS, actualStartNS int64, row schema.ResultRow) int64 {
 	if endNS < actualStartNS {
 		endNS = actualStartNS
@@ -887,6 +908,7 @@ type resultSink struct {
 	rows     []schema.ResultRow
 }
 
+// newResultSink prepares indexed memory storage or a temporary JSONL file.
 func newResultSink(outputDir string, expectedCount int) (*resultSink, error) {
 	if outputDir == "" {
 		return &resultSink{rows: make([]schema.ResultRow, expectedCount)}, nil
@@ -913,6 +935,7 @@ func newResultSink(outputDir string, expectedCount int) (*resultSink, error) {
 	}, nil
 }
 
+// record stores a worker result and preserves the first encoding error.
 func (s *resultSink) record(index int, row schema.ResultRow) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -931,10 +954,12 @@ func (s *resultSink) record(index int, row schema.ResultRow) {
 	s.count++
 }
 
+// finish returns the result count and digest after publishing any file output.
 func (s *resultSink) finish(finalPath string) (int, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// In-memory runs hash the same JSONL representation as file runs.
 	if s.file == nil {
 		jsonlBytes, err := schema.MarshalJSONL(s.rows)
 		if err != nil {
@@ -943,6 +968,7 @@ func (s *resultSink) finish(finalPath string) (int, string, error) {
 		return len(s.rows), schema.SHA256Hex(jsonlBytes), nil
 	}
 
+	// Publish the temporary file only after every buffered row reaches disk.
 	tmp := s.file
 	tmpName := s.tmpName
 	s.file = nil
@@ -973,6 +999,7 @@ func (s *resultSink) finish(finalPath string) (int, string, error) {
 	return s.count, hex.EncodeToString(s.hasher.Sum(nil)), nil
 }
 
+// abort discards unpublished output after a failed run.
 func (s *resultSink) abort() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -987,6 +1014,7 @@ func (s *resultSink) abort() {
 
 func ptrInt64(v int64) *int64 { return &v }
 
+// newRunID combines a timestamp with a random suffix for concurrent runs.
 func newRunID() string {
 	var raw [4]byte
 	_, _ = rand.Read(raw[:])

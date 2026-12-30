@@ -18,19 +18,23 @@ import (
 	"github.com/therealshek/llmgate/internal/eval/score"
 )
 
+// main cancels the active command on shutdown and reports its final error.
 func main() {
+	// Pass shutdown signals to the running experiment.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
 	err := run(ctx, os.Args[1:])
 
 	stop()
 
+	// Keep diagnostics separate from reports on stdout.
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "eval: %v\n", err)
 		os.Exit(1)
 	}
 }
 
+// run dispatches one evaluation command with its own flags.
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("usage: eval <generate|project|run|score> [flags]")
@@ -50,7 +54,9 @@ func run(ctx context.Context, args []string) error {
 	}
 }
 
+// runGenerate writes a schedule and optionally derives a projection from the same bytes.
 func runGenerate(args []string) error {
+	// Resolve the workload and output paths before generating any requests.
 	opts, err := parseGenerateFlags(args)
 	if err != nil {
 		return err
@@ -61,6 +67,7 @@ func runGenerate(args []string) error {
 		return err
 	}
 
+	// Hash the exact bytes written to disk so both projection paths agree.
 	raw, err := json.MarshalIndent(sched, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal schedule: %w", err)
@@ -95,11 +102,13 @@ type generateOptions struct {
 	projectionOut string
 }
 
+// parseGenerateFlags separates output paths from the workload sent to the generator.
 func parseGenerateFlags(args []string) (generateOptions, error) {
 	var opts generateOptions
 	cfg := &opts.config
 	fs := flag.NewFlagSet("generate", flag.ContinueOnError)
 
+	// Choose the output files and identify the experiment.
 	fs.StringVar(&opts.outPath, "out", "", "path to write generated schedule JSON")
 	fs.StringVar(&opts.projectionOut, "projection-out", "",
 		"optional path to write body-free projection JSON")
@@ -109,6 +118,7 @@ func parseGenerateFlags(args []string) (generateOptions, error) {
 	fs.StringVar(&cfg.ExperimentID, "experiment-id", "", "optional experiment identifier")
 	fs.StringVar(&cfg.Split, "split", generate.DefaultSplit, "dataset split label")
 
+	// Set the arrival pattern and warm-up size.
 	ratesRaw := fs.String("rates", "", "comma-separated target RPS values for sweep profile")
 	fs.Float64Var(&cfg.CapacityRPS, "capacity-rps", 0,
 		"baseline capacity RPS for overload profile (50/90/150/50%)")
@@ -116,6 +126,7 @@ func parseGenerateFlags(args []string) (generateOptions, error) {
 		"duration of each interval step")
 	fs.IntVar(&cfg.WarmupCount, "warmup-count", 0, "number of sequential pre-t0 warm-up requests")
 
+	// Give each caller its own output cap and latency deadlines.
 	fs.StringVar(&cfg.Model, "model", generate.DefaultModel, "model name for chat completion payloads")
 	fs.IntVar(&cfg.DevMaxTokens, "dev-max-tokens", generate.DefaultDevMaxTokens,
 		"max_tokens for developer requests")
@@ -131,6 +142,7 @@ func parseGenerateFlags(args []string) (generateOptions, error) {
 	fs.DurationVar(&cfg.E2EAssistant, "e2e-assistant", generate.DefaultE2EAssistant,
 		"E2E deadline for assistant requests")
 
+	// Bound late starts and the time allowed to finish outstanding work.
 	cfg.DrainTimeout = fs.Duration("drain-timeout", generate.DefaultDrainTimeout,
 		"post-window drain timeout")
 	cfg.MaxStartDelay = fs.Duration("max-start-delay", generate.DefaultMaxStartDelay,
@@ -161,6 +173,7 @@ func parseGenerateFlags(args []string) (generateOptions, error) {
 		}
 	}
 
+	// Only a sweep takes explicit rates. Overload uses a fraction of capacity.
 	if cfg.Profile == generate.ProfileSweep {
 		rates, err := generate.ParseRates(*ratesRaw)
 		if err != nil {
@@ -173,6 +186,7 @@ func parseGenerateFlags(args []string) (generateOptions, error) {
 	return opts, nil
 }
 
+// runProject removes request bodies while preserving the schedule digest for scoring.
 func runProject(args []string) error {
 	fs := flag.NewFlagSet("project", flag.ContinueOnError)
 	schedulePath := fs.String("schedule", "", "path to schedule JSON")
@@ -186,6 +200,7 @@ func runProject(args []string) error {
 		return fmt.Errorf("project requires -schedule and -out")
 	}
 
+	// Bind the body-free projection to the original schedule bytes.
 	schedule, sha, err := schema.LoadSchedule(*schedulePath)
 	if err != nil {
 		return err
@@ -200,17 +215,20 @@ func runProject(args []string) error {
 	return nil
 }
 
+// runEval loads a frozen schedule and runs it against the selected endpoint.
 func runEval(ctx context.Context, args []string) error {
 	opts, err := parseRunFlags(args)
 	if err != nil {
 		return err
 	}
 
+	// Validate the schedule before reading the credential.
 	schedule, sha, err := schema.LoadSchedule(opts.schedulePath)
 	if err != nil {
 		return err
 	}
 
+	// Supply the key only to the live runner.
 	opts.config.APIKey = os.Getenv(opts.apiKeyEnv)
 	result, err := runner.Run(ctx, schedule, sha, opts.config)
 	if err != nil {
@@ -228,23 +246,27 @@ type runOptions struct {
 	apiKeyEnv    string
 }
 
+// parseRunFlags keeps the credential variable name separate from the runner’s API key.
 func parseRunFlags(args []string) (runOptions, error) {
 	var opts runOptions
 	cfg := &opts.config
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 
+	// Select the target, schedule and destination for this run.
 	fs.StringVar(&opts.schedulePath, "schedule", "", "path to schedule JSON")
 	fs.StringVar(&cfg.TargetURL, "target", "", "target gateway or backend base URL")
 	fs.StringVar(&cfg.OutputDir, "out", "", "directory to write manifest.json and results.jsonl")
 	fs.StringVar(&opts.apiKeyEnv, "api-key-env", "LLMGATE_API_KEY",
 		"env var containing optional Bearer API key")
 
+	// Bound concurrency and warm-up time before the first measured arrival.
 	fs.StringVar(&cfg.ConnectionPolicy, "connection-policy", schema.ConnectionPolicyNewConnection,
 		"new_connection or keep_alive")
 	fs.IntVar(&cfg.MaxWorkers, "max-workers", 16, "number of pre-started concurrent workers")
 	fs.DurationVar(&cfg.WarmupTimeout, "warmup-timeout", runner.DefaultWarmupTimeout,
 		"timeout for each sequential warm-up request")
 
+	// Record enough context to compare repeated runs.
 	fs.StringVar(&cfg.RunID, "run-id", "", "optional run identifier")
 	fs.StringVar(&cfg.RepeatID, "repeat-id", "", "optional repeat identifier")
 	fs.StringVar(&cfg.Policy, "policy", "", "optional routing policy label")
@@ -258,6 +280,7 @@ func parseRunFlags(args []string) (runOptions, error) {
 	fs.StringVar(&cfg.CodeRevision, "code-revision", "", "optional gateway code revision")
 	fs.StringVar(&cfg.TemplateRevision, "template-revision", "", "optional chat template revision")
 
+	// Collect optional backend evidence alongside the client results.
 	fs.StringVar(&cfg.MetricsURL, "metrics-url", "",
 		"optional Prometheus /v1/metrics URL for evidence.jsonl sidecar sampling")
 	slotsURL := fs.String("slots-url", "",
@@ -278,8 +301,9 @@ func parseRunFlags(args []string) (runOptions, error) {
 	return opts, nil
 }
 
+// runScore scores saved artifacts offline and publishes the report even if integrity fails.
 func runScore(args []string) error {
-	// Phase 1: parse and validate required flags.
+	// Parse and validate required flags.
 	fs := flag.NewFlagSet("score", flag.ContinueOnError)
 	projectionPath := fs.String("projection", "", "path to body-free projection JSON")
 	manifestPath := fs.String("manifest", "", "path to manifest.json")
@@ -296,7 +320,7 @@ func runScore(args []string) error {
 		return fmt.Errorf("score requires -projection, -manifest, and -results")
 	}
 
-	// Phase 2: load projection, manifest, and results with digest verification.
+	// Load projection, manifest, and results with digest verification.
 	proj, err := schema.LoadProjection(*projectionPath)
 	if err != nil {
 		return err
@@ -312,7 +336,7 @@ func runScore(args []string) error {
 		return err
 	}
 
-	// Phase 3: score artifacts and emit the report to file or stdout.
+	// Score artifacts and emit the report to file or stdout.
 	report := score.Score(proj, manifest, rows, resultsSHA)
 	if *outPath != "" {
 		switch *format {
@@ -342,7 +366,7 @@ func runScore(args []string) error {
 		}
 	}
 
-	// Phase 4: exit non-zero when integrity checks failed.
+	// Exit non-zero when integrity checks failed.
 	if report.Integrity.Status != score.VerdictPass {
 		return fmt.Errorf("%w: %s", score.ErrIntegrityFailed, strings.Join(report.Integrity.Reasons, "; "))
 	}

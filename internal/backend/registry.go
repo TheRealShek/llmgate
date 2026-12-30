@@ -191,6 +191,7 @@ func (r *Registry) record(index int, healthy bool) {
 	backend := &r.entries[index]
 	previous := backend.state.Healthy
 
+	// Require consecutive probes before changing health.
 	if healthy {
 		backend.failures = 0
 		if backend.successes < r.options.Successes {
@@ -211,6 +212,7 @@ func (r *Registry) record(index int, healthy bool) {
 		}
 	}
 
+	// Wake waiters on failure and give new arrivals a fresh signal after recovery.
 	if previous != backend.state.Healthy {
 		if backend.state.Healthy {
 			backend.unavailable = make(chan struct{})

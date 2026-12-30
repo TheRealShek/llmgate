@@ -70,7 +70,9 @@ func (d *requestDrain) track(next http.Handler) http.Handler {
 			d.mu.Unlock()
 
 			_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
-				Message: "server is shutting down", Type: "server_error", Code: "server_shutting_down",
+				Message: "server is shutting down",
+				Type:    "server_error",
+				Code:    "server_shutting_down",
 			})
 
 			return

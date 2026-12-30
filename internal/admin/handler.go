@@ -276,7 +276,9 @@ func (h *keyHandler) revokeKey(w http.ResponseWriter, r *http.Request) {
 func writeUnauthorized(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", "Bearer")
 	_ = api.WriteError(w, http.StatusUnauthorized, api.Error{
-		Message: "invalid admin credential", Type: "authentication_error", Code: "invalid_admin_token",
+		Message: "invalid admin credential",
+		Type:    "authentication_error",
+		Code:    "invalid_admin_token",
 	})
 }
 
@@ -287,6 +289,8 @@ func writeError(w http.ResponseWriter, status int, message, code string) {
 	}
 
 	_ = api.WriteError(w, status, api.Error{
-		Message: message, Type: errorType, Code: code,
+		Message: message,
+		Type:    errorType,
+		Code:    code,
 	})
 }

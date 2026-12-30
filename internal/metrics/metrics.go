@@ -47,8 +47,11 @@ type Metrics struct {
 func New(options Options) *Metrics {
 	// Use a private registry so gateway instances do not share collectors.
 	m := &Metrics{
-		registry: prometheus.NewRegistry(), keys: make(map[int64]string), backends: make(map[string]bool),
-		keyCapacity: options.KeyCapacity, scrapeTimeout: options.ScrapeTimeout,
+		registry:      prometheus.NewRegistry(),
+		keys:          make(map[int64]string),
+		backends:      make(map[string]bool),
+		keyCapacity:   options.KeyCapacity,
+		scrapeTimeout: options.ScrapeTimeout,
 	}
 	m.requests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "gateway_requests_total",
@@ -104,7 +107,9 @@ func New(options Options) *Metrics {
 	m.requests.WithLabelValues("none", "none", "200")
 	m.duration.WithLabelValues("none")
 	m.scrape = promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{
-		MaxRequestsInFlight: options.MaxScrapes, Timeout: options.ScrapeTimeout, DisableCompression: true,
+		MaxRequestsInFlight: options.MaxScrapes,
+		Timeout:             options.ScrapeTimeout,
+		DisableCompression:  true,
 	})
 
 	return m

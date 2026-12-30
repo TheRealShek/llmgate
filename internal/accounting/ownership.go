@@ -192,9 +192,15 @@ func (q *Queue) recoverExpired(ctx context.Context) error {
 		}
 
 		outcome, err := padded(store.Usage{
-			RequestID: record.RequestID, KeyID: record.KeyID, Backend: record.Backend,
-			Model: record.Model, Streaming: record.Streaming, StartedAt: record.StartedAt,
-			Duration: max(0, now.Sub(record.StartedAt)), Status: store.UsageInterrupted, Recovered: true,
+			RequestID: record.RequestID,
+			KeyID:     record.KeyID,
+			Backend:   record.Backend,
+			Model:     record.Model,
+			Streaming: record.Streaming,
+			StartedAt: record.StartedAt,
+			Duration:  max(0, now.Sub(record.StartedAt)),
+			Status:    store.UsageInterrupted,
+			Recovered: true,
 		})
 		if err != nil {
 			return err

@@ -90,8 +90,11 @@ func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadat
 	}
 
 	record := store.Usage{
-		RequestID: id, KeyID: key.ID, Backend: r.options.Backend,
-		Streaming: metadata.Streaming, StartedAt: started,
+		RequestID: id,
+		KeyID:     key.ID,
+		Backend:   r.options.Backend,
+		Streaming: metadata.Streaming,
+		StartedAt: started,
 	}
 	if metadata.Model != "" && len(metadata.Model) <= 256 && !strings.ContainsRune(metadata.Model, 0) {
 		record.Model = &metadata.Model
@@ -107,10 +110,16 @@ func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadat
 	defer cancel()
 
 	err := r.options.Store.RecordAdmission(admitCtx, store.Admission{
-		RequestID: record.RequestID, KeyID: record.KeyID, Backend: record.Backend,
-		Model: record.Model, Streaming: record.Streaming, StartedAt: record.StartedAt,
-		ReservationID: reservation.ID, ReservationDay: reservation.Day,
-		PromptTokens: reservation.PromptTokens, OutputTokens: reservation.OutputTokens,
+		RequestID:      record.RequestID,
+		KeyID:          record.KeyID,
+		Backend:        record.Backend,
+		Model:          record.Model,
+		Streaming:      record.Streaming,
+		StartedAt:      record.StartedAt,
+		ReservationID:  reservation.ID,
+		ReservationDay: reservation.Day,
+		PromptTokens:   reservation.PromptTokens,
+		OutputTokens:   reservation.OutputTokens,
 	}, metadata.Cancel)
 	if err != nil || admitCtx.Err() != nil {
 		requestlog.Logger(request.Context()).ErrorContext(request.Context(), "inference admission write failed", "key_id", key.ID)
@@ -119,8 +128,10 @@ func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadat
 
 	// Only admitted attempts receive a response observer.
 	observed := &observer{
-		streaming: metadata.Streaming, maxBytes: r.options.MaxBytes,
-		firstLine: true, first: metadata.FirstData,
+		streaming: metadata.Streaming,
+		maxBytes:  r.options.MaxBytes,
+		firstLine: true,
+		first:     metadata.FirstData,
 	}
 
 	return &Observation{

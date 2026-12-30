@@ -20,7 +20,9 @@ func (q *Queue) Protect(next http.Handler) http.Handler {
 			(r.Method == http.MethodGet && r.URL.Path == "/v1/models")
 		if protected && !q.StorageReady() {
 			_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
-				Message: "accounting storage unavailable", Type: "server_error", Code: "accounting_storage_unavailable",
+				Message: "accounting storage unavailable",
+				Type:    "server_error",
+				Code:    "accounting_storage_unavailable",
 			})
 
 			return

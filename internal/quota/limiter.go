@@ -117,7 +117,11 @@ func (l *Limiter) Admit(ctx context.Context, key store.Key, body []byte) (Admiss
 	// Reserve input and available output in one Redis operation.
 	reserveCtx, cancel := context.WithTimeout(ctx, l.options.RedisTimeout)
 	reservation, err := l.reservations.Reserve(reserveCtx, Budget{
-		KeyID: key.ID, Limit: key.TokensPerDay, HardLimit: key.TokensPerDay + grace, PromptTokens: prompt, MaxOutputTokens: output,
+		KeyID:           key.ID,
+		Limit:           key.TokensPerDay,
+		HardLimit:       key.TokensPerDay + grace,
+		PromptTokens:    prompt,
+		MaxOutputTokens: output,
 	})
 	reserveErr := reserveCtx.Err()
 

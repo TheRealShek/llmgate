@@ -83,8 +83,10 @@ func NewHandler(options HandlerOptions) http.Handler {
 	})
 	if configured {
 		chat = &chatHandler{
-			backends: backends, routing: routing,
-			maxBodyBytes: options.Limits.MaxBodyBytes, maxTokens: options.Limits.MaxTokens,
+			backends:           backends,
+			routing:            routing,
+			maxBodyBytes:       options.Limits.MaxBodyBytes,
+			maxTokens:          options.Limits.MaxTokens,
 			maxAttempts:        max(1, min(2, options.Limits.MaxAttempts)),
 			streamErrorTimeout: options.Limits.StreamErrorTimeout,
 		}

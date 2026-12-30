@@ -77,7 +77,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", strconv.FormatInt(max(1, seconds), 10))
 		w.Header().Set("Cache-Control", "no-store")
 		_ = api.WriteError(w, http.StatusTooManyRequests, api.Error{
-			Message: "request rate limit exceeded", Type: "rate_limit_error", Code: "rate_limit_exceeded",
+			Message: "request rate limit exceeded",
+			Type:    "rate_limit_error",
+			Code:    "rate_limit_exceeded",
 		})
 
 		return
@@ -90,6 +92,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func writeUnavailable(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
-		Message: "request limiting unavailable", Type: "server_error", Code: "rate_limit_unavailable",
+		Message: "request limiting unavailable",
+		Type:    "server_error",
+		Code:    "rate_limit_unavailable",
 	})
 }

@@ -345,7 +345,9 @@ func (q *Queue) Flush(ctx context.Context) (int, error) {
 	}
 
 	ids, err := q.client.ZRangeByScore(ctx, q.keys[1], &redis.ZRangeBy{
-		Min: "-inf", Max: "9007199254740991", Count: int64(q.options.BatchSize),
+		Min:   "-inf",
+		Max:   "9007199254740991",
+		Count: int64(q.options.BatchSize),
 	}).Result()
 	if err != nil {
 		return 0, ErrUnavailable
@@ -407,8 +409,11 @@ func (q *Queue) Flush(ctx context.Context) (int, error) {
 		}
 
 		reservation := quota.Reservation{
-			ID: a.ReservationID, KeyID: a.KeyID, Day: a.ReservationDay,
-			PromptTokens: a.PromptTokens, OutputTokens: a.OutputTokens,
+			ID:           a.ReservationID,
+			KeyID:        a.KeyID,
+			Day:          a.ReservationDay,
+			PromptTokens: a.PromptTokens,
+			OutputTokens: a.OutputTokens,
 		}
 
 		charge := quota.Charge(reservation, *record.Usage)

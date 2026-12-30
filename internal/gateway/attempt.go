@@ -147,7 +147,9 @@ func (h *chatHandler) attempt(
 
 	if upstream == nil {
 		_ = api.WriteError(w, http.StatusNotImplemented, api.Error{
-			Message: "streaming chat is not configured", Type: "server_error", Code: "streaming_not_supported",
+			Message: "streaming chat is not configured",
+			Type:    "server_error",
+			Code:    "streaming_not_supported",
 		})
 
 		return result
@@ -228,7 +230,9 @@ func (h *chatHandler) attempt(
 		admission.Permit.Release(request.Context())
 
 		_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
-			Message: "usage recording unavailable", Type: "server_error", Code: "usage_unavailable",
+			Message: "usage recording unavailable",
+			Type:    "server_error",
+			Code:    "usage_unavailable",
 		})
 
 		return result
@@ -315,7 +319,9 @@ func (h *chatHandler) attempt(
 
 func writeProxyFailure(w http.ResponseWriter, status int) {
 	_ = api.WriteError(w, status, api.Error{
-		Message: "upstream request failed", Type: "server_error", Code: "upstream_error",
+		Message: "upstream request failed",
+		Type:    "server_error",
+		Code:    "upstream_error",
 	})
 }
 

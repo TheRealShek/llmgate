@@ -45,6 +45,7 @@ func (a *Authenticator) cacheKey(hash [sha256.Size]byte, key store.Key, expiresA
 	a.cache[hash] = a.cacheOrder.PushBack(entry)
 }
 
+// removeCached evicts the entry from both the lookup table and the eviction list.
 func (a *Authenticator) removeCached(element *list.Element) {
 	delete(a.cache, element.Value.(cacheEntry).hash)
 	a.cacheOrder.Remove(element)

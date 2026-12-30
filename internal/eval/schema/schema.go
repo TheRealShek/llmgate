@@ -321,7 +321,7 @@ func ParseSchedule(raw []byte) (Schedule, error) {
 
 // Validate checks schema version, timeline bounds, references, uniqueness, and request payloads without mutating s.
 func (s Schedule) Validate() error {
-	// Phase 1: check header versions, identifiers, bounds, intervals, and caller SLOs.
+	// Check header versions, identifiers, bounds, intervals, and caller SLOs.
 	intervals, err := validateTimelineHeader(timelineHeader{
 		schemaVersion:      s.SchemaVersion,
 		expectedVersion:    ScheduleSchemaVersion,
@@ -339,7 +339,7 @@ func (s Schedule) Validate() error {
 		return err
 	}
 
-	// Phase 2: validate warm-up requests and payloads.
+	// Validate warm-up requests and payloads.
 	warmupIDs := make(map[string]struct{}, len(s.Warmup))
 	for i := range s.Warmup {
 		req := &s.Warmup[i]
@@ -359,7 +359,7 @@ func (s Schedule) Validate() error {
 		}
 	}
 
-	// Phase 3: validate scheduled requests, references, payload stream flags, and effective deadlines.
+	// Validate scheduled requests, references, payload stream flags, and effective deadlines.
 	if len(s.Requests) == 0 {
 		return fmt.Errorf("%w: at least one scheduled request is required", ErrInvalidSchedule)
 	}
@@ -457,6 +457,7 @@ func (p Projection) Validate() error {
 		return fmt.Errorf("%w: schedule_sha256 must be a 64-character lowercase hex SHA-256 digest", ErrInvalidProjection)
 	}
 
+	// Validate the same timeline used by the original schedule.
 	intervals, err := validateTimelineHeader(timelineHeader{
 		schemaVersion:      p.SchemaVersion,
 		expectedVersion:    ProjectionSchemaVersion,
@@ -474,6 +475,7 @@ func (p Projection) Validate() error {
 		return err
 	}
 
+	// Check the warm-up summary without needing its request bodies.
 	if p.WarmupCount < 0 {
 		return fmt.Errorf("%w: warmup_count must be non-negative", ErrInvalidProjection)
 	}
@@ -487,6 +489,7 @@ func (p Projection) Validate() error {
 		return fmt.Errorf("%w: at least one request is required", ErrInvalidProjection)
 	}
 
+	// Match each projected arrival to a caller and interval.
 	seen := make(map[string]struct{}, len(p.Requests))
 	for i, req := range p.Requests {
 		callerSLO, err := validateRequestRef(requestRef{
@@ -698,6 +701,7 @@ type timelineHeader struct {
 	callers            map[string]CallerSLO
 }
 
+// validateTimelineHeader checks the shared schedule and projection fields before indexing intervals.
 func validateTimelineHeader(h timelineHeader, sentinel error) (map[string]Interval, error) {
 	if h.schemaVersion != h.expectedVersion {
 		return nil, fmt.Errorf("%w: %s=%d", ErrUnsupportedSchema, h.versionField, h.schemaVersion)
@@ -740,6 +744,7 @@ type requestRef struct {
 	arrivalMS  int64
 }
 
+// validateRequestRef binds a unique request to a known caller and interval.
 func validateRequestRef(ref requestRef, seen map[string]struct{}, callers map[string]CallerSLO, intervals map[string]Interval, sentinel error) (CallerSLO, error) {
 	if strings.TrimSpace(ref.id) == "" {
 		return CallerSLO{}, fmt.Errorf("%w: requests[%d] id is required", sentinel, ref.index)

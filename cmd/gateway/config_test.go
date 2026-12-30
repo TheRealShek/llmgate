@@ -15,7 +15,6 @@ func TestLoadConfigUpstreamURL(t *testing.T) {
 		value     string
 		wantError bool
 	}{
-		{name: "unset"},
 		{name: "HTTP backend", value: "http://localhost:8081"},
 		{name: "HTTPS base path", value: "https://backend.example/api/"},
 		{name: "IPv6 backend", value: "http://[::1]:8081"},
@@ -66,14 +65,6 @@ func TestLoadConfigUpstreamURL(t *testing.T) {
 				t.Fatalf("loadConfig() unexpected error: %v", err)
 			}
 
-			if tt.value == "" {
-				if len(cfg.inference.targets) != 0 {
-					t.Fatal("unset URL must remain nil")
-				}
-
-				return
-			}
-
 			if len(cfg.inference.targets) != 1 || cfg.inference.targets[0].url.String() != tt.value {
 				t.Fatalf("upstream URL = %v, want %q", cfg.inference.targets, tt.value)
 			}
@@ -81,596 +72,137 @@ func TestLoadConfigUpstreamURL(t *testing.T) {
 	}
 }
 
-// TestLoadConfig checks default configuration values, environment overrides,
-// and validation of invalid or non-positive durations.
 func TestLoadConfig(t *testing.T) {
-	tests := []struct {
-		name      string
-		env       map[string]string
-		want      config
-		wantError bool
-	}{
-		{
-			name: "defaults",
-			env:  map[string]string{},
-			want: config{
-				usage: usageConfig{
-					writeTimeout:        2 * time.Second,
-					observationMaxBytes: 64 << 10,
-				},
-				metrics: metricsConfig{
-					keyLabelCapacity:     0,
-					maxConcurrentScrapes: 2,
-					scrapeTimeout:        2 * time.Second,
-				},
-				postgres: postgresConfig{
-					url:            "postgres://localhost/llmgate",
-					maxConnections: 10,
-					connectTimeout: 5 * time.Second,
-				},
-				auth: authConfig{
-					keyStoreTimeout: 2 * time.Second,
-					cacheTTL:        30 * time.Second,
-					cacheCapacity:   1024,
-				},
-				redis: redisConfig{
-					url:            "redis://127.0.0.1:6379/0",
-					maxConnections: 10,
-					connectTimeout: 2 * time.Second,
-				},
-				rateLimit: rateLimitConfig{
-					checkTimeout: 500 * time.Millisecond,
-				},
-				quota: quotaConfig{
-					promptCountTimeout:    2 * time.Second,
-					redisTimeout:          500 * time.Millisecond,
-					maxCountResponseBytes: 8 << 20,
-				},
-				server: serverConfig{
-					address:                ":8080",
-					readTimeout:            10 * time.Second,
-					readHeaderTimeout:      5 * time.Second,
-					idleTimeout:            60 * time.Second,
-					shutdownTimeout:        10 * time.Second,
-					shutdownCleanupTimeout: 3 * time.Second,
-				},
-				chat: chatConfig{
-					maxRequestBodyBytes: 1 << 20,
-					maxOutputTokens:     1024,
-					maxBackendAttempts:  2,
-				},
-				inference: inferenceConfig{
-					circuitBreaker:        backendCircuitConfig{failureThreshold: 3, cooldown: 10 * time.Second},
-					connectTimeout:        5 * time.Second,
-					responseHeaderTimeout: 30 * time.Second,
-					streamIdleTimeout:     30 * time.Second,
-					health: backendHealthConfig{
-						probeTimeout:     2 * time.Second,
-						probeInterval:    5 * time.Second,
-						failureThreshold: 3,
-						successThreshold: 2,
-					},
-					admission: inferenceAdmissionConfig{
-						defaultActiveSlots:   1,
-						defaultQueueCapacity: 4,
-						queueWaitTimeout:     5 * time.Second,
-					},
-					jsonResponseTimeout: 30 * time.Second,
-				},
-			},
-		},
-		{
-			name: "custom environment values",
-			env: map[string]string{
-				"GATEWAY_ADDR":                     "127.0.0.1:9090",
-				"GATEWAY_READ_TIMEOUT":             "3s",
-				"GATEWAY_MAX_BODY_BYTES":           "2048",
-				"GATEWAY_MAX_TOKENS":               "512",
-				"GATEWAY_UPSTREAM_CONNECT_TIMEOUT": "2s",
-				"GATEWAY_UPSTREAM_HEADER_TIMEOUT":  "3s",
-				"GATEWAY_STREAM_IDLE_TIMEOUT":      "4s",
-				"GATEWAY_READINESS_TIMEOUT":        "500ms",
-				"GATEWAY_UPSTREAM_TIMEOUT":         "20s",
-				"GATEWAY_READ_HEADER_TIMEOUT":      "2s",
-				"GATEWAY_IDLE_TIMEOUT":             "30s",
-				"GATEWAY_SHUTDOWN_TIMEOUT":         "15s",
-				"GATEWAY_SHUTDOWN_CLEANUP_TIMEOUT": "4s",
-			},
-			want: config{
-				usage: usageConfig{
-					writeTimeout:        2 * time.Second,
-					observationMaxBytes: 64 << 10,
-				},
-				metrics: metricsConfig{
-					keyLabelCapacity:     0,
-					maxConcurrentScrapes: 2,
-					scrapeTimeout:        2 * time.Second,
-				},
-				postgres: postgresConfig{
-					url:            "postgres://localhost/llmgate",
-					maxConnections: 10,
-					connectTimeout: 5 * time.Second,
-				},
-				auth: authConfig{
-					keyStoreTimeout: 2 * time.Second,
-					cacheTTL:        30 * time.Second,
-					cacheCapacity:   1024,
-				},
-				redis: redisConfig{
-					url:            "redis://127.0.0.1:6379/0",
-					maxConnections: 10,
-					connectTimeout: 2 * time.Second,
-				},
-				rateLimit: rateLimitConfig{
-					checkTimeout: 500 * time.Millisecond,
-				},
-				quota: quotaConfig{
-					promptCountTimeout:    2 * time.Second,
-					redisTimeout:          500 * time.Millisecond,
-					maxCountResponseBytes: 8 << 20,
-				},
-				server: serverConfig{
-					address:                "127.0.0.1:9090",
-					readTimeout:            3 * time.Second,
-					readHeaderTimeout:      2 * time.Second,
-					idleTimeout:            30 * time.Second,
-					shutdownTimeout:        15 * time.Second,
-					shutdownCleanupTimeout: 4 * time.Second,
-				},
-				chat: chatConfig{
-					maxRequestBodyBytes: 2048,
-					maxOutputTokens:     512,
-					maxBackendAttempts:  2,
-				},
-				inference: inferenceConfig{
-					circuitBreaker:        backendCircuitConfig{failureThreshold: 3, cooldown: 10 * time.Second},
-					connectTimeout:        2 * time.Second,
-					responseHeaderTimeout: 3 * time.Second,
-					streamIdleTimeout:     4 * time.Second,
-					health: backendHealthConfig{
-						probeTimeout:     500 * time.Millisecond,
-						probeInterval:    5 * time.Second,
-						failureThreshold: 3,
-						successThreshold: 2,
-					},
-					admission: inferenceAdmissionConfig{
-						defaultActiveSlots:   1,
-						defaultQueueCapacity: 4,
-						queueWaitTimeout:     5 * time.Second,
-					},
-					jsonResponseTimeout: 20 * time.Second,
-				},
-			},
-		},
-		{
-			name:      "zero readiness timeout",
-			env:       map[string]string{"GATEWAY_READINESS_TIMEOUT": "0s"},
-			wantError: true,
-		},
-		{
-			name:      "negative readiness timeout",
-			env:       map[string]string{"GATEWAY_READINESS_TIMEOUT": "-1s"},
-			wantError: true,
-		},
-		{
-			name:      "invalid readiness timeout",
-			env:       map[string]string{"GATEWAY_READINESS_TIMEOUT": "bad"},
-			wantError: true,
-		},
-		{
-			name:      "zero connect timeout",
-			env:       map[string]string{"GATEWAY_UPSTREAM_CONNECT_TIMEOUT": "0s"},
-			wantError: true,
-		},
-		{
-			name:      "invalid response header timeout",
-			env:       map[string]string{"GATEWAY_UPSTREAM_HEADER_TIMEOUT": "bad"},
-			wantError: true,
-		},
-		{
-			name:      "negative stream idle timeout",
-			env:       map[string]string{"GATEWAY_STREAM_IDLE_TIMEOUT": "-1s"},
-			wantError: true,
-		},
-		{
-			name:      "zero read timeout",
-			env:       map[string]string{"GATEWAY_READ_TIMEOUT": "0s"},
-			wantError: true,
-		},
-		{
-			name:      "invalid body limit",
-			env:       map[string]string{"GATEWAY_MAX_BODY_BYTES": "bad"},
-			wantError: true,
-		},
-		{
-			name:      "zero body limit",
-			env:       map[string]string{"GATEWAY_MAX_BODY_BYTES": "0"},
-			wantError: true,
-		},
-		{
-			name:      "negative body limit",
-			env:       map[string]string{"GATEWAY_MAX_BODY_BYTES": "-1"},
-			wantError: true,
-		},
-		{
-			name:      "zero upstream timeout",
-			env:       map[string]string{"GATEWAY_UPSTREAM_TIMEOUT": "0s"},
-			wantError: true,
-		},
-		{
-			name: "invalid read header timeout syntax",
-			env: map[string]string{
-				"GATEWAY_READ_HEADER_TIMEOUT": "not-a-duration",
-			},
-			wantError: true,
-		},
-		{
-			name: "negative read header timeout",
-			env: map[string]string{
-				"GATEWAY_READ_HEADER_TIMEOUT": "-1s",
-			},
-			wantError: true,
-		},
-		{
-			name: "zero read header timeout",
-			env: map[string]string{
-				"GATEWAY_READ_HEADER_TIMEOUT": "0s",
-			},
-			wantError: true,
-		},
-		{
-			name: "invalid idle timeout syntax",
-			env: map[string]string{
-				"GATEWAY_IDLE_TIMEOUT": "invalid",
-			},
-			wantError: true,
-		},
-		{
-			name: "zero idle timeout",
-			env: map[string]string{
-				"GATEWAY_IDLE_TIMEOUT": "0s",
-			},
-			wantError: true,
-		},
-		{
-			name: "invalid shutdown timeout syntax",
-			env: map[string]string{
-				"GATEWAY_SHUTDOWN_TIMEOUT": "invalid",
-			},
-			wantError: true,
-		},
-		{
-			name: "zero shutdown timeout",
-			env: map[string]string{
-				"GATEWAY_SHUTDOWN_TIMEOUT": "0s",
-			},
-			wantError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			getenv := func(key string) string {
-				if key == "GATEWAY_DATABASE_URL" {
-					return "postgres://localhost/llmgate"
-				}
-
-				return tt.env[key]
-			}
-
-			cfg, err := loadConfig(getenv)
-			if tt.wantError {
-				if err == nil {
-					t.Fatal("loadConfig() expected error, got nil")
-				}
-
-				return
-			}
-
-			if err != nil {
-				t.Fatalf("loadConfig() unexpected error: %v", err)
-			}
-
-			if !reflect.DeepEqual(cfg, tt.want) {
-				t.Fatalf("loadConfig() = %+v, want %+v", cfg, tt.want)
-			}
-		})
-	}
-}
-
-// TestAdminConfiguration checks opt-in, loopback-only binding, safe credentials, and positive limits.
-func TestAuthCacheConfiguration(t *testing.T) {
-	for _, tt := range []struct {
-		name, setting, value string
-		invalid              bool
-	}{
-		{name: "custom TTL", setting: "GATEWAY_AUTH_CACHE_TTL", value: "45s"},
-		{name: "custom capacity", setting: "GATEWAY_AUTH_CACHE_CAPACITY", value: "16"},
-		{name: "zero TTL", setting: "GATEWAY_AUTH_CACHE_TTL", value: "0s", invalid: true},
-		{name: "negative TTL", setting: "GATEWAY_AUTH_CACHE_TTL", value: "-1s", invalid: true},
-		{name: "invalid TTL", setting: "GATEWAY_AUTH_CACHE_TTL", value: "secret", invalid: true},
-		{name: "overflow TTL", setting: "GATEWAY_AUTH_CACHE_TTL", value: "999999999999h", invalid: true},
-		{name: "zero capacity", setting: "GATEWAY_AUTH_CACHE_CAPACITY", value: "0", invalid: true},
-		{name: "negative capacity", setting: "GATEWAY_AUTH_CACHE_CAPACITY", value: "-1", invalid: true},
-		{name: "invalid capacity", setting: "GATEWAY_AUTH_CACHE_CAPACITY", value: "secret", invalid: true},
-		{name: "overflow capacity", setting: "GATEWAY_AUTH_CACHE_CAPACITY", value: "99999999999999999999", invalid: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := loadConfig(func(key string) string {
-				if key == "GATEWAY_DATABASE_URL" {
-					return "postgres://localhost/llmgate"
-				}
-
-				if key == tt.setting {
-					return tt.value
-				}
-
-				return ""
-			})
-			if tt.invalid {
-				if err == nil || !strings.Contains(err.Error(), tt.setting) ||
-					strings.Contains(err.Error(), "secret") {
-					t.Fatalf("expected safe configuration error for %s, got %v", tt.setting, err)
-				}
-
-				return
-			}
-
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if tt.setting == "GATEWAY_AUTH_CACHE_TTL" && cfg.auth.cacheTTL != 45*time.Second {
-				t.Fatal("cache TTL override was ignored")
-			}
-
-			if tt.setting == "GATEWAY_AUTH_CACHE_CAPACITY" && cfg.auth.cacheCapacity != 16 {
-				t.Fatal("cache capacity override was ignored")
-			}
-		})
-	}
-}
-
-// TestRedisLimitsConfiguration checks explicit Redis connection and decision bounds.
-func TestRedisLimitsConfiguration(t *testing.T) {
-	for _, tt := range []struct {
-		name, setting, value string
-		invalid              bool
-	}{
-		{name: "connection URL", setting: "GATEWAY_REDIS_URL", value: "redis://127.0.0.1:6380/1"},
-		{name: "pool size", setting: "GATEWAY_REDIS_MAX_CONNS", value: "3"},
-		{name: "connect timeout", setting: "GATEWAY_REDIS_CONNECT_TIMEOUT", value: "3s"},
-		{name: "decision timeout", setting: "GATEWAY_RATE_LIMIT_TIMEOUT", value: "250ms"},
-		{name: "zero pool", setting: "GATEWAY_REDIS_MAX_CONNS", value: "0", invalid: true},
-		{name: "negative pool", setting: "GATEWAY_REDIS_MAX_CONNS", value: "-1", invalid: true},
-		{name: "invalid pool", setting: "GATEWAY_REDIS_MAX_CONNS", value: "private-secret", invalid: true},
-		{name: "overflow pool", setting: "GATEWAY_REDIS_MAX_CONNS", value: "99999999999999999999", invalid: true},
-		{name: "zero connect timeout", setting: "GATEWAY_REDIS_CONNECT_TIMEOUT", value: "0s", invalid: true},
-		{name: "negative decision timeout", setting: "GATEWAY_RATE_LIMIT_TIMEOUT", value: "-1s", invalid: true},
-		{name: "invalid decision timeout", setting: "GATEWAY_RATE_LIMIT_TIMEOUT", value: "private-secret", invalid: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := loadConfig(func(key string) string {
-				if key == "GATEWAY_DATABASE_URL" {
-					return "postgres://localhost/llmgate"
-				}
-
-				if key == tt.setting {
-					return tt.value
-				}
-
-				return ""
-			})
-			if tt.invalid {
-				if err == nil || !strings.Contains(err.Error(), tt.setting) || strings.Contains(err.Error(), "private-secret") {
-					t.Fatal("unsafe or missing configuration error", err)
-				}
-
-				return
-			}
-
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			switch tt.setting {
-			case "GATEWAY_REDIS_URL":
-				if cfg.redis.url != tt.value {
-					t.Fatal("URL override ignored")
-				}
-			case "GATEWAY_REDIS_MAX_CONNS":
-				if cfg.redis.maxConnections != 3 {
-					t.Fatal("pool override ignored")
-				}
-			case "GATEWAY_REDIS_CONNECT_TIMEOUT":
-				if cfg.redis.connectTimeout != 3*time.Second {
-					t.Fatal("connection deadline override ignored")
-				}
-			case "GATEWAY_RATE_LIMIT_TIMEOUT":
-				if cfg.rateLimit.checkTimeout != 250*time.Millisecond {
-					t.Fatal("decision deadline override ignored")
-				}
-			}
-		})
-	}
-}
-
-// TestUsageConfiguration checks positive writer deadlines and observation bounds.
-func TestUsageConfiguration(t *testing.T) {
-	for _, tt := range []struct {
-		setting, value string
-		invalid        bool
-	}{
-		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "750ms"},
-		{setting: "GATEWAY_USAGE_MAX_BYTES", value: "4096"},
-		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "0s", invalid: true},
-		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "-1s", invalid: true},
-		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "private-value", invalid: true},
-		{setting: "GATEWAY_USAGE_MAX_BYTES", value: "0", invalid: true},
-		{setting: "GATEWAY_USAGE_MAX_BYTES", value: "-1", invalid: true},
-		{setting: "GATEWAY_USAGE_MAX_BYTES", value: "private-value", invalid: true},
-		{setting: "GATEWAY_USAGE_MAX_BYTES", value: "999999999999999999999", invalid: true},
-	} {
-		t.Run(tt.setting+"/"+tt.value, func(t *testing.T) {
-			cfg, err := loadConfig(func(key string) string {
-				if key == "GATEWAY_DATABASE_URL" {
-					return "postgres://localhost/llmgate"
-				}
-
-				if key == tt.setting {
-					return tt.value
-				}
-
-				return ""
-			})
-			if tt.invalid {
-				if err == nil || !strings.Contains(err.Error(), tt.setting) || strings.Contains(err.Error(), "private-value") {
-					t.Fatal("invalid usage bounds were accepted or exposed", err)
-				}
-
-				return
-			}
-
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if tt.setting == "GATEWAY_USAGE_WRITE_TIMEOUT" && cfg.usage.writeTimeout != 750*time.Millisecond {
-				t.Fatal("usage deadline override ignored")
-			}
-
-			if tt.setting == "GATEWAY_USAGE_MAX_BYTES" && cfg.usage.observationMaxBytes != 4096 {
-				t.Fatal("usage observation bound override ignored")
-			}
-		})
-	}
-}
-
-// TestDatabaseConfiguration checks database settings are required, bounded, and do not leak secrets.
-func TestDatabaseConfiguration(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		env  map[string]string
-	}{
-		{name: "missing database URL"},
-		{
-			name: "zero connections",
-			env: map[string]string{
-				"GATEWAY_DATABASE_URL":       "postgres://localhost/db",
-				"GATEWAY_DATABASE_MAX_CONNS": "0",
-			},
-		},
-		{
-			name: "connection count overflow",
-			env: map[string]string{
-				"GATEWAY_DATABASE_URL":       "postgres://localhost/db",
-				"GATEWAY_DATABASE_MAX_CONNS": "2147483648",
-			},
-		},
-		{
-			name: "zero connect timeout",
-			env: map[string]string{
-				"GATEWAY_DATABASE_URL":             "postgres://localhost/db",
-				"GATEWAY_DATABASE_CONNECT_TIMEOUT": "0s",
-			},
-		},
-		{
-			name: "negative lookup timeout",
-			env: map[string]string{
-				"GATEWAY_DATABASE_URL":        "postgres://localhost/db",
-				"GATEWAY_AUTH_LOOKUP_TIMEOUT": "-1s",
-			},
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if _, err := loadConfig(func(k string) string { return tt.env[k] }); err == nil {
-				t.Fatal("invalid database settings accepted")
-			}
-		})
-	}
-
-	t.Run("positive overrides", func(t *testing.T) {
-		cfg, err := loadConfig(func(k string) string {
-			return map[string]string{
-				"GATEWAY_DATABASE_URL":             "postgres://localhost/db",
-				"GATEWAY_DATABASE_MAX_CONNS":       "3",
-				"GATEWAY_DATABASE_CONNECT_TIMEOUT": "250ms",
-				"GATEWAY_AUTH_LOOKUP_TIMEOUT":      "500ms",
-			}[k]
-		})
-		if err != nil || cfg.postgres.maxConnections != 3 || cfg.auth.keyStoreTimeout.String() != "500ms" || cfg.postgres.connectTimeout.String() != "250ms" {
-			t.Fatalf("database overrides were lost: error %v", err)
+	cfg, err := loadConfig(func(key string) string {
+		if key == "GATEWAY_DATABASE_URL" {
+			return "postgres://localhost/db"
 		}
+		return ""
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := config{
+		server:            serverConfig{address: ":8080", shutdownTimeout: 10 * time.Second},
+		postgres:          postgresConfig{url: "postgres://localhost/db", maxConnections: 10},
+		redis:             redisConfig{url: "redis://127.0.0.1:6379/0", commandTimeout: 500 * time.Millisecond},
+		authCacheTTL:      30 * time.Second,
+		usageWriteTimeout: 2 * time.Second,
+		quota:             quotaConfig{promptCountTimeout: 2 * time.Second},
+		chat: chatConfig{
+			maxRequestBodyBytes: 1 << 20,
+			maxOutputTokens:     1024,
+			maxBackendAttempts:  2,
+		},
+		inference: inferenceConfig{
+			circuitBreaker:        backendCircuitConfig{failureThreshold: 3, cooldown: 10 * time.Second},
+			responseHeaderTimeout: 30 * time.Second,
+			jsonResponseTimeout:   30 * time.Second,
+			streamIdleTimeout:     30 * time.Second,
+			health: backendHealthConfig{
+				probeTimeout:     2 * time.Second,
+				probeInterval:    5 * time.Second,
+				failureThreshold: 3,
+				successThreshold: 2,
+			},
+			admission: inferenceAdmissionConfig{
+				defaultActiveSlots:   1,
+				defaultQueueCapacity: 4,
+				queueWaitTimeout:     5 * time.Second,
+			},
+		},
+	}
+
+	if !reflect.DeepEqual(cfg, want) {
+		t.Fatalf("defaults = %+v, want %+v", cfg, want)
+	}
 }
 
-// TestMetricsConfiguration checks finite scrape and key-label resource bounds.
-func TestMetricsConfiguration(t *testing.T) {
-	for _, name := range []string{"GATEWAY_METRICS_KEY_CAPACITY", "GATEWAY_METRICS_MAX_SCRAPES", "GATEWAY_METRICS_SCRAPE_TIMEOUT"} {
-		for _, value := range []string{"0", "-1", "invalid"} {
-			if name == "GATEWAY_METRICS_KEY_CAPACITY" && value == "0" {
-				continue
-			}
+// TestConfigOverrides uses distinct deadlines to catch settings wired to the wrong operation.
+func TestConfigOverrides(t *testing.T) {
+	env := map[string]string{
+		"GATEWAY_DATABASE_URL":         "postgres://localhost/db",
+		"GATEWAY_DATABASE_MAX_CONNS":   "3",
+		"GATEWAY_REDIS_URL":            "redis://localhost:6380/1",
+		"GATEWAY_QUOTA_REDIS_TIMEOUT":  "250ms",
+		"GATEWAY_AUTH_CACHE_TTL":       "45s",
+		"GATEWAY_METRICS_KEY_CAPACITY": "10",
+		"GATEWAY_USAGE_WRITE_TIMEOUT":  "750ms",
 
-			if _, err := loadConfig(func(key string) string {
-				if key == "GATEWAY_DATABASE_URL" {
+		"GATEWAY_ADDR":                    "127.0.0.1:9090",
+		"GATEWAY_SHUTDOWN_TIMEOUT":        "15s",
+		"GATEWAY_MAX_BODY_BYTES":          "2048",
+		"GATEWAY_MAX_TOKENS":              "512",
+		"GATEWAY_UPSTREAM_HEADER_TIMEOUT": "3s",
+		"GATEWAY_STREAM_IDLE_TIMEOUT":     "4s",
+		"GATEWAY_UPSTREAM_TIMEOUT":        "20s",
+	}
+
+	cfg, err := loadConfig(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.postgres.maxConnections != 3 || cfg.redis.url != env["GATEWAY_REDIS_URL"] ||
+		cfg.redis.commandTimeout != 250*time.Millisecond || cfg.usageWriteTimeout != 750*time.Millisecond {
+		t.Fatal("storage overrides lost")
+	}
+
+	if cfg.authCacheTTL != 45*time.Second || cfg.metricsKeyCapacity != 10 {
+		t.Fatal("cache or metrics override lost")
+	}
+
+	if cfg.server.address != env["GATEWAY_ADDR"] || cfg.server.shutdownTimeout != 15*time.Second ||
+		cfg.chat.maxRequestBodyBytes != 2048 || cfg.chat.maxOutputTokens != 512 {
+		t.Fatal("HTTP overrides lost")
+	}
+
+	if cfg.inference.responseHeaderTimeout != 3*time.Second || cfg.inference.streamIdleTimeout != 4*time.Second ||
+		cfg.inference.jsonResponseTimeout != 20*time.Second {
+		t.Fatal("upstream deadlines changed")
+	}
+}
+
+func TestInvalidConfig(t *testing.T) {
+	for _, tt := range []struct{ key, value string }{
+		{"GATEWAY_DATABASE_URL", ""},
+		{"GATEWAY_DATABASE_MAX_CONNS", "0"},
+		{"GATEWAY_DATABASE_MAX_CONNS", "2147483648"},
+		{"GATEWAY_QUOTA_REDIS_TIMEOUT", "-1s"},
+		{"GATEWAY_QUOTA_REDIS_TIMEOUT", "private-value"},
+		{"GATEWAY_USAGE_WRITE_TIMEOUT", "0s"},
+		{"GATEWAY_USAGE_WRITE_TIMEOUT", "private-value"},
+		{"GATEWAY_AUTH_CACHE_TTL", "0s"},
+		{"GATEWAY_AUTH_CACHE_TTL", "private-value"},
+		{"GATEWAY_METRICS_KEY_CAPACITY", "-1"},
+		{"GATEWAY_METRICS_KEY_CAPACITY", "private-value"},
+		{"GATEWAY_READINESS_TIMEOUT", "0s"},
+		{"GATEWAY_UPSTREAM_HEADER_TIMEOUT", "private-value"},
+		{"GATEWAY_STREAM_IDLE_TIMEOUT", "-1s"},
+		{"GATEWAY_UPSTREAM_TIMEOUT", "0s"},
+		{"GATEWAY_SHUTDOWN_TIMEOUT", "0s"},
+		{"GATEWAY_MAX_BODY_BYTES", "private-value"},
+		{"GATEWAY_MAX_BODY_BYTES", "0"},
+		{"GATEWAY_MAX_BODY_BYTES", "-1"},
+	} {
+		t.Run(tt.key+"/"+tt.value, func(t *testing.T) {
+			_, err := loadConfig(func(k string) string {
+				if k == tt.key {
+					return tt.value
+				}
+				if k == "GATEWAY_DATABASE_URL" {
 					return "postgres://localhost/db"
 				}
-
-				if key == name {
-					return value
-				}
-
 				return ""
-			}); err == nil {
-				t.Fatal("invalid metrics limit accepted", name, value)
+			})
+			if err == nil || !strings.Contains(err.Error(), tt.key) || strings.Contains(err.Error(), "private-value") {
+				t.Fatal("missing or unsafe configuration error", err)
 			}
-		}
-	}
-
-	for _, value := range []string{"", "0"} {
-		cfg, err := loadConfig(func(key string) string {
-			return map[string]string{
-				"GATEWAY_DATABASE_URL":         "postgres://localhost/db",
-				"GATEWAY_METRICS_KEY_CAPACITY": value,
-			}[key]
 		})
-		if err != nil || cfg.metrics.keyLabelCapacity != 0 {
-			t.Fatalf("zero capacity rejected: value=%q capacity=%d err=%v", value, cfg.metrics.keyLabelCapacity, err)
-		}
-	}
-
-	cfg, err := loadConfig(func(key string) string {
-		return map[string]string{
-			"GATEWAY_DATABASE_URL": "postgres://localhost/db", "GATEWAY_METRICS_KEY_CAPACITY": "10", "GATEWAY_METRICS_MAX_SCRAPES": "3", "GATEWAY_METRICS_SCRAPE_TIMEOUT": "1s",
-		}[key]
-	})
-	if err != nil || cfg.metrics.keyLabelCapacity != 10 || cfg.metrics.maxConcurrentScrapes != 3 || cfg.metrics.scrapeTimeout != time.Second {
-		t.Fatal("metrics overrides lost", err)
 	}
 }
 
-// TestShutdownCleanupConfiguration checks the cleanup budget rejects invalid or unbounded values.
-func TestShutdownCleanupConfiguration(t *testing.T) {
-	for _, value := range []string{"invalid", "0s", "-1s", "999999999999h"} {
-		_, err := loadConfig(func(key string) string {
-			if key == "GATEWAY_DATABASE_URL" {
-				return "postgres://localhost/llmgate"
-			}
-
-			if key == "GATEWAY_SHUTDOWN_CLEANUP_TIMEOUT" {
-				return value
-			}
-
-			return ""
-		})
-		if err == nil || !strings.Contains(err.Error(), "GATEWAY_SHUTDOWN_CLEANUP_TIMEOUT") {
-			t.Fatal("invalid cleanup timeout accepted or misidentified", value, err)
-		}
-	}
-}
-
-// TestAccountingConfig checks shared capacity, batch bounds, and delivery interval validation.
 func TestBackendHealthConfig(t *testing.T) {
 	env := map[string]string{
 		"GATEWAY_DATABASE_URL":             "postgres://localhost/llmgate",

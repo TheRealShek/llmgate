@@ -186,7 +186,9 @@ func writeQuotaError(w http.ResponseWriter, err error) {
 
 		w.Header().Set("Retry-After", strconv.FormatInt(max(1, seconds), 10))
 		_ = api.WriteError(w, http.StatusTooManyRequests, api.Error{
-			Message: "daily token quota exhausted", Type: "rate_limit_error", Code: "token_quota_exceeded",
+			Message: "daily token quota exhausted",
+			Type:    "rate_limit_error",
+			Code:    "token_quota_exceeded",
 		})
 
 		return
@@ -198,7 +200,9 @@ func writeQuotaError(w http.ResponseWriter, err error) {
 	}
 
 	_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
-		Message: "token quota unavailable", Type: "server_error", Code: "token_quota_unavailable",
+		Message: "token quota unavailable",
+		Type:    "server_error",
+		Code:    "token_quota_unavailable",
 	})
 }
 
@@ -208,7 +212,9 @@ func writeAdmissionError(w http.ResponseWriter, err error) {
 
 	status := http.StatusServiceUnavailable
 	response := api.Error{
-		Message: "inference admission unavailable", Type: "server_error", Code: "admission_unavailable",
+		Message: "inference admission unavailable",
+		Type:    "server_error",
+		Code:    "admission_unavailable",
 	}
 
 	switch {

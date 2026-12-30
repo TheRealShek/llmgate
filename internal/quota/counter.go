@@ -32,6 +32,7 @@ func NewCounter(target *url.URL, transport http.RoundTripper, maxBytes int64) *C
 // tokenID rejects null, which encoding/json silently accepts for integer fields.
 type tokenID int32
 
+// UnmarshalJSON accepts only nonnegative token IDs that fit in a signed 32-bit integer.
 func (id *tokenID) UnmarshalJSON(data []byte) error {
 	value, err := strconv.ParseUint(string(data), 10, 31)
 	if err != nil {

@@ -6,10 +6,11 @@ import (
 	"time"
 )
 
+const upstreamConnectTimeout = 5 * time.Second
+
 // inferenceConfig separates backend targets, proxy deadlines, health, and admission defaults.
 type inferenceConfig struct {
 	targets               []backendConfig
-	connectTimeout        time.Duration
 	responseHeaderTimeout time.Duration
 	jsonResponseTimeout   time.Duration // Per JSON attempt, including reading the response body.
 	streamIdleTimeout     time.Duration // Upstream read gaps and terminal SSE error delivery.
@@ -39,7 +40,6 @@ type inferenceAdmissionConfig struct {
 // loadInferenceConfig resolves shared limits before parsing individual backends.
 func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 	cfg := inferenceConfig{
-		connectTimeout:        5 * time.Second,
 		circuitBreaker:        backendCircuitConfig{failureThreshold: 3, cooldown: 10 * time.Second},
 		responseHeaderTimeout: 30 * time.Second,
 		jsonResponseTimeout:   30 * time.Second,
@@ -111,16 +111,7 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 		return inferenceConfig{}, err
 	}
 
-	// Bound upstream connection setup and waits for response data.
-	cfg.connectTimeout, err = envDuration(
-		getenv,
-		"GATEWAY_UPSTREAM_CONNECT_TIMEOUT",
-		cfg.connectTimeout,
-	)
-	if err != nil {
-		return inferenceConfig{}, err
-	}
-
+	// Bound the first response and gaps between streaming reads.
 	cfg.responseHeaderTimeout, err = envDuration(
 		getenv,
 		"GATEWAY_UPSTREAM_HEADER_TIMEOUT",

@@ -86,16 +86,22 @@ func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadat
 	}
 
 	record := store.Usage{
-		RequestID: id, KeyID: key.ID, Backend: r.options.Backend,
-		Streaming: metadata.Streaming, StartedAt: started,
+		RequestID: id,
+		KeyID:     key.ID,
+		Backend:   r.options.Backend,
+		Streaming: metadata.Streaming,
+		StartedAt: started,
 	}
 	if metadata.Model != "" && len(metadata.Model) <= 256 && !strings.ContainsRune(metadata.Model, 0) {
 		record.Model = &metadata.Model
 	}
 
+	// Wrap the client writer so only accepted bytes contribute to usage.
 	observed := &observer{
-		streaming: metadata.Streaming, maxBytes: r.options.MaxBytes,
-		firstLine: true, first: metadata.FirstData,
+		streaming: metadata.Streaming,
+		maxBytes:  r.options.MaxBytes,
+		firstLine: true,
+		first:     metadata.FirstData,
 	}
 
 	return &Observation{

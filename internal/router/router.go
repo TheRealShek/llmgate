@@ -125,7 +125,9 @@ func (r *Router) Acquire(ctx context.Context, excluded string, budget *QueueWait
 	defer func() { budget.remaining -= time.Since(waitStarted) }()
 
 	release, err := admission.Acquire(ctx, queue.WaitOptions{
-		Deadline: waitStarted.Add(budget.remaining), BackendUnavailable: unavailable, CircuitOpened: interrupted,
+		Deadline:           waitStarted.Add(budget.remaining),
+		BackendUnavailable: unavailable,
+		CircuitOpened:      interrupted,
 	})
 	if err != nil {
 		assignment.Release()

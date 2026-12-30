@@ -105,6 +105,7 @@ func (c *Config) NormalizeAndValidate() error {
 		c.MaxResponseBytes = DefaultMaxResponseBytes
 	}
 
+	// Set bounds for each poll and the interval between samples.
 	if c.Interval <= 0 {
 		return fmt.Errorf("%w: interval must be positive", ErrInvalidConfig)
 	}
@@ -115,6 +116,7 @@ func (c *Config) NormalizeAndValidate() error {
 		return fmt.Errorf("%w: max_response_bytes must be positive", ErrInvalidConfig)
 	}
 
+	// Check each endpoint before opening the output file.
 	c.MetricsURL = strings.TrimSpace(c.MetricsURL)
 	if c.MetricsURL != "" {
 		if _, err := parseAndSanitizeURL(c.MetricsURL); err != nil {
@@ -176,7 +178,7 @@ type Sampler struct {
 
 // Start validates cfg, opens a temp output file, and launches the bounded polling goroutine anchored to t0.
 func Start(ctx context.Context, t0 time.Time, cfg Config) (*Sampler, error) {
-	// Phase 1: validate config and build sanitized polling targets.
+	// Validate config and build sanitized polling targets.
 	if err := cfg.NormalizeAndValidate(); err != nil {
 		return nil, err
 	}
@@ -203,7 +205,7 @@ func Start(ctx context.Context, t0 time.Time, cfg Config) (*Sampler, error) {
 		targets = append(targets, target{rawURL: raw, source: src, kind: KindSlots})
 	}
 
-	// Phase 2: open a sibling temp file for streaming JSONL output.
+	// Open a sibling temp file for streaming JSONL output.
 	dir := filepath.Dir(cfg.OutputPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create dir %s: %w", dir, err)
@@ -217,7 +219,7 @@ func Start(ctx context.Context, t0 time.Time, cfg Config) (*Sampler, error) {
 	enc := json.NewEncoder(bw)
 	enc.SetEscapeHTML(false)
 
-	// Phase 3: configure a bounded HTTP client and start the single polling goroutine.
+	// Configure a bounded HTTP client and start the single polling goroutine.
 	dialer := &net.Dialer{Timeout: defaultDialTimeout, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		DialContext:         dialer.DialContext,
@@ -262,6 +264,7 @@ func (s *Sampler) Close() error {
 	s.closed = true
 	s.mu.Unlock()
 
+	// Join the sampler before flushing its last sample.
 	s.cancel()
 	s.wg.Wait()
 	s.transport.CloseIdleConnections()
@@ -270,6 +273,7 @@ func (s *Sampler) Close() error {
 	tmpName := s.tmpName
 	s.file = nil
 
+	// Publish only a complete file with no pending write errors.
 	if s.writeErr != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
@@ -317,6 +321,7 @@ func (s *Sampler) Abort() {
 	}
 }
 
+// loop samples immediately and then on each tick until canceled.
 func (s *Sampler) loop(ctx context.Context, client *http.Client, t0 time.Time, cfg Config, targets []target) {
 	ticker := time.NewTicker(cfg.Interval)
 	defer ticker.Stop()
@@ -332,6 +337,7 @@ func (s *Sampler) loop(ctx context.Context, client *http.Client, t0 time.Time, c
 	}
 }
 
+// pollAll visits targets in order and retains the first output error for Close.
 func (s *Sampler) pollAll(ctx context.Context, client *http.Client, t0 time.Time, cfg Config, targets []target) {
 	for _, tgt := range targets {
 		if ctx.Err() != nil {
@@ -347,8 +353,9 @@ func (s *Sampler) pollAll(ctx context.Context, client *http.Client, t0 time.Time
 	}
 }
 
+// pollTarget records one bounded probe relative to the start of the measured run.
 func pollTarget(ctx context.Context, client *http.Client, t0 time.Time, runID string, timeout time.Duration, maxBytes int64, tgt target) Sample {
-	// Phase 1: anchor sample timestamp to t0 and build the bounded GET request.
+	// Anchor sample timestamp to t0 and build the bounded GET request.
 	offsetNS := max(int64(0), time.Since(t0).Nanoseconds())
 	sample := Sample{
 		RunID:    runID,
@@ -367,7 +374,7 @@ func pollTarget(ctx context.Context, client *http.Client, t0 time.Time, runID st
 		return sample
 	}
 
-	// Phase 2: execute the poll and reject non-200 or oversized responses.
+	// Execute the poll and reject non-200 or oversized responses.
 	resp, err := client.Do(req)
 	if err != nil {
 		kind := classifyPollError(reqCtx, err)
@@ -397,7 +404,7 @@ func pollTarget(ctx context.Context, client *http.Client, t0 time.Time, runID st
 		return sample
 	}
 
-	// Phase 3: parse only bounded numeric fields for the target kind.
+	// Parse only bounded numeric fields for the target kind.
 	switch tgt.kind {
 	case KindMetrics:
 		snapshot, err := parsePrometheusMetrics(data)
@@ -425,6 +432,7 @@ func pollTarget(ctx context.Context, client *http.Client, t0 time.Time, runID st
 	return sample
 }
 
+// readBounded reads one byte past the limit to detect oversized responses.
 func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
@@ -436,6 +444,7 @@ func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
+// classifyPollError reports a failure category without exposing the target URL.
 func classifyPollError(ctx context.Context, err error) string {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return StatusTimeout
@@ -468,6 +477,7 @@ func parsePrometheusMetrics(data []byte) (MetricsSnapshot, error) {
 	var snap MetricsSnapshot
 	sawSupported := false
 
+	// Scan one metric at a time without keeping the full scrape.
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 0, 16*1024), 1<<20)
 
@@ -482,6 +492,7 @@ func parsePrometheusMetrics(data []byte) (MetricsSnapshot, error) {
 			return MetricsSnapshot{}, fmt.Errorf("malformed prometheus line")
 		}
 
+		// Aggregate supported series without storing individual key labels.
 		switch name {
 		case "gateway_active_streams":
 			val, err := parseFiniteFloat(valStr)
@@ -542,6 +553,7 @@ func parsePrometheusMetrics(data []byte) (MetricsSnapshot, error) {
 	return snap, nil
 }
 
+// splitPrometheusLine separates the metric name, labels and value from a sample.
 func splitPrometheusLine(line string) (name, labels, valStr string, ok bool) {
 	var rest string
 	if braceIdx := strings.IndexByte(line, '{'); braceIdx >= 0 {
@@ -568,7 +580,9 @@ func splitPrometheusLine(line string) (name, labels, valStr string, ok bool) {
 	return name, labels, fields[0], true
 }
 
+// extractNumericStatusLabel skips escaped label values while looking for an HTTP status.
 func extractNumericStatusLabel(labels string) string {
+	// Read one quoted label at a time, including escaped characters.
 	for i := 0; i < len(labels); {
 		for i < len(labels) && (labels[i] == ' ' || labels[i] == '\t' || labels[i] == ',') {
 			i++
@@ -603,6 +617,7 @@ func extractNumericStatusLabel(labels string) string {
 		val := labels[valStart:i]
 		i++ // skip closing '"'
 
+		// Keep only a short numeric status value.
 		if key != "status" {
 			continue
 		}
@@ -619,6 +634,7 @@ func extractNumericStatusLabel(labels string) string {
 	return ""
 }
 
+// parseFiniteFloat excludes infinities and NaN from the recorded evidence.
 func parseFiniteFloat(s string) (float64, error) {
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
@@ -627,6 +643,7 @@ func parseFiniteFloat(s string) (float64, error) {
 	return v, nil
 }
 
+// addFloat accumulates a sample without treating an absent measurement as zero.
 func addFloat(dst **float64, delta float64) error {
 	if *dst == nil {
 		v := delta
@@ -646,6 +663,7 @@ type rawSlot struct {
 	State        *int  `json:"state"`
 }
 
+// parseSlots counts busy slots using the processing flag or the older numeric state.
 func parseSlots(data []byte) (SlotsSnapshot, error) {
 	var raw []*rawSlot
 	if err := json.Unmarshal(data, &raw); err != nil {

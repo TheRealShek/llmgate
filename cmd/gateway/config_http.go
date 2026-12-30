@@ -8,14 +8,16 @@ import (
 	"github.com/therealshek/llmgate/internal/store"
 )
 
-// serverConfig owns the public address, shared HTTP limits, and shutdown budgets.
+const (
+	readHeaderTimeout      = 5 * time.Second
+	readTimeout            = 10 * time.Second
+	idleTimeout            = 60 * time.Second
+	shutdownCleanupTimeout = 3 * time.Second
+)
+
 type serverConfig struct {
-	address                string
-	readHeaderTimeout      time.Duration
-	readTimeout            time.Duration // Request-body reading, not response generation.
-	idleTimeout            time.Duration // Between client keep-alive requests.
-	shutdownTimeout        time.Duration
-	shutdownCleanupTimeout time.Duration // Accounting after forced cancellation.
+	address         string
+	shutdownTimeout time.Duration
 }
 
 // chatConfig bounds one client request across its backend attempts.
@@ -25,57 +27,22 @@ type chatConfig struct {
 	maxBackendAttempts  int
 }
 
-// loadServerConfig separates connection deadlines from shutdown budgets.
+// loadServerConfig sets the public listener and graceful drain deadline.
 func loadServerConfig(getenv func(string) string) (serverConfig, error) {
-	cfg := serverConfig{
-		address:                ":8080",
-		readHeaderTimeout:      5 * time.Second,
-		readTimeout:            10 * time.Second,
-		idleTimeout:            60 * time.Second,
-		shutdownTimeout:        10 * time.Second,
-		shutdownCleanupTimeout: 3 * time.Second,
+	address := getenv("GATEWAY_ADDR")
+	if address == "" {
+		address = ":8080"
 	}
 
-	var err error
-
-	if val := getenv("GATEWAY_ADDR"); val != "" {
-		cfg.address = val
-	}
-
-	// Bound client reads without setting a total streaming response deadline.
-	cfg.readTimeout, err = envDuration(getenv, "GATEWAY_READ_TIMEOUT", cfg.readTimeout)
+	timeout, err := envDuration(getenv, "GATEWAY_SHUTDOWN_TIMEOUT", 10*time.Second)
 	if err != nil {
 		return serverConfig{}, err
 	}
 
-	cfg.readHeaderTimeout, err = envDuration(
-		getenv,
-		"GATEWAY_READ_HEADER_TIMEOUT",
-		cfg.readHeaderTimeout,
-	)
-	if err != nil {
-		return serverConfig{}, err
-	}
-
-	cfg.idleTimeout, err = envDuration(getenv, "GATEWAY_IDLE_TIMEOUT", cfg.idleTimeout)
-	if err != nil {
-		return serverConfig{}, err
-	}
-
-	// Give forced cleanup a separate budget after graceful shutdown.
-	cfg.shutdownTimeout, err = envDuration(getenv, "GATEWAY_SHUTDOWN_TIMEOUT", cfg.shutdownTimeout)
-	if err != nil {
-		return serverConfig{}, err
-	}
-
-	cfg.shutdownCleanupTimeout, err = envDuration(getenv, "GATEWAY_SHUTDOWN_CLEANUP_TIMEOUT", cfg.shutdownCleanupTimeout)
-	if err != nil {
-		return serverConfig{}, err
-	}
-
-	return cfg, nil
+	return serverConfig{address: address, shutdownTimeout: timeout}, nil
 }
 
+// loadChatConfig bounds the request body, generated output and backend selections.
 func loadChatConfig(getenv func(string) string) (chatConfig, error) {
 	cfg := chatConfig{
 		maxRequestBodyBytes: 1 << 20,

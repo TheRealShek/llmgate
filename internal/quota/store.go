@@ -79,8 +79,11 @@ func (s *RedisStore) Reserve(ctx context.Context, budget Budget) (Reservation, e
 	}
 
 	result := Reservation{
-		KeyID: id, Day: values[1], PromptTokens: prompt, OutputTokens: values[2],
-		RetryAfter: time.Duration(values[3]) * time.Second,
+		KeyID:        id,
+		Day:          values[1],
+		PromptTokens: prompt,
+		OutputTokens: values[2],
+		RetryAfter:   time.Duration(values[3]) * time.Second,
 	}
 	if values[0] == 1 {
 		result.ID = token

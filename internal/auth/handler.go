@@ -72,6 +72,7 @@ func Identity(ctx context.Context) (store.Key, bool) {
 
 // ServeHTTP authenticates one bearer token and forwards the request.
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Accept exactly one bearer credential.
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
 		writeUnauthorized(w)
@@ -91,6 +92,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Bound the lookup without shortening the rest of the request.
 	lookupCtx, cancel := context.WithTimeout(r.Context(), h.auth.lookupTimeout)
 	key, err := h.auth.lookup(lookupCtx, parts[1])
 	lookupErr := lookupCtx.Err()
@@ -121,6 +123,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.next.ServeHTTP(w, r)
 }
 
+// lookup caches successful identities without holding the cache lock during database reads.
 func (a *Authenticator) lookup(ctx context.Context, secret string) (store.Key, error) {
 	hash := sha256.Sum256([]byte(secret))
 	lookupStarted := time.Now()
@@ -148,6 +151,7 @@ func (a *Authenticator) lookup(ctx context.Context, secret string) (store.Key, e
 	return key, nil
 }
 
+// writeUnauthorized rejects missing and invalid keys with the same response.
 func writeUnauthorized(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", "Bearer")
 	_ = api.WriteError(w, http.StatusUnauthorized, api.Error{
@@ -157,6 +161,7 @@ func writeUnauthorized(w http.ResponseWriter) {
 	})
 }
 
+// writeUnavailable hides lookup failures from the caller.
 func writeUnavailable(w http.ResponseWriter) {
 	_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
 		Message: "authentication unavailable",

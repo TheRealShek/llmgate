@@ -7,20 +7,18 @@ import (
 
 // config contains validated startup settings. Dependencies are assembled in run.
 type config struct {
-	server    serverConfig
-	chat      chatConfig
-	inference inferenceConfig
-	postgres  postgresConfig
-	redis     redisConfig
-	auth      authConfig
-	rateLimit rateLimitConfig
-	quota     quotaConfig
-	usage     usageConfig
-	metrics   metricsConfig
+	server             serverConfig
+	chat               chatConfig
+	inference          inferenceConfig
+	postgres           postgresConfig
+	redis              redisConfig
+	quota              quotaConfig
+	authCacheTTL       time.Duration
+	usageWriteTimeout  time.Duration
+	metricsKeyCapacity int
 }
 
-// loadConfig is the single environment-loading boundary. Subsystem loaders own
-// their defaults and validation; checks spanning subsystems run after assembly.
+// loadConfig is the single environment-loading boundary. Each subsystem validates its settings.
 func loadConfig(getenv func(string) string) (config, error) {
 	var (
 		cfg config
@@ -43,12 +41,8 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 
-	cfg.auth, err = loadAuthConfig(getenv)
-	if err != nil {
-		return config{}, err
-	}
-
-	cfg.rateLimit, err = loadRateLimitConfig(getenv)
+	// Check identity caching and the daily token policy.
+	cfg.authCacheTTL, err = envDuration(getenv, "GATEWAY_AUTH_CACHE_TTL", 30*time.Second)
 	if err != nil {
 		return config{}, err
 	}
@@ -58,16 +52,18 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 
-	cfg.metrics, err = loadMetricsConfig(getenv)
+	// Bound telemetry before wiring the request handlers.
+	cfg.metricsKeyCapacity, err = loadMetricsKeyCapacity(getenv)
 	if err != nil {
 		return config{}, err
 	}
 
-	cfg.usage, err = loadUsageConfig(getenv)
+	cfg.usageWriteTimeout, err = envDuration(getenv, "GATEWAY_USAGE_WRITE_TIMEOUT", 2*time.Second)
 	if err != nil {
 		return config{}, err
 	}
 
+	// Validate client limits and the available inference targets.
 	cfg.chat, err = loadChatConfig(getenv)
 	if err != nil {
 		return config{}, err

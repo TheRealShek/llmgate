@@ -109,7 +109,7 @@ func ParseRates(raw string) ([]float64, error) {
 
 // NormalizeAndValidate fills default values and validates all generator parameters.
 func (c *Config) NormalizeAndValidate() error {
-	// Phase 1: apply defaults for omitted optional settings.
+	// Apply defaults for omitted optional settings.
 	if c.Split == "" {
 		c.Split = DefaultSplit
 	}
@@ -149,7 +149,7 @@ func (c *Config) NormalizeAndValidate() error {
 		c.ExperimentID = fmt.Sprintf("%s-seed-%d", c.Profile, c.Seed)
 	}
 
-	// Phase 2: validate profile and load rate settings.
+	// Validate profile and load rate settings.
 	switch c.Profile {
 	case ProfileSweep:
 		if len(c.Rates) == 0 {
@@ -168,7 +168,7 @@ func (c *Config) NormalizeAndValidate() error {
 		return fmt.Errorf("%w: unsupported profile %q (expected %s or %s)", ErrInvalidConfig, c.Profile, ProfileSweep, ProfileOverload)
 	}
 
-	// Phase 3: validate timing, token limits, and SLO bounds.
+	// Validate timing, token limits, and SLO bounds.
 	if c.StepDuration < time.Millisecond {
 		return fmt.Errorf("%w: step_duration must be at least 1ms", ErrInvalidConfig)
 	}
@@ -215,14 +215,14 @@ func Generate(cfg Config) (schema.Schedule, error) {
 		return schema.Schedule{}, err
 	}
 
-	// Phase 1: build the seeded PRNG and interval layout.
+	// Build the seeded PRNG and interval layout.
 	rng := rand.New(rand.NewPCG(uint64(cfg.Seed), uint64(cfg.Seed)^0x9e3779b97f4a7c15))
 	stepMS := cfg.StepDuration.Milliseconds()
 	stepSec := float64(stepMS) / 1000.0
 	intervals := buildIntervals(cfg, stepMS)
 	measuredWindowMS := int64(len(intervals)) * stepMS
 
-	// Phase 2: build optional warm-up requests before the measured window.
+	// Build optional warm-up requests before the measured window.
 	if cfg.WarmupCount > maxGeneratedRequests {
 		return schema.Schedule{}, fmt.Errorf("%w: warmup_count %d exceeds limit %d", ErrInvalidConfig, cfg.WarmupCount, maxGeneratedRequests)
 	}
@@ -246,7 +246,7 @@ func Generate(cfg Config) (schema.Schedule, error) {
 		})
 	}
 
-	// Phase 3: determine per-interval request counts and generate an exact shuffled 75/25 caller mix.
+	// Determine per-interval request counts and generate an exact shuffled 75/25 caller mix.
 	counts := make([]int, len(intervals))
 	totalRequests := 0
 	for i, iv := range intervals {
@@ -267,7 +267,7 @@ func Generate(cfg Config) (schema.Schedule, error) {
 
 	callers := buildCallerMix(totalRequests, rng)
 
-	// Phase 4: populate evenly spaced requests per interval with deterministic payloads.
+	// Populate evenly spaced requests per interval with deterministic payloads.
 	requests := make([]schema.ScheduledRequest, 0, totalRequests)
 	reqIdx := 0
 	for ivIdx, iv := range intervals {
@@ -336,6 +336,7 @@ func Generate(cfg Config) (schema.Schedule, error) {
 	return schedule, nil
 }
 
+// buildIntervals turns explicit rates or capacity multipliers into consecutive time windows.
 func buildIntervals(cfg Config, stepMS int64) []schema.Interval {
 	if cfg.Profile == ProfileSweep {
 		intervals := make([]schema.Interval, 0, len(cfg.Rates))
@@ -392,6 +393,7 @@ type chatMessage struct {
 	Content string `json:"content"`
 }
 
+// marshalPayload builds the chat body embedded in a scheduled request.
 func marshalPayload(model string, maxTokens int, prompt string) (json.RawMessage, error) {
 	raw, err := json.Marshal(chatPayload{
 		Model:     model,

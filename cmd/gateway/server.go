@@ -70,7 +70,9 @@ func (d *requestDrain) track(next http.Handler) http.Handler {
 			d.mu.Unlock()
 
 			_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
-				Message: "server is shutting down", Type: "server_error", Code: "server_shutting_down",
+				Message: "server is shutting down",
+				Type:    "server_error",
+				Code:    "server_shutting_down",
 			})
 
 			return
@@ -87,6 +89,7 @@ func (d *requestDrain) track(next http.Handler) http.Handler {
 	})
 }
 
+// finish wakes shutdown when the last registered handler returns.
 func (d *requestDrain) finish() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -112,6 +115,7 @@ func (d *requestDrain) stop() {
 	}
 }
 
+// count reports how many handlers still need cleanup.
 func (d *requestDrain) count() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()

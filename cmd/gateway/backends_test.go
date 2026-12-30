@@ -13,7 +13,6 @@ func TestLoadBackends(t *testing.T) {
 		env  map[string]string
 		want int
 	}{
-		{name: "unset"},
 		{name: "escaped slash", env: map[string]string{"GATEWAY_BACKENDS": `[{"name":"a","url":"http://host/a%2Fb"},{"name":"b","url":"http://host/a/b"}]`}, want: 2},
 		{name: "distinct paths", env: map[string]string{"GATEWAY_BACKENDS": `[{"name":"a","url":"http://host/api"},{"name":"b","url":"http://host/API"}]`}, want: 2},
 		{name: "legacy", env: map[string]string{"GATEWAY_UPSTREAM_URL": "http://localhost:8081/api"}, want: 1},
@@ -23,10 +22,6 @@ func TestLoadBackends(t *testing.T) {
 			targets, err := loadBackends(func(name string) string { return tt.env[name] }, 2, 4)
 			if err != nil || len(targets) != tt.want {
 				t.Fatal(targets, err)
-			}
-
-			if len(targets) == 0 {
-				return
 			}
 
 			if targets[0].slots != 2 || targets[0].queueCapacity != 4 {

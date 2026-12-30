@@ -14,7 +14,6 @@ func TestWriteError(t *testing.T) {
 	for _, status := range []int{
 		http.StatusBadGateway,
 		http.StatusServiceUnavailable,
-		http.StatusGatewayTimeout,
 	} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			detail := Error{

@@ -12,17 +12,7 @@ An OpenAI-compatible Go gateway for `llama.cpp`. It bounds waiting, enforces per
 - **No leases or crash recovery:** There are no Redis ownership leases, AOF disk-fsync admission guards, or background retention sweeps. Daily token reservations live in Redis (`reserve`/`settle`); uncertain outcomes keep the reserved allowance charged.
 - **No admin HTTP API or instant revocation:** API keys are created with the `llmgate key-create` CLI. Revoking a key in Postgres takes effect after the auth cache TTL expires rather than canceling in-flight requests.
 
-## Architecture
-
-```mermaid
-flowchart LR
-    Client["Client"] --> Gateway["llmgate"]
-    Gateway --> Backends["llama.cpp backends"]
-    Gateway --> Redis["Redis"]
-    Gateway --> Postgres["Postgres"]
-```
-
-This is intentionally minimal so it rarely changes. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full top-down design, package hierarchy, request flow, failure boundaries, and configuration defaults.
+See [Architecture](docs/ARCHITECTURE.md) for the request flow, backend routing and configuration.
 
 ## Quick start
 
@@ -51,7 +41,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 ```
 
 Stop without removing Postgres/Redis volumes: `docker compose --env-file deploy/.env -f deploy/docker-compose.yml down`.
-For config defaults, see [ARCHITECTURE.md](docs/ARCHITECTURE.md#6-configuration).
+When upgrading, compare your overrides with the [configuration reference](docs/ARCHITECTURE.md#6-configuration). Removed settings are ignored. `GATEWAY_QUOTA_REDIS_TIMEOUT` now covers request credits and daily quotas.
 
 ## Eval and tests
 

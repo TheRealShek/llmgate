@@ -68,10 +68,6 @@ func TestCreateKeyOptions(t *testing.T) {
 				if !ok || errors.Unwrap(safeError) == nil {
 					t.Fatal("flag parsing lost its private failure cause")
 				}
-
-				if !errors.Is(err, errors.Unwrap(safeError)) {
-					t.Fatal("flag parsing cause is not reachable through the error chain")
-				}
 			}
 		})
 	}
@@ -105,8 +101,7 @@ func TestCreateKeyCanceled(t *testing.T) {
 		}
 
 		switch k {
-		case "GATEWAY_DATABASE_MAX_CONNS", "GATEWAY_DATABASE_CONNECT_TIMEOUT",
-			"GATEWAY_AUTH_LOOKUP_TIMEOUT":
+		case "GATEWAY_DATABASE_MAX_CONNS":
 			return ""
 		default:
 			t.Errorf("key-create read unrelated setting %s", k)

@@ -142,7 +142,7 @@ func Score(proj schema.Projection, manifest schema.Manifest, rows []schema.Resul
 		ByInterval:         make(map[string]SummaryBucket, len(proj.Intervals)),
 	}
 
-	// Phase 1: check artifact integrity before trusting any derived counters.
+	// Check artifact integrity before trusting any derived counters.
 	integrityReasons := validateArtifactIntegrity(proj, manifest, rows, resultsSHA256)
 	if len(integrityReasons) > 0 {
 		report.Integrity = Verdict{Status: VerdictFail, Reasons: integrityReasons}
@@ -158,7 +158,7 @@ func Score(proj schema.Projection, manifest schema.Manifest, rows []schema.Resul
 	}
 	report.Integrity = Verdict{Status: VerdictPass}
 
-	// Phase 2: classify every scheduled row once and accumulate overall, caller, and interval buckets.
+	// Classify every scheduled row once and accumulate overall, caller, and interval buckets.
 	expected := make(map[string]schema.ProjectionRequest, len(proj.Requests))
 	for _, req := range proj.Requests {
 		expected[req.ID] = req
@@ -248,7 +248,7 @@ func Score(proj schema.Projection, manifest schema.Manifest, rows []schema.Resul
 		return report
 	}
 
-	// Phase 3: evaluate generator validity independently from backend acceptance.
+	// Evaluate generator validity independently from backend acceptance.
 	var genReasons []string
 	if proj.WarmupCount > 0 && !manifest.WarmupCompleted {
 		genReasons = append(genReasons, "warmup did not complete")
@@ -268,7 +268,7 @@ func Score(proj schema.Projection, manifest schema.Manifest, rows []schema.Resul
 		report.GeneratorValidity = Verdict{Status: VerdictValid}
 	}
 
-	// Phase 4: evaluate experiment acceptance. Client-only runs cannot prove backend queue/recovery evidence.
+	// Evaluate experiment acceptance. Client-only runs cannot prove backend queue/recovery evidence.
 	var failReasons []string
 	if report.GeneratorValidity.Status == VerdictInvalid {
 		failReasons = append(failReasons, "generator validity failed")
@@ -324,6 +324,7 @@ func FormatReportText(report Report) string {
 	return b.String()
 }
 
+// writeSliceSection prints each group in a stable order for comparisons.
 func writeSliceSection(b *strings.Builder, title string, buckets map[string]SummaryBucket) {
 	if len(buckets) == 0 {
 		return
@@ -335,6 +336,7 @@ func writeSliceSection(b *strings.Builder, title string, buckets map[string]Summ
 	}
 }
 
+// formatVerdict includes the reasons when a verdict needs explanation.
 func formatVerdict(v Verdict) string {
 	if len(v.Reasons) == 0 {
 		return v.Status
@@ -342,6 +344,7 @@ func formatVerdict(v Verdict) string {
 	return fmt.Sprintf("%s (%s)", v.Status, strings.Join(v.Reasons, "; "))
 }
 
+// shortHash abbreviates digests only for the text report.
 func shortHash(h string) string {
 	if len(h) > 12 {
 		return h[:12]
@@ -349,6 +352,7 @@ func shortHash(h string) string {
 	return h
 }
 
+// writeBucket summarizes one group of arrivals, including missed starts and rejections.
 func writeBucket(b *strings.Builder, indent string, s SummaryBucket) {
 	fmt.Fprintf(b, "%son_time=%d (%.2f%%) goodput=%.3f/s late=%d length_capped=%d failed=%d\n",
 		indent, s.OnTime, s.OnTimeRate*100, s.GoodputRPS, s.Late, s.LengthCapped, s.Failed)
@@ -383,9 +387,11 @@ func writeBucket(b *strings.Builder, indent string, s SummaryBucket) {
 	}
 }
 
+// validateArtifactIntegrity verifies that the projection, manifest and rows describe the same run.
 func validateArtifactIntegrity(proj schema.Projection, manifest schema.Manifest, rows []schema.ResultRow, resultsSHA256 string) []string {
 	var reasons []string
 
+	// Check versions and run identity before trusting the row data.
 	if err := proj.Validate(); err != nil {
 		return []string{fmt.Sprintf("invalid projection: %v", err)}
 	}
@@ -441,6 +447,7 @@ func validateArtifactIntegrity(proj schema.Projection, manifest schema.Manifest,
 			manifest.ResultCount, len(rows)))
 	}
 
+	// Match every result to one scheduled arrival.
 	expected := make(map[string]schema.ProjectionRequest, len(proj.Requests))
 	for _, req := range proj.Requests {
 		expected[req.ID] = req
@@ -477,10 +484,11 @@ func validateArtifactIntegrity(proj schema.Projection, manifest schema.Manifest,
 	return reasons
 }
 
+// validateRowConsistency checks one result against its scheduled request and the drain deadline.
 func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row schema.ResultRow, req schema.ProjectionRequest) []string {
 	var reasons []string
 
-	// Phase 1: verify identity, run binding, labels, and status enum.
+	// Verify identity, run binding, labels, and status enum.
 	if row.RunID != manifestRunID {
 		reasons = append(reasons, fmt.Sprintf("row %q run_id=%q does not match manifest %q", row.ID, row.RunID, manifestRunID))
 	}
@@ -506,7 +514,7 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row schem
 		reasons = append(reasons, fmt.Sprintf("row %q has unknown client_status=%q", row.ID, row.ClientStatus))
 	}
 
-	// Phase 2: enforce status-specific required timestamps and monotonic ordering.
+	// Enforce status-specific required timestamps and monotonic ordering.
 	expectedSchedNS := req.ArrivalMS * schema.MSToNS
 	if row.ScheduledNS != expectedSchedNS {
 		reasons = append(reasons, fmt.Sprintf("row %q scheduled_ns=%d does not match arrival_ms=%d", row.ID, row.ScheduledNS, req.ArrivalMS))
@@ -612,7 +620,7 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row schem
 		}
 	}
 
-	// Phase 3: verify non-negative token, timing, and byte counts.
+	// Verify non-negative token, timing, and byte counts.
 	if row.PromptTokens != nil && *row.PromptTokens < 0 {
 		reasons = append(reasons, fmt.Sprintf("row %q has negative prompt_tokens", row.ID))
 	}
@@ -646,9 +654,11 @@ func validateRowConsistency(manifestRunID string, drainCutoffNS int64, row schem
 	return reasons
 }
 
+// validateWarmupResults checks the pre-run requests separately from measured traffic.
 func validateWarmupResults(manifest schema.Manifest) []string {
 	var reasons []string
 
+	// Check the declared warm-up outcome against the recorded count.
 	if manifest.WarmupCompleted {
 		if len(manifest.WarmupResults) != manifest.WarmupCount {
 			reasons = append(reasons, fmt.Sprintf("manifest warmup_results count=%d does not match warmup_count=%d when warmup_completed=true",
@@ -659,6 +669,7 @@ func validateWarmupResults(manifest schema.Manifest) []string {
 			len(manifest.WarmupResults), manifest.WarmupCount))
 	}
 
+	// Validate each warm-up result independently of measured traffic.
 	seen := make(map[string]struct{}, len(manifest.WarmupResults))
 	for i, w := range manifest.WarmupResults {
 		if strings.TrimSpace(w.ID) == "" {
@@ -692,6 +703,7 @@ func isFiniteNonNegative(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
 }
 
+// addNonNegativeInt64 rejects negative counts and sums that would overflow.
 func addNonNegativeInt64(a, b int64) (int64, bool) {
 	if a > math.MaxInt64-b {
 		return 0, false
@@ -699,6 +711,7 @@ func addNonNegativeInt64(a, b int64) (int64, bool) {
 	return a + b, true
 }
 
+// addFiniteFloat64 rejects invalid measurements and sums that cannot be represented.
 func addFiniteFloat64(a, b float64) (float64, bool) {
 	sum := a + b
 	if math.IsNaN(sum) || math.IsInf(sum, 0) {
@@ -707,6 +720,7 @@ func addFiniteFloat64(a, b float64) (float64, bool) {
 	return sum, true
 }
 
+// isKnownClientStatus limits scoring to outcomes defined by the result schema.
 func isKnownClientStatus(status string) bool {
 	switch status {
 	case schema.ClientStatusOK,
@@ -791,6 +805,7 @@ func classifyRow(row schema.ResultRow, req schema.ProjectionRequest, slo schema.
 	return OutcomeOnTime
 }
 
+// classify503Category groups known gateway errors and leaves unfamiliar codes visible.
 func classify503Category(code string) string {
 	switch code {
 	case "queue_timeout":
@@ -823,6 +838,7 @@ type bucketAccumulator struct {
 	overflowReasons          []string
 }
 
+// addLabeled creates an accumulator on the first observation of each label.
 func addLabeled(dst map[string]*bucketAccumulator, label string, windowSeconds float64, row schema.ResultRow, outcome string) {
 	if label == "" {
 		return
@@ -835,6 +851,7 @@ func addLabeled(dst map[string]*bucketAccumulator, label string, windowSeconds f
 	acc.add(row, outcome)
 }
 
+// finalizeSliceMap converts the accumulated groups into report summaries.
 func finalizeSliceMap(src map[string]*bucketAccumulator) map[string]SummaryBucket {
 	if len(src) == 0 {
 		return nil
@@ -846,6 +863,7 @@ func finalizeSliceMap(src map[string]*bucketAccumulator) map[string]SummaryBucke
 	return out
 }
 
+// newAccumulator prepares counters and latency samples for one measurement window.
 func newAccumulator(windowSeconds float64) *bucketAccumulator {
 	return &bucketAccumulator{
 		windowSeconds: windowSeconds,
@@ -862,6 +880,7 @@ func newAccumulator(windowSeconds float64) *bucketAccumulator {
 	}
 }
 
+// add counts one scheduled request and records the measurements available for its outcome.
 func (a *bucketAccumulator) add(row schema.ResultRow, outcome string) {
 	a.bucket.Scheduled++
 
@@ -874,6 +893,7 @@ func (a *bucketAccumulator) add(row schema.ResultRow, outcome string) {
 		a.startDelayNS = append(a.startDelayNS, *row.ActualStartNS-row.ScheduledNS)
 	}
 
+	// Count each arrival in exactly one outcome category.
 	switch outcome {
 	case OutcomeOnTime:
 		a.bucket.OnTime++
@@ -917,6 +937,7 @@ func (a *bucketAccumulator) add(row schema.ResultRow, outcome string) {
 		a.bucket.MissedStartByReason[reason]++
 	}
 
+	// Only complete answers contribute to completed-request latency.
 	if outcome == OutcomeOnTime || outcome == OutcomeLate {
 		a.bucket.Complete++
 		if row.CompletionTokens != nil {
@@ -937,6 +958,7 @@ func (a *bucketAccumulator) add(row schema.ResultRow, outcome string) {
 		a.addInt64(&a.bucket.LengthCappedTokens, *row.CompletionTokens, row.ID, "length_capped_tokens")
 	}
 
+	// Keep reported token counts even when the answer missed its deadline.
 	if row.PromptTokens != nil {
 		a.addInt64(&a.bucket.KnownPromptTokens, *row.PromptTokens, row.ID, "prompt_tokens")
 	}
@@ -971,6 +993,7 @@ func (a *bucketAccumulator) add(row schema.ResultRow, outcome string) {
 	}
 }
 
+// addInt64 records the row and field responsible for an invalid count.
 func (a *bucketAccumulator) addInt64(dst *int64, delta int64, rowID, field string) {
 	sum, ok := addNonNegativeInt64(*dst, delta)
 	if !ok {
@@ -980,6 +1003,7 @@ func (a *bucketAccumulator) addInt64(dst *int64, delta int64, rowID, field strin
 	*dst = sum
 }
 
+// addFloat64 records the row and field responsible for an invalid timing sum.
 func (a *bucketAccumulator) addFloat64(dst *float64, delta float64, rowID, field string) {
 	sum, ok := addFiniteFloat64(*dst, delta)
 	if !ok {
@@ -989,8 +1013,11 @@ func (a *bucketAccumulator) addFloat64(dst *float64, delta float64, rowID, field
 	*dst = sum
 }
 
+// finalize computes rates and latency distributions for the completed group.
 func (a *bucketAccumulator) finalize() SummaryBucket {
 	s := a.bucket
+
+	// Use the scheduled workload and measurement window as denominators.
 	if s.Scheduled > 0 {
 		s.OnTimeRate = float64(s.OnTime) / float64(s.Scheduled)
 	}
@@ -1008,6 +1035,7 @@ func (a *bucketAccumulator) finalize() SummaryBucket {
 		s.Timings = &t
 	}
 
+	// Summarize each latency distribution independently.
 	s.StartDelayMS = computeLatencyStats(a.startDelayNS)
 	s.TTFTMS = computeLatencyStats(a.ttftNS)
 	s.E2EMS = computeLatencyStats(a.e2eNS)
@@ -1039,6 +1067,7 @@ func (a *bucketAccumulator) finalize() SummaryBucket {
 	return s
 }
 
+// verifyBucketTotal checks that every scheduled request has exactly one outcome.
 func verifyBucketTotal(s SummaryBucket) bool {
 	total := s.OnTime + s.Late + s.LengthCapped + s.Failed +
 		s.Rejected429 + s.Rejected503 + s.OtherHTTPError +

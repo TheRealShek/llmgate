@@ -187,7 +187,18 @@ func (p *Permit) settle(ctx context.Context, charge int64) {
 		trace.Emit(ctx, trace.Event{Stage: "settle_error"})
 		return
 	}
-	trace.Emit(ctx, trace.Event{Stage: "settle", Value: charge, Extra: p.reservation.OutputTokens + p.reservation.PromptTokens - charge})
+
+	trace.Emit(ctx, settlementEvent(p.reservation, charge))
+}
+
+// settlementEvent reports the amount Redis keeps, including when usage is unknown.
+func settlementEvent(r Reservation, charge int64) trace.Event {
+	reserved := r.PromptTokens + r.OutputTokens
+	if charge < 0 {
+		return trace.Event{Stage: "settle", Value: reserved, Detail: "retained"}
+	}
+
+	return trace.Event{Stage: "settle", Value: charge, Extra: max(0, reserved-charge)}
 }
 
 // prepare normalizes a single text completion for counting and generation.

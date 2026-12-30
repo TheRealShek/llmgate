@@ -10,6 +10,7 @@ import (
 	"github.com/therealshek/llmgate/internal/api"
 	"github.com/therealshek/llmgate/internal/auth"
 	"github.com/therealshek/llmgate/internal/requestlog"
+	"github.com/therealshek/llmgate/internal/trace"
 )
 
 // BucketStore consumes request credits using an atomic shared admission decision.
@@ -52,6 +53,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.limiter.timeout)
 	defer cancel()
 
+	trace.Emit(ctx, trace.Event{Stage: "rate", Value: key.RequestsPerMin})
 	decision, err := h.limiter.buckets.Take(ctx, key.ID, key.RequestsPerMin)
 	decisionErr := ctx.Err()
 
@@ -84,6 +86,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+
+	trace.Emit(r.Context(), trace.Event{Stage: "credit"})
 
 	// Forward the original context so the Redis timeout cannot end inference.
 	h.next.ServeHTTP(w, r)

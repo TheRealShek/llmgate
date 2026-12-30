@@ -31,6 +31,7 @@ func newForwarder(target *url.URL, transport http.RoundTripper) *httputil.Revers
 			// Strip the client's gateway API key so credentials are never forwarded
 			// or leaked into upstream inference backend logs.
 			r.Out.Header.Del("Authorization")
+			r.Out.Header.Del("X-Trace-Ticket")
 
 			// Chat accounting and terminal SSE writes share the uncompressed response.
 			if _, captured := r.In.Context().Value(attemptKey{}).(*Attempt); captured {

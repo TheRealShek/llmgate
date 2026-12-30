@@ -173,6 +173,7 @@ func TestInvalidConfig(t *testing.T) {
 		{"GATEWAY_QUOTA_REDIS_TIMEOUT", "private-value"},
 		{"GATEWAY_USAGE_WRITE_TIMEOUT", "0s"},
 		{"GATEWAY_USAGE_WRITE_TIMEOUT", "private-value"},
+		{"GATEWAY_TRACE_TOKEN", "private-value"},
 		{"GATEWAY_AUTH_CACHE_TTL", "0s"},
 		{"GATEWAY_AUTH_CACHE_TTL", "private-value"},
 		{"GATEWAY_METRICS_KEY_CAPACITY", "-1"},

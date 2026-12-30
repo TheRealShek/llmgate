@@ -60,6 +60,8 @@ services:
       # Best-effort usage logging and response observation.
       GATEWAY_USAGE_WRITE_TIMEOUT: ${GATEWAY_USAGE_WRITE_TIMEOUT:-}
 
+      GATEWAY_TRACE_TOKEN: ${GATEWAY_TRACE_TOKEN:-}
+
       # Prometheus metrics.
       GATEWAY_METRICS_KEY_CAPACITY: ${GATEWAY_METRICS_KEY_CAPACITY:-}
 

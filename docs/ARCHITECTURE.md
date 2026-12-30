@@ -187,6 +187,24 @@ An SSE event can contain only a role. Event counts are not token counts.
 [Metrics](../internal/metrics/metrics.go) exclude scrapes from request totals
 and group authenticated keys under `other` by default.
 
+### Local request tracing
+
+The optional [visualizer](../README.md#request-visualizer) uses a separate bearer token
+for `GET /v1/trace`. Its first SSE event contains a one-use ticket. The browser sends
+that ticket in `X-Trace-Ticket` on one ordinary authenticated chat POST. Both requests
+must reach the same gateway process. The ticket never goes to the model.
+
+Events contain gateway timing, backend decisions, queue position and token counts.
+The browser merges these with text from its own chat response for local replay.
+Packet speed is illustrative. The map shows up to two backend lanes, including
+the selected server. The trace lists all observed candidates. Health and queue
+state reflect decisions at request time, not continuous polling or model internals.
+
+Keep this off outside a private demo. The endpoint shares the gateway listener.
+It allows 16 simultaneous subscriptions for up to five minutes each. A full
+128-event buffer stops recording without blocking chat. A missing end marker
+means the trace is incomplete. Traces are neither persisted nor broadcast.
+
 ### 4.6 Startup and shutdown
 
 ```mermaid
@@ -246,6 +264,7 @@ the gateway also checks that daily tokens plus the current grace fit this range.
 | `GATEWAY_QUOTA_GRACE_PERCENT` | `0` | Shared daily overrun percentage (`0`–`100`) |
 | `GATEWAY_QUOTA_COUNT_TIMEOUT` | `2s` | Template render + tokenize deadline |
 | `GATEWAY_QUOTA_REDIS_TIMEOUT` | `500ms` | Shared Redis deadline for request credits and token reservation/settlement |
+| `GATEWAY_TRACE_TOKEN` | Empty (disabled) | Private demo token of at least 32 bytes |
 | `GATEWAY_METRICS_KEY_CAPACITY` | `0` | Max distinct key labels (`0` groups all as `other`) |
 | `GATEWAY_USAGE_WRITE_TIMEOUT` | `2s` | Best-effort Postgres usage insert deadline |
 | `GATEWAY_ADDR` | `:8080` | Public listener address |

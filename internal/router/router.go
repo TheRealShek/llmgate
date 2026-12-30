@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/therealshek/llmgate/internal/queue"
+	"github.com/therealshek/llmgate/internal/trace"
 )
 
 // Health supplies current availability and a signal closed when health is lost.
@@ -71,7 +72,7 @@ func (r *Router) Select() (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	index, _, err := r.choose(false, "")
+	index, _, err := r.choose(context.Background(), false, "")
 	if err != nil {
 		return "", err
 	}
@@ -94,12 +95,13 @@ func (r *Router) Acquire(ctx context.Context, excluded string, budget *QueueWait
 	// Count the assignment under the selection lock so concurrent callers see it.
 	r.mu.Lock()
 
-	index, unavailable, err := r.choose(true, excluded)
+	index, unavailable, err := r.choose(ctx, true, excluded)
 	if err != nil {
 		r.mu.Unlock()
 		return "", nil, err
 	}
 
+	trace.Emit(ctx, trace.Event{Stage: "select", Backend: r.targets[index].Name, Value: int64(r.assigned[index])})
 	r.assigned[index]++
 
 	assignment := &Assignment{router: r, index: index, generation: r.circuits[index].generation}
@@ -160,7 +162,7 @@ func (r *Router) Acquire(ctx context.Context, excluded string, budget *QueueWait
 }
 
 // choose runs under the router lock and rotates the starting point for ties.
-func (r *Router) choose(bounded bool, excluded string) (int, <-chan struct{}, error) {
+func (r *Router) choose(ctx context.Context, bounded bool, excluded string) (int, <-chan struct{}, error) {
 	if r.health == nil {
 		return -1, nil, ErrNoBackend
 	}
@@ -176,22 +178,33 @@ func (r *Router) choose(bounded bool, excluded string) (int, <-chan struct{}, er
 		index := (r.next + offset) % len(r.targets)
 
 		target := r.targets[index]
+		candidate := trace.Event{Stage: "candidate", Backend: target.Name, Value: int64(r.assigned[index])}
 		if target.Name == excluded {
+			candidate.Detail = "excluded"
+			trace.Emit(ctx, candidate)
 			continue
 		}
 
 		available, lost := r.health.Availability(target.Name)
 
 		if !available || !r.circuits[index].available(time.Now(), bounded) {
+			candidate.Detail = "unhealthy"
+			if available {
+				candidate.Detail = "circuit open"
+			}
+			trace.Emit(ctx, candidate)
 			continue
 		}
 
 		healthy = true
 
 		if bounded && target.Admission != nil && r.assigned[index] >= target.Admission.Limit() {
+			candidate.Detail = "full"
+			trace.Emit(ctx, candidate)
 			continue
 		}
 
+		trace.Emit(ctx, candidate)
 		if selected < 0 || r.assigned[index] < r.assigned[selected] {
 			selected = index
 			unavailable = lost

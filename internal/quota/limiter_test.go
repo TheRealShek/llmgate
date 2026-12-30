@@ -317,3 +317,21 @@ func TestCanceledReserveReply(t *testing.T) {
 		}
 	}
 }
+
+func TestSettlementEvent(t *testing.T) {
+	r := Reservation{PromptTokens: 18, OutputTokens: 64}
+	for _, tt := range []struct {
+		charge, kept, returned int64
+		detail                 string
+	}{
+		{-1, 82, 0, "retained"},
+		{0, 0, 82, ""},
+		{24, 24, 58, ""},
+		{90, 90, 0, ""},
+	} {
+		got := settlementEvent(r, tt.charge)
+		if got.Stage != "settle" || got.Value != tt.kept || got.Extra != tt.returned || got.Detail != tt.detail {
+			t.Errorf("charge %d gave %+v, want %d kept, %d returned, detail %q", tt.charge, got, tt.kept, tt.returned, tt.detail)
+		}
+	}
+}

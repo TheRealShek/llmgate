@@ -5,3 +5,7 @@
 deploy/.env
 deploy/.env.*
 !deploy/.env.example
+
+# Visualizer dependencies and build output.
+/visualizer/node_modules/
+/visualizer/dist/

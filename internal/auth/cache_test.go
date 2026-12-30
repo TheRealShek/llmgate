@@ -81,8 +81,8 @@ func TestCacheOutagePolicy(t *testing.T) {
 			t.Fatal("database recovery did not refresh identity", w.Code, calls)
 		}
 
-		if len(a.active) != 0 || len(a.cache) != 1 || a.cacheOrder.Len() != 1 {
-			t.Fatal("request cleanup or cache size is incorrect")
+		if len(a.cache) != 1 || a.cacheOrder.Len() != 1 {
+			t.Fatal("cache size is incorrect")
 		}
 	})
 }
@@ -181,94 +181,6 @@ func TestCacheFailuresNotRetained(t *testing.T) {
 	}
 }
 
-// TestCachedRevocation checks cache-hit requests are canceled and failed revocation preserves cache entries.
-func TestCachedRevocation(t *testing.T) {
-	var revoked atomic.Bool
-
-	failRevocation := true
-	calls := 0
-	keys := keyStoreStub{
-		lookup: func(_ context.Context, secret string) (store.Key, error) {
-			calls++
-
-			if secret == "target" {
-				if revoked.Load() {
-					return store.Key{}, store.ErrKeyNotFound
-				}
-
-				return store.Key{ID: 1}, nil
-			}
-
-			return store.Key{ID: 2}, nil
-		},
-		revoke: func(context.Context, int64) error {
-			if failRevocation {
-				return store.ErrDatabaseUnavailable
-			}
-
-			revoked.Store(true)
-
-			return nil
-		},
-	}
-	a := NewAuthenticator(keys, Options{
-		LookupTimeout: time.Second, CacheTTL: 30 * time.Second, CacheCapacity: 2,
-	})
-
-	quick := a.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	for _, secret := range []string{"target", "other"} {
-		if w := cacheRequest(quick, secret); w.Code != http.StatusNoContent {
-			t.Fatal("could not warm cache", w.Code)
-		}
-	}
-
-	if err := a.RevokeKey(t.Context(), 1); !errors.Is(err, store.ErrDatabaseUnavailable) {
-		t.Fatal("expected revocation failure", err)
-	}
-
-	if w := cacheRequest(quick, "target"); w.Code != http.StatusNoContent || calls != 2 {
-		t.Fatal("failed revocation discarded cached identity", w.Code, calls)
-	}
-
-	started := make(chan struct{})
-	done := make(chan struct{})
-	active := a.Protect(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		close(started)
-		<-r.Context().Done()
-	}))
-	ctx, cancel := context.WithCancel(t.Context())
-	r := httptest.NewRequest(http.MethodGet, "/v1/models", nil).WithContext(ctx)
-	r.Header.Set("Authorization", "Bearer target")
-
-	var workers sync.WaitGroup
-
-	t.Cleanup(func() { cancel(); workers.Wait() })
-	workers.Go(func() { active.ServeHTTP(httptest.NewRecorder(), r); close(done) })
-	await(t, started)
-
-	failRevocation = false
-
-	if err := a.RevokeKey(t.Context(), 1); err != nil {
-		t.Fatal(err)
-	}
-
-	await(t, done)
-
-	if w := cacheRequest(quick, "target"); w.Code != http.StatusUnauthorized {
-		t.Fatal("revoked cached identity admitted", w.Code)
-	}
-
-	if w := cacheRequest(quick, "other"); w.Code != http.StatusNoContent || calls != 3 {
-		t.Fatal("revocation discarded another key's cache entry", w.Code, calls)
-	}
-
-	if len(a.active) != 0 || len(a.cache) != 1 || a.cacheOrder.Len() != 1 {
-		t.Fatal("revocation retained target state")
-	}
-}
-
 // TestConcurrentCacheFills checks an overlapping lookup cannot renew an existing entry's expiry.
 func TestConcurrentCacheFills(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -325,12 +237,9 @@ func TestConcurrentCacheFills(t *testing.T) {
 	})
 }
 
-// TestConcurrentCacheCapacity checks concurrent admissions keep cache storage bounded and revocable.
+// TestConcurrentCacheCapacity checks concurrent admissions keep cache storage bounded.
 func TestConcurrentCacheCapacity(t *testing.T) {
-	keys := keyStoreStub{
-		lookup: func(context.Context, string) (store.Key, error) { return store.Key{ID: 1}, nil },
-		revoke: func(context.Context, int64) error { return nil },
-	}
+	keys := lookupFunc(func(context.Context, string) (store.Key, error) { return store.Key{ID: 1}, nil })
 	a := NewAuthenticator(keys, Options{
 		LookupTimeout: time.Second, CacheTTL: 30 * time.Second, CacheCapacity: 8,
 	})
@@ -355,14 +264,6 @@ func TestConcurrentCacheCapacity(t *testing.T) {
 	}
 
 	workers.Wait()
-
-	if err := a.RevokeKey(t.Context(), 1); err != nil {
-		t.Fatal(err)
-	}
-
-	if len(a.cache) != 0 || a.cacheOrder.Len() != 0 || len(a.active) != 0 {
-		t.Fatal("concurrent requests retained state after revocation")
-	}
 }
 
 // TestCacheExpiryDoesNotCancelStream checks expiry limits future admission without ending admitted work.
@@ -393,8 +294,8 @@ func TestCacheExpiryDoesNotCancelStream(t *testing.T) {
 			}
 		}
 
-		if calls != 2 || len(a.active) != 0 {
-			t.Fatal("expiry did not refresh the next request or release tracking", calls)
+		if calls != 2 {
+			t.Fatal("expiry did not refresh the next request", calls)
 		}
 	})
 }

@@ -14,8 +14,8 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
-// Cache operations run under the authenticator's mutex, which also owns admission
-// and revocation. Expired entries are removed on access; capacity bounds idle entries.
+// Cache operations run under the authenticator's mutex.
+// Expired entries are removed on access; capacity bounds idle entries.
 func (a *Authenticator) cachedKey(hash [sha256.Size]byte, now time.Time) (store.Key, bool) {
 	element := a.cache[hash]
 	if element == nil {

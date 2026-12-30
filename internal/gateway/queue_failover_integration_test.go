@@ -140,14 +140,14 @@ func TestQueuedChatFailover(t *testing.T) {
 							t.Fatal("queued A was counted or another generation started", state.counts, state.generation)
 						}
 
-						if len(state.reservations) != 1 || len(state.admissions) != 1 || len(state.finals) != 1 || len(state.charges) != 1 {
+						if len(state.reservations) != 1 || len(state.finals) != 1 || len(state.charges) != 1 {
 							t.Fatal("rerouting duplicated accounting")
 						}
 
-						if !strings.HasSuffix(state.admissions[0].RequestID, ":attempt-2") || state.admissions[0].Backend != "b" || state.finals[0].Backend != "b" {
+						if !strings.HasSuffix(state.finals[0].RequestID, ":attempt-2") || state.finals[0].Backend != "b" {
 							t.Fatal("selection identity did not follow B")
 						}
-					} else if len(state.counts) != 0 || len(state.reservations) != 0 || len(state.admissions) != 0 {
+					} else if len(state.counts) != 0 || len(state.reservations) != 0 || len(state.finals) != 0 {
 						t.Fatal("failed queued work reached counting or accounting")
 					}
 
@@ -237,7 +237,7 @@ func TestQueuedChatWaitBudget(t *testing.T) {
 			t.Fatal("queue budget was reset", time.Since(started), response.Code, response.Body.String())
 		}
 
-		if len(state.counts) != 0 || len(state.admissions) != 0 {
+		if len(state.counts) != 0 || len(state.finals) != 0 {
 			t.Fatal("expired wait reached admission")
 		}
 
@@ -334,7 +334,7 @@ func TestQueuedChatFailoverHTTP(t *testing.T) {
 			}
 
 			state.mu.Lock()
-			if len(state.generation) != 1 || state.generation[0] != "b" || len(state.admissions) != 1 || state.admissions[0].Backend != "b" {
+			if len(state.generation) != 1 || state.generation[0] != "b" || len(state.finals) != 1 || state.finals[0].Backend != "b" {
 				t.Error("HTTP reroute identity mismatch")
 			}
 			state.mu.Unlock()
@@ -358,7 +358,7 @@ func TestQueueBudgetExcludesGeneration(t *testing.T) {
 			t.Fatal("generation time consumed the queue budget", response.Code, time.Since(started))
 		}
 
-		if len(state.generation) != 2 || state.generation[0] != "a" || state.generation[1] != "b" || len(state.admissions) != 2 {
+		if len(state.generation) != 2 || state.generation[0] != "a" || state.generation[1] != "b" || len(state.finals) != 2 {
 			t.Fatal("generation retry failed to use the alternate")
 		}
 	})
@@ -399,7 +399,7 @@ func TestGrantedWaiterBackendDeath(t *testing.T) {
 					t.Fatalf("granted waiter did not move past dead counting backend: status %d", response.Code)
 				}
 
-				if len(state.generation) != 1 || state.generation[0] != "b" || len(state.reservations) != 1 || len(state.admissions) != 1 || state.admissions[0].Backend != "b" {
+				if len(state.generation) != 1 || state.generation[0] != "b" || len(state.reservations) != 1 || len(state.finals) != 1 || state.finals[0].Backend != "b" {
 					t.Fatal("count failure reached generation or duplicated accounting")
 				}
 			})
@@ -426,7 +426,7 @@ func TestQueuedSharedQuotaFailure(t *testing.T) {
 		release()
 		<-done
 
-		if response.Code != 503 || state.reserveCalls != 1 || len(state.counts) != 1 || state.counts[0] != "a" || len(state.generation) != 0 || len(state.admissions) != 0 {
+		if response.Code != 503 || state.reserveCalls != 1 || len(state.counts) != 1 || state.counts[0] != "a" || len(state.generation) != 0 || len(state.finals) != 0 {
 			t.Fatal("shared dependency failure was rerouted or generated work")
 		}
 	})

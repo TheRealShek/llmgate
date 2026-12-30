@@ -2,8 +2,6 @@ package main
 
 import (
 	"fmt"
-	"net"
-	"net/netip"
 	"strconv"
 	"time"
 
@@ -25,16 +23,6 @@ type chatConfig struct {
 	maxRequestBodyBytes int64
 	maxOutputTokens     int64 // Ceiling and default when omitted.
 	maxBackendAttempts  int
-}
-
-// adminConfig applies only to the optional loopback operator API.
-type adminConfig struct {
-	enabled             bool
-	address             string
-	token               string
-	maxRequestBodyBytes int64
-	createTimeout       time.Duration
-	revokeTimeout       time.Duration
 }
 
 // loadServerConfig separates connection deadlines from shutdown budgets.
@@ -115,100 +103,6 @@ func loadChatConfig(getenv func(string) string) (chatConfig, error) {
 		cfg.maxRequestBodyBytes, err = strconv.ParseInt(val, 10, 64)
 		if err != nil || cfg.maxRequestBodyBytes <= 0 {
 			return chatConfig{}, fmt.Errorf("validate GATEWAY_MAX_BODY_BYTES: requires a positive integer")
-		}
-	}
-
-	return cfg, nil
-}
-
-// loadAdminConfig requires loopback access and credentials when the listener is enabled.
-func loadAdminConfig(getenv func(string) string) (adminConfig, error) {
-	cfg := adminConfig{
-		address:             "127.0.0.1:8082",
-		maxRequestBodyBytes: 4096,
-		createTimeout:       2 * time.Second,
-		revokeTimeout:       2 * time.Second,
-	}
-
-	var err error
-
-	if val := getenv("GATEWAY_ADMIN_ENABLED"); val != "" {
-		enabled, err := strconv.ParseBool(val)
-		if err != nil {
-			return adminConfig{}, fmt.Errorf("validate GATEWAY_ADMIN_ENABLED: requires a boolean: %w",
-				&configError{cause: err})
-		}
-
-		cfg.enabled = enabled
-	}
-
-	if val := getenv("GATEWAY_ADMIN_ADDR"); val != "" {
-		cfg.address = val
-	}
-
-	// Validate the operator token and bind address before opening a listener.
-	if cfg.enabled {
-		cfg.token = getenv("GATEWAY_ADMIN_TOKEN")
-		if len(cfg.token) < 32 || len(cfg.token) > 256 {
-			return adminConfig{}, fmt.Errorf("validate GATEWAY_ADMIN_TOKEN: requires 32 to 256 URL-safe ASCII characters")
-		}
-
-		for _, char := range cfg.token {
-			if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
-				(char >= '0' && char <= '9') || char == '_' || char == '-' {
-				continue
-			}
-
-			return adminConfig{}, fmt.Errorf("validate GATEWAY_ADMIN_TOKEN: requires 32 to 256 URL-safe ASCII characters")
-		}
-
-		host, port, err := net.SplitHostPort(cfg.address)
-		if err != nil {
-			return adminConfig{}, fmt.Errorf("validate GATEWAY_ADMIN_ADDR: requires a loopback IP and numeric port: %w",
-				&configError{cause: err})
-		}
-
-		ip, err := netip.ParseAddr(host)
-		if err != nil {
-			return adminConfig{}, fmt.Errorf("validate GATEWAY_ADMIN_ADDR: requires a literal loopback IP: %w",
-				&configError{cause: err})
-		}
-
-		if !ip.IsLoopback() || ip.Zone() != "" {
-			return adminConfig{}, fmt.Errorf("validate GATEWAY_ADMIN_ADDR: requires a literal loopback IP")
-		}
-
-		number, err := strconv.ParseUint(port, 10, 16)
-		if err != nil {
-			return adminConfig{}, fmt.Errorf("validate GATEWAY_ADMIN_ADDR: requires a numeric port: %w",
-				&configError{cause: err})
-		}
-
-		if number == 0 {
-			return adminConfig{}, fmt.Errorf("validate GATEWAY_ADMIN_ADDR: requires a port from 1 to 65535")
-		}
-	}
-
-	// Bound storage work separately from the incoming request size.
-	cfg.createTimeout, err = envDuration(getenv, "GATEWAY_ADMIN_CREATE_TIMEOUT", cfg.createTimeout)
-	if err != nil {
-		return adminConfig{}, err
-	}
-
-	cfg.revokeTimeout, err = envDuration(getenv, "GATEWAY_ADMIN_REVOKE_TIMEOUT", cfg.revokeTimeout)
-	if err != nil {
-		return adminConfig{}, err
-	}
-
-	if val := getenv("GATEWAY_ADMIN_MAX_BODY_BYTES"); val != "" {
-		cfg.maxRequestBodyBytes, err = strconv.ParseInt(val, 10, 64)
-		if err != nil {
-			return adminConfig{}, fmt.Errorf("validate GATEWAY_ADMIN_MAX_BODY_BYTES: requires a positive integer: %w",
-				&configError{cause: err})
-		}
-
-		if cfg.maxRequestBodyBytes <= 0 {
-			return adminConfig{}, fmt.Errorf("validate GATEWAY_ADMIN_MAX_BODY_BYTES: requires a positive integer")
 		}
 	}
 

@@ -8,6 +8,7 @@ import (
 // config contains validated startup settings. Dependencies are assembled in run.
 type config struct {
 	server             serverConfig
+	traceToken         string
 	chat               chatConfig
 	inference          inferenceConfig
 	postgres           postgresConfig
@@ -50,6 +51,11 @@ func loadConfig(getenv func(string) string) (config, error) {
 	cfg.quota, err = loadQuotaConfig(getenv)
 	if err != nil {
 		return config{}, err
+	}
+
+	cfg.traceToken = getenv("GATEWAY_TRACE_TOKEN")
+	if cfg.traceToken != "" && len(cfg.traceToken) < 32 {
+		return config{}, fmt.Errorf("GATEWAY_TRACE_TOKEN must contain at least 32 bytes")
 	}
 
 	// Bound telemetry before wiring the request handlers.

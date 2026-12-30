@@ -9,6 +9,7 @@ import (
 
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/store"
+	"github.com/therealshek/llmgate/internal/trace"
 )
 
 // PromptCounter counts the fully rendered prompt using the inference backend.
@@ -114,6 +115,8 @@ func (l *Limiter) Admit(ctx context.Context, key store.Key, body []byte) (Admiss
 		return Admission{}, fmt.Errorf("count deadline: %w", ErrUnavailable)
 	}
 
+	trace.Emit(ctx, trace.Event{Stage: "budget", Value: prompt, Extra: output})
+
 	// Reserve input and available output in one Redis operation.
 	reserveCtx, cancel := context.WithTimeout(ctx, l.options.RedisTimeout)
 	reservation, err := l.reservations.Reserve(reserveCtx, Budget{
@@ -141,8 +144,11 @@ func (l *Limiter) Admit(ctx context.Context, key store.Key, body []byte) (Admiss
 	}
 
 	if reservation.ID == "" {
+		trace.Emit(ctx, trace.Event{Stage: "denied"})
 		return Admission{}, &Exhausted{RetryAfter: reservation.RetryAfter}
 	}
+	trace.Emit(ctx, trace.Event{Stage: "reserve", Value: reservation.PromptTokens, Extra: reservation.OutputTokens})
+
 	// Remove alternative generation limits so backend precedence cannot override this cap.
 	fields["max_tokens"] = json.RawMessage(fmt.Sprint(reservation.OutputTokens))
 
@@ -178,7 +184,10 @@ func (p *Permit) settle(ctx context.Context, charge int64) {
 
 	if err := p.reservations.Settle(finishCtx, p.reservation, charge); err != nil {
 		requestlog.Logger(finishCtx).ErrorContext(finishCtx, "token quota settlement failed", "key_id", p.reservation.KeyID)
+		trace.Emit(ctx, trace.Event{Stage: "settle_error"})
+		return
 	}
+	trace.Emit(ctx, trace.Event{Stage: "settle", Value: charge, Extra: p.reservation.OutputTokens + p.reservation.PromptTokens - charge})
 }
 
 // prepare normalizes a single text completion for counting and generation.

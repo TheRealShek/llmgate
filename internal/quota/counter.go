@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/therealshek/llmgate/internal/trace"
 )
 
 // Counter uses the same backend chat parser and tokenizer as inference.
@@ -49,6 +51,7 @@ func (c *Counter) Count(ctx context.Context, body []byte) (int64, error) {
 	var rendered struct {
 		Prompt *string `json:"prompt"`
 	}
+	trace.Emit(ctx, trace.Event{Stage: "template"})
 	if err := c.post(ctx, "apply-template", body, &rendered); err != nil {
 		return 0, err
 	}
@@ -69,6 +72,7 @@ func (c *Counter) Count(ctx context.Context, body []byte) (int64, error) {
 	var tokenized struct {
 		Tokens []tokenID `json:"tokens"`
 	}
+	trace.Emit(ctx, trace.Event{Stage: "tokenize"})
 	if err := c.post(ctx, "tokenize", payload, &tokenized); err != nil {
 		return 0, err
 	}

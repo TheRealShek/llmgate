@@ -11,7 +11,7 @@ import (
 // TestGatewayCredentialsStayPrivate checks both proxy modes strip credentials without mutating input.
 func TestGatewayCredentialsStayPrivate(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(r.Header.Values("Authorization")) != 0 {
+		if len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("X-Trace-Ticket")) != 0 {
 			t.Error("gateway credential reached backend")
 		}
 
@@ -40,6 +40,7 @@ func TestGatewayCredentialsStayPrivate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 			r.Header.Set("Authorization", "Bearer gateway-secret")
+			r.Header.Set("X-Trace-Ticket", "one-use")
 
 			w := httptest.NewRecorder()
 			tt.handler.ServeHTTP(w, r)

@@ -11,6 +11,7 @@ import (
 	"github.com/therealshek/llmgate/internal/auth"
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/store"
+	"github.com/therealshek/llmgate/internal/trace"
 )
 
 // Store persists final usage records on a best-effort basis.
@@ -172,5 +173,8 @@ func (r *Recorder) Write(ctx context.Context, record store.Usage) {
 
 	if err := r.options.Store.RecordUsage(ctx, record); err != nil {
 		requestlog.Logger(ctx).ErrorContext(ctx, "usage record write failed", "key_id", record.KeyID)
+		trace.Emit(ctx, trace.Event{Stage: "log_error"})
+		return
 	}
+	trace.Emit(ctx, trace.Event{Stage: "log"})
 }

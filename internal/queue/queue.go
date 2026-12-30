@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/therealshek/llmgate/internal/trace"
 )
 
 // Options defines local backend capacity. Capacity may be zero to disable waiting.
@@ -110,6 +112,7 @@ func (q *Queue) Acquire(ctx context.Context, options WaitOptions) (func(), error
 	// Enqueue under the lock, then wait without blocking slot releases.
 	pending := &waiter{ready: make(chan struct{})}
 	element := q.waiting.PushBack(pending)
+	trace.Emit(ctx, trace.Event{Stage: "wait", Value: int64(q.waiting.Len()), Extra: int64(q.options.Capacity)})
 	q.mu.Unlock()
 
 	timer := time.NewTimer(time.Until(deadline))

@@ -19,6 +19,7 @@ import (
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/router"
 	"github.com/therealshek/llmgate/internal/store"
+	"github.com/therealshek/llmgate/internal/trace"
 	"github.com/therealshek/llmgate/internal/usage"
 )
 
@@ -137,7 +138,7 @@ func run(ctx context.Context) error {
 	})
 
 	observedRoutes := gatewayMetrics.Observe(routes)
-	loggedRoutes := requestlog.NewHandler(observedRoutes, slog.Default())
+	loggedRoutes := requestlog.NewHandler(trace.Wrap(observedRoutes, cfg.traceToken), slog.Default())
 
 	// Bound request reads and idle connections without limiting response streams.
 	server := &http.Server{

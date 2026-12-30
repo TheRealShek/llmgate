@@ -15,6 +15,7 @@ import (
 	"github.com/therealshek/llmgate/internal/metrics"
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/store"
+	"github.com/therealshek/llmgate/internal/trace"
 )
 
 // KeyStore resolves active identities without retaining secrets.
@@ -117,6 +118,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	metrics.Authenticate(r.Context(), key.ID)
 
+	trace.Emit(r.Context(), trace.Event{Stage: "auth"})
+
 	// WithContext adds identity while retaining request logging and client cancellation.
 	// Pass the original writer to the protected handler so streaming can still flush.
 	r = r.WithContext(context.WithValue(r.Context(), identityKey{}, key))
@@ -132,9 +135,11 @@ func (a *Authenticator) lookup(ctx context.Context, secret string) (store.Key, e
 	key, cached := a.cachedKey(hash, lookupStarted)
 	a.mu.Unlock()
 	if cached {
+		trace.Emit(ctx, trace.Event{Stage: "cache"})
 		return key, nil
 	}
 
+	trace.Emit(ctx, trace.Event{Stage: "lookup"})
 	key, err := a.keys.LookupKey(ctx, secret)
 	if err != nil {
 		return store.Key{}, err

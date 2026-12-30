@@ -19,6 +19,7 @@ import (
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/router"
 	"github.com/therealshek/llmgate/internal/store"
+	"github.com/therealshek/llmgate/internal/trace"
 	"github.com/therealshek/llmgate/internal/usage"
 )
 
@@ -48,6 +49,7 @@ func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byt
 
 	// Reuse the queue wait budget across both selections.
 	for number := 1; number <= h.maxAttempts; number++ {
+		trace.Emit(r.Context(), trace.Event{Stage: "attempt", Value: int64(number), Backend: excluded})
 		options := attemptOptions{number: number, excluded: excluded, waitBudget: &waitBudget}
 		if number > 1 {
 			options.started = time.Now()
@@ -135,7 +137,18 @@ func (h *chatHandler) attempt(
 		return attemptResult{backend: name, admissionErr: err}
 	}
 
-	defer assignment.Release()
+	trace.Emit(r.Context(), trace.Event{Stage: "slot", Backend: name})
+	// Early exits release here too, but only report the first release.
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
+		assignment.Release()
+		trace.Emit(r.Context(), trace.Event{Stage: "release", Backend: name})
+	}
+	defer release()
 
 	result.backend = name
 	target := h.backends[name]
@@ -177,6 +190,7 @@ func (h *chatHandler) attempt(
 		if errors.Is(err, quota.ErrCountingBackendUnavailable) {
 			// Counting failed before reservation; release this slot before selecting
 			// an alternate, including when a grant raced backend failure detection.
+			trace.Emit(r.Context(), trace.Event{Stage: "count_error", Backend: name})
 			result.countingErr = err
 			return result
 		}
@@ -216,7 +230,10 @@ func (h *chatHandler) attempt(
 		Streaming: chat.stream,
 		Attempt:   options.number,
 		StartedAt: options.started,
-		FirstData: func(at time.Time) { metrics.FirstData(request.Context(), at) },
+		FirstData: func(at time.Time) {
+			metrics.FirstData(request.Context(), at)
+			trace.Emit(request.Context(), trace.Event{Stage: "first"})
+		},
 	})
 	if err != nil {
 		admission.Permit.Release(request.Context())
@@ -292,7 +309,12 @@ func (h *chatHandler) attempt(
 		}
 
 		finishInference()
-		assignment.Release()
+		trace.Emit(request.Context(), trace.Event{
+			Stage:  "result",
+			Detail: string(record.Status),
+			Value:  int64(record.HTTPStatus),
+		})
+		release()
 
 		// Classify first, then stop the completed attempt independently of the client.
 		// Cancellation does not acknowledge that remote GPU work has already stopped.
@@ -310,6 +332,7 @@ func (h *chatHandler) attempt(
 	// Observe only bytes accepted by the downstream writer.
 	defer w.watch(request.Context(), cancelRequest)()
 	if request.Context().Err() == nil {
+		trace.Emit(request.Context(), trace.Event{Stage: "generate", Backend: name})
 		upstream.ServeHTTP(observation.Writer(), request)
 	}
 

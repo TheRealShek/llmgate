@@ -6,6 +6,21 @@ An OpenAI-compatible Go gateway for `llama.cpp`. It bounds waiting, enforces per
 
 > **Not production-ready.** Single-host, private deployment.
 
+## Request visualizer
+
+Run the [visualizer](visualizer/) locally with Node 24 or newer. From the repository root run
+`cd visualizer && npm ci && npm run dev`, then open [the local app](http://127.0.0.1:5173).
+Simulation works offline after installation. Press Play or choose a step to inspect a retry,
+quota denial or cache hit. Run `npm test` and `npm run build` in the same directory.
+
+For **Live**, generate a separate trace token with `openssl rand -hex 32`. Set
+`GATEWAY_TRACE_TOKEN` in your private `deploy/.env` before the Compose quick start below.
+Keep the gateway on loopback port 8080. Enter that token, a gateway API key and the served
+model in Live. Send a prompt, then replay the captured steps without another model call.
+Live requests spend real quota. The development server proxies both endpoints locally.
+Credentials and the latest trace stay in page memory. Remove the token and recreate the
+gateway to turn off [trace subscriptions](docs/ARCHITECTURE.md#local-request-tracing).
+
 ## Known limitations
 
 - **Best-effort usage logging:** Usage rows are written directly to Postgres after inference with a unique `request_id` per attempt (`:attempt-2` for retries). If the gateway crashes mid-request or Postgres is unavailable, usage rows can be lost and there is no replay or recovery queue.

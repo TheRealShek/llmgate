@@ -12,38 +12,7 @@ An OpenAI-compatible Go gateway for `llama.cpp`. It bounds waiting, enforces per
 - **No leases or crash recovery:** There are no Redis ownership leases, AOF disk-fsync admission guards, or background retention sweeps. Daily token reservations live in Redis (`reserve`/`settle`); uncertain outcomes keep the reserved allowance charged.
 - **No admin HTTP API or instant revocation:** API keys are created with the `llmgate key-create` CLI. Revoking a key in Postgres takes effect after the auth cache TTL expires rather than canceling in-flight requests.
 
-## Architecture
-
-```mermaid
-flowchart TD
-    subgraph Clients["Clients and operations"]
-        Apps["OpenAI-compatible clients"]
-        Ops["Operators and monitoring"]
-    end
-    subgraph Gateway["llmgate"]
-        API["API and access control"]
-        Routing["Routing and inference"]
-        Usage["Usage and accounting"]
-    end
-    subgraph Engines["Inference engines"]
-        Servers["llama.cpp servers"]
-    end
-    subgraph Storage["Shared storage"]
-        Redis["Redis"]
-        PG["Postgres"]
-    end
-
-    Apps --> API
-    Ops --> API
-    API --> Routing
-    API --> Usage
-    Routing --> Engines
-    Gateway --> Storage
-```
-
-llmgate supports multiple llama.cpp servers. vLLM and SGLang are possible future integrations.
-
-Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full top-down design, package responsibilities, request flow, failure boundaries, and configuration defaults.
+See [Architecture](docs/ARCHITECTURE.md) for the request flow, backend routing and configuration.
 
 ## Quick start
 

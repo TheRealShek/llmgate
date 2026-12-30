@@ -8,4 +8,4 @@ I’m learning inference backend engineering by building an OpenAI-compatible Go
 - Keep one construction path with explicit limits. Put reusable errors in each package’s `error.go` and use `api.WriteError` for HTTP errors.
 - Use `cmd/eval` and stdlib-only `internal/eval` for evaluations. Keep the gateway image separate and leave historical Python scripts unchanged.
 - Start with the [two-caller schedule](bench/schedules/two-caller-example.schedule.json). Ask before larger runs. Keep frozen inputs in `bench/schedules/` and dated outputs in `bench/results/`. Keep experiments separate from baselines.
-- Update affected docs with the code. Keep the README short, explain the architecture with diagrams, and label planned work by phase. Check links, commands and defaults.
+- Update affected docs with the code. Keep diagrams exclusively in `docs/ARCHITECTURE.md` as inline Mermaid. Label planned work by phase. Check links, commands and defaults.

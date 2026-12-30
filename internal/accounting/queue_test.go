@@ -169,6 +169,10 @@ func TestQueueDeliveryFailure(t *testing.T) {
 		t.Fatal("database failure did not stop admission", err)
 	}
 
+	if len(q.active) != 1 {
+		t.Fatalf("explicit rejection retained retry capacity: tracked %d attempts, want 1", len(q.active))
+	}
+
 	if err := q.RecordUsage(t.Context(), u); err != nil {
 		t.Fatal("outage blocked active request's final slot", err)
 	}
@@ -386,13 +390,15 @@ func TestQueueRedisConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	owner := q.currentOwner()
+	renewErr := q.write(t.Context(), renewSource, q.ownerKeys(owner), "renew", owner, q.options.LeaseTimeout.Milliseconds())
 	finalErr := q.RecordUsage(t.Context(), u)
 	if err := q.client.ConfigSet(t.Context(), "maxmemory", settings["maxmemory"]).Err(); err != nil {
 		t.Fatal(err)
 	}
 
-	if finalErr != nil {
-		t.Fatal("reserved final slot failed under memory pressure", finalErr)
+	if renewErr != nil || finalErr != nil {
+		t.Fatal("lease or reserved final failed under memory pressure", renewErr, finalErr)
 	}
 }
 
@@ -497,6 +503,59 @@ func TestQuotaSettlementReplay(t *testing.T) {
 
 	if q.client.HExists(t.Context(), key, "r:"+r.ID).Val() {
 		t.Fatal("settled marker retained")
+	}
+}
+
+func TestSkippedGenerationRefund(t *testing.T) {
+	for _, order := range [][2]string{{"delivery", "release"}, {"release", "delivery"}} {
+		t.Run(order[0]+" first", func(t *testing.T) {
+			q := openQueue(t, sinkFunc(func(context.Context, []store.AccountingRecord) error { return nil }))
+			quotas := quota.NewRedisStore(q.client)
+			ctx := t.Context()
+			key := "llmgate:tokens:v1:19"
+			t.Cleanup(func() { _ = q.client.Del(context.Background(), key).Err() })
+
+			a, _ := queueRecord("late-admission")
+			a.KeyID = 19
+			r, err := quotas.Reserve(ctx, quota.Budget{
+				KeyID: a.KeyID, Limit: 100, HardLimit: 100, PromptTokens: a.PromptTokens, MaxOutputTokens: a.OutputTokens,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			a.ReservationID, a.ReservationDay = r.ID, r.Day
+			if err := q.RecordAdmission(ctx, a, func() {}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := q.RecordUsage(ctx, store.Usage{
+				RequestID: a.RequestID, KeyID: a.KeyID, Backend: a.Backend, StartedAt: a.StartedAt,
+				Status: store.UsageCanceled, GenerationSkipped: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, step := range order {
+				if step == "delivery" {
+					if n, err := q.Flush(ctx); err != nil || n != 1 {
+						t.Fatalf("delivered %d records, want 1, error %v", n, err)
+					}
+				} else if err := quotas.Settle(ctx, r, 0); err != nil {
+					t.Fatal(err)
+				}
+
+				used, err := q.client.HGet(ctx, key, "used").Int64()
+				if err != nil || used != 0 {
+					t.Fatalf("after %s: used = %d, want 0, error %v", step, used, err)
+				}
+
+				pending, err := q.client.HExists(ctx, key, "r:"+r.ID).Result()
+				if err != nil || pending {
+					t.Fatalf("after %s: pending = %t, error %v", step, pending, err)
+				}
+			}
+		})
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/therealshek/llmgate/internal/auth"
+	"github.com/therealshek/llmgate/internal/quota"
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/store"
 )
@@ -38,14 +39,26 @@ func (s admissionStore) RecordAdmission(ctx context.Context, record store.Admiss
 
 // TestAdmissionDeadline checks failed, expired, and canceled admission cannot return an inference writer.
 func TestAdmissionDeadline(t *testing.T) {
-	for _, scenario := range []string{"failure", "deadline", "late success", "canceled"} {
+	for _, scenario := range []string{"failure", "deadline", "late success", "canceled", "canceled success"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				calls := 0
+				var active *store.Admission
+				reservation := quota.Reservation{ID: "pending", KeyID: 11, PromptTokens: 3, OutputTokens: 7}
 				recorder := NewRecorder(Options{
 					Store: admissionStore{
-						usageFunc: func(context.Context, store.Usage) error {
-							t.Error("admission wrote final usage")
+						usageFunc: func(ctx context.Context, record store.Usage) error {
+							if active == nil || record.RequestID != active.RequestID || !record.Valid() {
+								t.Fatal("unexpected final usage", record)
+							}
+							if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {
+								t.Error("cleanup requires a live bounded context")
+							}
+							if quota.Charge(reservation, record) != 0 {
+								t.Error("delivery before permit release would consume the reservation")
+							}
+
+							active = nil
 							return nil
 						},
 						admit: func(ctx context.Context, record store.Admission) error {
@@ -59,7 +72,8 @@ func TestAdmissionDeadline(t *testing.T) {
 								<-ctx.Done()
 							}
 
-							if scenario == "late success" {
+							if scenario == "late success" || scenario == "canceled success" {
+								active = &record
 								return nil
 							}
 
@@ -71,20 +85,23 @@ func TestAdmissionDeadline(t *testing.T) {
 					LookupTimeout: time.Second, CacheTTL: time.Minute, CacheCapacity: 8,
 				})
 				handler := a.Protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if scenario == "canceled" {
+					if strings.HasPrefix(scenario, "canceled") {
 						ctx, cancel := context.WithCancel(r.Context())
 						cancel()
 
 						r = r.WithContext(ctx)
 					}
 
-					observation, err := recorder.Observe(w, r, Request{Model: "model"})
+					observation, err := recorder.Observe(w, r, Request{Model: "model", Reservation: reservation})
 					if !errors.Is(err, ErrUnavailable) || observation != nil {
 						t.Error("failed admission returned an inference writer", err)
 					}
 				}))
 				handler.ServeHTTP(httptest.NewRecorder(), inferenceRequest())
 
+				if active != nil {
+					t.Error("admission still active after Observe returned")
+				}
 				if calls != 1 {
 					t.Fatal("admission was skipped or retried", calls)
 				}
@@ -136,6 +153,14 @@ func TestUsageOutcomes(t *testing.T) {
 		known      bool
 	}{
 		{name: "JSON usage", body: `{"usage":{"prompt_tokens":7,"completion_tokens":2}}`, httpStatus: 200, status: store.UsageCompleted, known: true},
+		{name: "empty", httpStatus: 200, status: store.UsageFailed},
+		{name: "HTML", body: "<html>", httpStatus: 200, status: store.UsageFailed},
+		{name: "truncated", body: `{"choices":`, httpStatus: 200, status: store.UsageFailed},
+		{name: "null", body: " null ", httpStatus: 200, status: store.UsageFailed},
+		{name: "array", body: "[]", httpStatus: 200, status: store.UsageFailed},
+		{name: "JSON error", body: `{"error":{}}`, httpStatus: 200, status: store.UsageFailed},
+		{name: "invalid usage", body: `{"usage":false}`, httpStatus: 200, status: store.UsageCompleted},
+		{name: "overflow", body: `{"text":"` + strings.Repeat("x", 1024) + `"}`, httpStatus: 200, status: store.UsageCompleted},
 		{name: "JSON missing usage", body: `{"choices":[]}`, httpStatus: 200, status: store.UsageCompleted},
 		{name: "SSE usage", body: "data: {}\n\ndata: {\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n", stream: true, httpStatus: 200, status: store.UsageCompleted, chunks: 2, known: true},
 		{name: "interrupted SSE", body: "data: {}\n\n", stream: true, httpStatus: 200, status: store.UsageInterrupted, chunks: 1},

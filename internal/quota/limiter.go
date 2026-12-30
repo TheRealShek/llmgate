@@ -127,7 +127,16 @@ func (l *Limiter) Admit(ctx context.Context, key store.Key, body []byte) (Admiss
 
 	cancel()
 
-	if err != nil || reserveErr != nil {
+	if err != nil {
+		return Admission{}, fmt.Errorf("reserve daily quota: %w", ErrUnavailable)
+	}
+
+	permit := &Permit{reservation: reservation, reservations: l.reservations, timeout: l.options.RedisTimeout}
+	if reserveErr != nil {
+		if reservation.ID != "" {
+			permit.Release(ctx)
+		}
+
 		return Admission{}, fmt.Errorf("reserve daily quota: %w", ErrUnavailable)
 	}
 
@@ -139,10 +148,11 @@ func (l *Limiter) Admit(ctx context.Context, key store.Key, body []byte) (Admiss
 
 	capped, err := json.Marshal(fields)
 	if err != nil {
+		permit.Release(ctx)
 		return Admission{}, fmt.Errorf("encode quota cap: %w", ErrUnavailable)
 	}
 
-	return Admission{Body: capped, Permit: &Permit{reservation: reservation, reservations: l.reservations, timeout: l.options.RedisTimeout}}, nil
+	return Admission{Body: capped, Permit: permit}, nil
 }
 
 // Finish reconciles completed responses; uncertain outcomes retain the full reservation.
@@ -257,6 +267,11 @@ func prepare(body []byte) (map[string]json.RawMessage, int64, error) {
 
 // Charge reconciles known completed usage, retaining the allowance for uncertain consumption.
 func Charge(reservation Reservation, record store.Usage) int64 {
+	// Delivery can race the caller's release of an unused permit.
+	if record.GenerationSkipped {
+		return 0
+	}
+
 	charge := int64(-1)
 	if record.Status == store.UsageCompleted && record.PromptTokens != nil && record.CompletionTokens != nil &&
 		*record.PromptTokens >= 0 && *record.CompletionTokens >= 0 && *record.PromptTokens <= maxExact-*record.CompletionTokens {

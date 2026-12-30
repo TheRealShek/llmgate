@@ -4,7 +4,7 @@ Clients share one or more local `llama.cpp` backends through `llmgate`. The gate
 
 ## Language
 
-**Backend** is a named `llama.cpp` inference server (1 to 16 configured via `GATEWAY_UPSTREAM_URL` or `GATEWAY_BACKENDS`).
+**Backend** is a named `llama.cpp` inference server with a distinct normalized URL (1 to 16 configured via `GATEWAY_UPSTREAM_URL` or `GATEWAY_BACKENDS`).
 
 **Slot** is one local concurrency unit representing an active chat request (including prompt preparation) inside a gateway process. `GATEWAY_BACKEND_SLOTS` should match the backend's `--parallel` setting.
 
@@ -28,11 +28,11 @@ Clients share one or more local `llama.cpp` backends through `llmgate`. The gate
 
 **Durable admission** persists a request's ownership record in Redis (`AOF always`, `noeviction`, `WAITAOF`) before inference starts, so a gateway crash recovers interrupted work with unknown counts rather than silently losing it.
 
-**Lease** is the ownership lifetime (`GATEWAY_ACCOUNTING_LEASE_TIMEOUT`) during which a gateway owns an admitted request. Expired leases are swept by recovery workers and recorded as interrupted (`recovered = true`).
+**Lease** is the ownership lifetime (`GATEWAY_ACCOUNTING_LEASE_TIMEOUT`) during which a gateway owns an admitted request. The live owner retries known finals. An attempt that exits without a final, or loses its lease with a blank slot, is recovered as interrupted (`recovered = true`).
 
 **Token bucket** is the Redis-backed per-key request-rate limit (`requests-per-min`). Rejected or canceled requests still consume their rate-limit credit.
 
-**Daily quota** is the per-key input + output token allowance tracked in Redis with optional grace percentage (`GATEWAY_QUOTA_GRACE_PERCENT`). Interrupted generations retain their reserved allowance when exact usage is unknown.
+**Daily quota** is the per-key input + output token allowance tracked in Redis with optional grace percentage (`GATEWAY_QUOTA_GRACE_PERCENT`). An admission canceled before generation refunds the reservation. Interrupted generations retain their reserved allowance when exact usage is unknown.
 
 **Circuit breaker** is local per-backend failure tracking driven by real generation outcomes (not `/health` probes). After `GATEWAY_BACKEND_CIRCUIT_FAILURES` consecutive eligible failures, the circuit opens and blocks chat until a single cooldown trial succeeds.
 

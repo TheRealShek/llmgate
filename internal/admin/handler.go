@@ -160,8 +160,7 @@ func (h *keyHandler) createKey(w http.ResponseWriter, r *http.Request) {
 		RequestsPerMin: input.RequestsPerMin,
 		TokensPerDay:   input.TokensPerDay,
 	}
-	if params.Name == "" || len(params.Name) > 128 ||
-		params.RequestsPerMin <= 0 || params.TokensPerDay <= 0 {
+	if !params.Valid() {
 		writeError(w, http.StatusBadRequest, "invalid key name or limits", "invalid_key_options")
 		return
 	}

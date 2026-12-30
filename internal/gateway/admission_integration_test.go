@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,9 +16,12 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+	"github.com/therealshek/llmgate/internal/auth"
 	"github.com/therealshek/llmgate/internal/metrics"
 	"github.com/therealshek/llmgate/internal/queue"
 	"github.com/therealshek/llmgate/internal/quota"
+	"github.com/therealshek/llmgate/internal/ratelimit"
+	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/store"
 	"github.com/therealshek/llmgate/internal/usage"
 )
@@ -265,7 +269,7 @@ func TestAdmissionPreparationFailure(t *testing.T) {
 			})
 			recorder := usage.NewRecorder(usage.Options{
 				Store: admissionUsage{admit: func(context.Context, store.Admission) error {
-					return errors.New("unavailable")
+					return errors.New("private-storage-diagnostics")
 				}}, Backend: "primary", WriteTimeout: time.Second, MaxBytes: 1024,
 			})
 			handler := NewHandler(HandlerOptions{
@@ -283,11 +287,22 @@ func TestAdmissionPreparationFailure(t *testing.T) {
 				RequestLimits:  testRequestLimits(),
 				Limits:         ChatLimits{MaxBodyBytes: 1024, MaxTokens: 8},
 			})
+
+			var logs strings.Builder
+			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, admissionRequest(t.Context(), false))
+			requestlog.NewHandler(handler, logger).ServeHTTP(response, admissionRequest(t.Context(), false))
 
 			if response.Code != http.StatusServiceUnavailable || admission.State() != (queue.State{}) {
 				t.Fatalf("failed preparation = %d, state %+v", response.Code, admission.State())
+			}
+
+			if failed == "accounting" {
+				entry := logs.String()
+				if strings.Count(entry, "inference admission write failed") != 1 ||
+					!strings.Contains(entry, `"key_id":1`) || strings.Contains(entry, "private-storage-diagnostics") {
+					t.Error("expected one sanitized admission failure log with key identity")
+				}
 			}
 		})
 	}
@@ -488,5 +503,94 @@ func TestAdmissionWaitThenForward(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type revocableKeys struct{ testKeyLookup }
+
+func (revocableKeys) RevokeKey(context.Context, int64) error { return nil }
+
+func TestLocalRevocationResponse(t *testing.T) {
+	for _, stage := range []string{"queue", "models", "rate"} {
+		t.Run(stage, func(t *testing.T) {
+			keys := auth.NewAuthenticator(revocableKeys{}, auth.Options{LookupTimeout: time.Second, CacheTTL: time.Minute, CacheCapacity: 1})
+			q := integrationQueue(t, queue.Options{Slots: 1, Capacity: 1, WaitTimeout: 2 * time.Second})
+			release, err := q.Acquire(t.Context(), queue.WaitOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+
+			entered := make(chan struct{})
+			limits := testRequestLimits()
+			if stage == "rate" {
+				limits = ratelimit.NewLimiter(routeBuckets(func(ctx context.Context, _, _ int64) (ratelimit.Decision, error) {
+					close(entered)
+					<-ctx.Done()
+					return ratelimit.Decision{}, ctx.Err()
+				}), 2*time.Second)
+			}
+
+			backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
+				<-r.Context().Done()
+			})
+			m := metrics.New(metrics.Options{Backends: map[string]*queue.Queue{"primary": q}, MaxScrapes: 1, ScrapeTimeout: time.Second})
+			handler := m.Observe(NewHandler(HandlerOptions{
+				Authentication: keys, RequestLimits: limits, Metrics: m, Health: testBackendHealth{},
+				Backends: []Backend{{Name: "primary", Admission: q, NonStreaming: backend}},
+				Limits:   ChatLimits{MaxBodyBytes: 1024, MaxTokens: 8},
+			}))
+			server := httptest.NewServer(handler)
+			defer server.Close()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			request := admissionRequest(ctx, false)
+			if stage == "models" {
+				request = authenticatedRequest(http.MethodGet, "/v1/models", nil).WithContext(ctx)
+			}
+			request.URL.Scheme, request.URL.Host, request.RequestURI = "http", server.Listener.Addr().String(), ""
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				response, err := server.Client().Do(request)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer response.Body.Close()
+				body, err := io.ReadAll(response.Body)
+				if err != nil || response.StatusCode != 401 || !strings.Contains(string(body), "invalid_api_key") {
+					t.Errorf("revocation returned %d %q %v", response.StatusCode, body, err)
+				}
+			}()
+			defer func() { cancel(); <-done }()
+
+			if stage == "queue" {
+				waitAdmissionState(t, q, queue.State{Active: 1, Waiting: 1})
+			} else {
+				select {
+				case <-entered:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+
+			if err := keys.RevokeKey(ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			requests := scrapeAdmissionMetrics(t, handler)["gateway_requests_total"]
+			for _, sample := range requests.GetMetric() {
+				for _, label := range sample.GetLabel() {
+					if label.GetName() == "status" && label.GetValue() == "401" && sample.GetCounter().GetValue() == 1 {
+						return
+					}
+				}
+			}
+
+			t.Fatal("missing revocation metric", requests)
+		})
 	}
 }

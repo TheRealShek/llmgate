@@ -121,8 +121,17 @@ func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadat
 		PromptTokens:   reservation.PromptTokens,
 		OutputTokens:   reservation.OutputTokens,
 	}, metadata.Cancel)
-	if err != nil || admitCtx.Err() != nil {
-		requestlog.Logger(request.Context()).ErrorContext(request.Context(), "inference admission write failed", "key_id", key.ID)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+
+	if admitCtx.Err() != nil {
+		// The store owns this admission even though the caller cannot start inference.
+		record.Status = store.UsageCanceled
+		record.GenerationSkipped = true
+		record.Duration = time.Since(record.StartedAt)
+		_ = r.Write(request.Context(), record)
+
 		return nil, ErrUnavailable
 	}
 
@@ -151,11 +160,12 @@ func (o *Observation) StreamTerminated() bool {
 	return o.writer.observer.done || o.writer.observer.failed
 }
 
-// DeliveryFailed reports a client body-write error, which must not penalize the backend.
-func (o *Observation) DeliveryFailed() bool { return o.writer.writeErr != nil }
+// BackendError reports an explicit JSON or SSE error even if delivery also failed.
+// A partial client write alone cannot establish that the backend sent invalid JSON.
+func (o *Observation) BackendError() bool { return o.writer.observer.failed }
 
-// StreamFailed reports an explicit backend error event.
-func (o *Observation) StreamFailed() bool { return o.writer.observer.failed }
+// DeliveryFailed reports a client write or flush error, which must not penalize the backend.
+func (o *Observation) DeliveryFailed() bool { return o.writer.deliveryFailed.Load() }
 
 // Finish classifies the response after proxying returns or panics; it performs no external writes.
 func (o *Observation) Finish(ctx context.Context, returned bool) store.Usage {
@@ -181,9 +191,9 @@ func (o *Observation) Finish(ctx context.Context, returned bool) store.Usage {
 	switch {
 	case ctx.Err() != nil:
 		record.Status = store.UsageCanceled
-	case !returned || writer.writeErr != nil:
+	case !returned || o.DeliveryFailed():
 		record.Status = store.UsageInterrupted
-	case writer.status < 200 || writer.status >= 300 || observed.failed:
+	case writer.status < 200 || writer.status >= 300 || observed.failed || observed.malformed:
 		record.Status = store.UsageFailed
 	case record.Streaming && !observed.done:
 		record.Status = store.UsageInterrupted

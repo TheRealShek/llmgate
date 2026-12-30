@@ -53,13 +53,14 @@ func TestCounter(t *testing.T) {
 	}
 }
 
-// TestCounterFailures checks malformed, excessive, failed, and hung count responses are rejected.
-func TestCounterFailures(t *testing.T) {
+// TestCounterResponses checks malformed, excessive, failed, and hung count responses.
+func TestCounterResponses(t *testing.T) {
 	for _, tt := range []struct {
 		name, prompt, tokens string
 		status               int
 		backendUnavailable   bool
 		invalid              bool
+		emptyPrompt          bool
 	}{
 		{name: "invalid request", status: 400, invalid: true},
 		{name: "backend failed", status: 500, backendUnavailable: true},
@@ -67,6 +68,12 @@ func TestCounterFailures(t *testing.T) {
 		{name: "bad JSON", prompt: `{`},
 		{name: "too large", prompt: `{"prompt":"` + strings.Repeat("x", 128) + `"}`},
 		{name: "missing tokens", prompt: `{"prompt":"x"}`, tokens: `{}`},
+		{name: "empty prompt and tokens", prompt: `{"prompt":""}`, tokens: `{"tokens":[]}`, emptyPrompt: true},
+		{name: "null list", prompt: `{"prompt":""}`, tokens: `{"tokens":null}`},
+		{name: "string token", prompt: `{"prompt":"abc"}`, tokens: `{"tokens":["1"]}`},
+		{name: "null token", prompt: `{"prompt":"abc"}`, tokens: `{"tokens":[0,null]}`},
+		{name: "empty tokens", prompt: `{"prompt":"abc"}`, tokens: `{"tokens":[]}`},
+		{name: "oversized token", prompt: `{"prompt":"abc"}`, tokens: `{"tokens":[2147483648]}`},
 		{name: "negative token", prompt: `{"prompt":"x"}`, tokens: `{"tokens":[-1]}`},
 		{name: "noninteger token", prompt: `{"prompt":"x"}`, tokens: `{"tokens":[1.5]}`},
 	} {
@@ -85,7 +92,14 @@ func TestCounterFailures(t *testing.T) {
 			}))
 			t.Cleanup(backend.Close)
 			target, _ := url.Parse(backend.URL)
-			_, err := NewCounter(target, backend.Client().Transport, 100).Count(t.Context(), []byte(chatBody))
+			count, err := NewCounter(target, backend.Client().Transport, 100).Count(t.Context(), []byte(chatBody))
+			if tt.emptyPrompt {
+				if count != 0 || err != nil {
+					t.Fatal("empty prompt count", count, err)
+				}
+
+				return
+			}
 
 			want := ErrUnavailable
 			if tt.invalid {

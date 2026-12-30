@@ -52,6 +52,7 @@ func TestUsageValidation(t *testing.T) {
 		func(r *Usage) { r.Duration = -time.Second },
 		func(r *Usage) { r.Status = "unknown" },
 		func(r *Usage) { r.Recovered = true },
+		func(r *Usage) { r.GenerationSkipped = true },
 		func(r *Usage) { r.HTTPStatus = 199 },
 		func(r *Usage) { r.ObservedSSEChunks = 1 },
 		func(r *Usage) { r.Streaming = true; r.ObservedSSEChunks = -1 },

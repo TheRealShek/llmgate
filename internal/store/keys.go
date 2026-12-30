@@ -24,11 +24,22 @@ type Key struct {
 	CreatedAt      time.Time
 }
 
+// MaxExactLimit is the largest safe integer for Redis Lua counters.
+const MaxExactLimit int64 = 1<<53 - 1
+
 // CreateKeyParams contains the label and limits for a new API key.
 type CreateKeyParams struct {
 	Name           string
 	RequestsPerMin int64
 	TokensPerDay   int64
+}
+
+// Valid checks the label and both limits before generating a secret.
+func (p CreateKeyParams) Valid() bool {
+	name := strings.TrimSpace(p.Name)
+	return name != "" && len(name) <= 128 &&
+		p.RequestsPerMin > 0 && p.RequestsPerMin <= MaxExactLimit &&
+		p.TokensPerDay > 0 && p.TokensPerDay <= MaxExactLimit
 }
 
 // KeyStore creates, looks up, and revokes keys using a caller-owned pool.
@@ -44,11 +55,11 @@ func NewKeyStore(pool *pgxpool.Pool) *KeyStore {
 // CreateKey persists a hash and returns the raw key only after insertion succeeds.
 // The caller must deliver the secret once and must not log it.
 func (s *KeyStore) CreateKey(ctx context.Context, params CreateKeyParams) (Key, string, error) {
-	name := strings.TrimSpace(params.Name)
-	if name == "" || len(name) > 128 || params.RequestsPerMin <= 0 || params.TokensPerDay <= 0 {
+	if !params.Valid() {
 		return Key{}, "", ErrInvalidKeyOptions
 	}
 
+	name := strings.TrimSpace(params.Name)
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return Key{}, "", fmt.Errorf("generate API key: %w", err)

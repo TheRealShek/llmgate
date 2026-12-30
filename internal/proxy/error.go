@@ -1,5 +1,9 @@
 package proxy
 
+import "errors"
+
+var errResponseEncoding = errors.New("unexpected upstream content encoding")
+
 // responseStatusError stops ReverseProxy before it forwards a retryable response.
 type responseStatusError struct{ status int }
 

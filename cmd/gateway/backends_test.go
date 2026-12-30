@@ -13,6 +13,8 @@ func TestLoadBackends(t *testing.T) {
 		env  map[string]string
 		want int
 	}{
+		{name: "escaped slash", env: map[string]string{"GATEWAY_BACKENDS": `[{"name":"a","url":"http://host/a%2Fb"},{"name":"b","url":"http://host/a/b"}]`}, want: 2},
+		{name: "distinct paths", env: map[string]string{"GATEWAY_BACKENDS": `[{"name":"a","url":"http://host/api"},{"name":"b","url":"http://host/API"}]`}, want: 2},
 		{name: "legacy", env: map[string]string{"GATEWAY_UPSTREAM_URL": "http://localhost:8081/api"}, want: 1},
 		{name: "named", env: map[string]string{"GATEWAY_BACKENDS": `[{"name":"a","url":"http://localhost:8081"},{"name":"b","url":"https://example.com/api","slots":3,"queue_capacity":0}]`}, want: 2},
 	} {
@@ -42,6 +44,9 @@ func TestLoadBackendsInvalid(t *testing.T) {
 	maxInt := int(^uint(0) >> 1)
 	for _, raw := range []string{
 		`null`, `[]`, `{}`, `[{"name":"a","url":"http://a"}] {}`, `[{"name":"a","url":"http://a","typo":1}]`,
+		`[{"name":"a","url":"http://a"},{"name":"b","url":"http://A:80/"}]`,
+		`[{"name":"a","url":"https://[::1]/api"},{"name":"b","url":"https://[0:0::1]:443/api/"}]`,
+		`[{"name":"a","url":"http://a:08081/api"},{"name":"b","url":"http://a:8081/api"}]`,
 		`[{"name":"a","url":"http://a"},{"name":"a","url":"http://b"}]`,
 		`[{"name":"","url":"http://a"}]`, `[{"name":"none","url":"http://a"}]`, `[{"name":"bad/name","url":"http://a"}]`,
 		`[{"name":"a","url":"http://user:private-secret@host"}]`, `[{"name":"a","url":"http://host?private-secret"}]`,

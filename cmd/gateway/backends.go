@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -71,6 +73,7 @@ func loadBackends(getenv func(string) string, slots, capacity int) ([]backendCon
 	targets := make([]backendConfig, 0, len(definitions))
 
 	names := make(map[string]bool, len(definitions))
+	endpoints := make(map[string]bool, len(definitions))
 	for _, definition := range definitions {
 		if !validBackendName(definition.Name) || names[definition.Name] {
 			return nil, fmt.Errorf("validate GATEWAY_BACKENDS: names must be unique, 1 to 64 ASCII letters, digits, underscores, or hyphens; none is reserved")
@@ -80,6 +83,12 @@ func loadBackends(getenv func(string) string, slots, capacity int) ([]backendCon
 		if err != nil {
 			return nil, fmt.Errorf("validate GATEWAY_BACKENDS: requires valid HTTP(S) backend URLs without credentials, query, or fragment")
 		}
+
+		endpoint := backendEndpoint(target)
+		if endpoints[endpoint] {
+			return nil, fmt.Errorf("validate GATEWAY_BACKENDS: backend URLs must be unique")
+		}
+		endpoints[endpoint] = true
 
 		entry := backendConfig{name: definition.Name, url: target, slots: slots, queueCapacity: capacity}
 		if definition.Slots != nil {
@@ -99,6 +108,24 @@ func loadBackends(getenv func(string) string, slots, capacity int) ([]backendCon
 	}
 
 	return targets, nil
+}
+
+// backendEndpoint compares configured targets without resolving DNS or changing forwarded URLs.
+func backendEndpoint(target *url.URL) string {
+	host := target.Hostname()
+	if addr, err := netip.ParseAddr(host); err == nil {
+		host = addr.String()
+	} else {
+		host = strings.ToLower(host)
+	}
+
+	port := strings.TrimLeft(target.Port(), "0")
+	if (target.Scheme == "http" && port == "80") || (target.Scheme == "https" && port == "443") {
+		port = ""
+	}
+
+	base := strings.TrimSuffix(target.EscapedPath(), "/")
+	return target.Scheme + "://" + net.JoinHostPort(host, port) + base
 }
 
 func validBackendName(name string) bool {

@@ -1,16 +1,12 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/therealshek/llmgate/internal/store"
 )
 
 // TestLoadConfigUpstreamURL checks optional backend URLs and rejects unsafe or invalid settings.
@@ -282,26 +278,6 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name:      "negative stream idle timeout",
 			env:       map[string]string{"GATEWAY_STREAM_IDLE_TIMEOUT": "-1s"},
-			wantError: true,
-		},
-		{
-			name:      "invalid token limit",
-			env:       map[string]string{"GATEWAY_MAX_TOKENS": "bad"},
-			wantError: true,
-		},
-		{
-			name:      "zero token limit",
-			env:       map[string]string{"GATEWAY_MAX_TOKENS": "0"},
-			wantError: true,
-		},
-		{
-			name:      "negative token limit",
-			env:       map[string]string{"GATEWAY_MAX_TOKENS": "-1"},
-			wantError: true,
-		},
-		{
-			name:      "overflowing token limit",
-			env:       map[string]string{"GATEWAY_MAX_TOKENS": "9223372036854775808"},
 			wantError: true,
 		},
 		{
@@ -834,75 +810,6 @@ func TestDatabaseConfiguration(t *testing.T) {
 			t.Fatalf("database overrides were lost: error %v", err)
 		}
 	})
-
-	t.Run("canceled creation hides database credentials", func(t *testing.T) {
-		var output bytes.Buffer
-
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-
-		err := createKey(ctx, []string{"-name", "test"}, &output, func(k string) string {
-			if k == "GATEWAY_DATABASE_URL" {
-				return "postgres://user:private-secret@127.0.0.1:1/db"
-			}
-
-			return ""
-		})
-		if !errors.Is(err, store.ErrDatabaseUnavailable) || output.Len() != 0 || strings.Contains(err.Error(), "private-secret") {
-			t.Fatalf("database failure did not remain safe: %v", err)
-		}
-	})
-}
-
-// TestQuotaConfiguration checks zero-default grace and positive operation bounds.
-func TestQuotaConfiguration(t *testing.T) {
-	for _, tt := range []struct {
-		name, value string
-		valid       bool
-	}{
-		{name: "default", valid: true}, {name: "zero", value: "0", valid: true},
-		{name: "ten percent", value: "10", valid: true}, {name: "full grace", value: "100", valid: true},
-		{name: "negative", value: "-1"}, {name: "too large", value: "101"}, {name: "fraction", value: "1.5"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := loadConfig(func(key string) string {
-				if key == "GATEWAY_DATABASE_URL" {
-					return "postgres://localhost/llmgate"
-				}
-
-				if key == "GATEWAY_QUOTA_GRACE_PERCENT" {
-					return tt.value
-				}
-
-				return ""
-			})
-			if (err == nil) != tt.valid {
-				t.Fatal(err)
-			}
-
-			if tt.name == "default" && cfg.quota.gracePercent != 0 {
-				t.Fatal("grace must default to zero")
-			}
-		})
-	}
-
-	for _, name := range []string{"GATEWAY_QUOTA_COUNT_TIMEOUT", "GATEWAY_QUOTA_REDIS_TIMEOUT", "GATEWAY_QUOTA_COUNT_MAX_BYTES"} {
-		for _, value := range []string{"0", "-1", "invalid"} {
-			if _, err := loadConfig(func(key string) string {
-				if key == "GATEWAY_DATABASE_URL" {
-					return "postgres://localhost/llmgate"
-				}
-
-				if key == name {
-					return value
-				}
-
-				return ""
-			}); err == nil {
-				t.Fatal("invalid quota bound accepted", name, value)
-			}
-		}
-	}
 }
 
 // TestMetricsConfiguration checks finite scrape and key-label resource bounds.

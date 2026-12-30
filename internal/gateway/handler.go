@@ -26,7 +26,7 @@ type ChatLimits struct {
 	// MaxAttempts bounds backend selections, including queued reroutes, to one or two.
 	// Zero uses one.
 	MaxAttempts int
-	// StreamErrorTimeout bounds terminal SSE error delivery; zero aborts instead.
+	// StreamErrorTimeout bounds each downstream operation and terminal SSE delivery.
 	StreamErrorTimeout time.Duration
 }
 
@@ -92,20 +92,9 @@ func NewHandler(options HandlerOptions) http.Handler {
 		}
 	}
 
-	// Models select a healthy server but bypass inference queues and token quotas.
-	modelsBackend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name, err := routing.Select()
-		if err != nil || backends[name].NonStreaming == nil {
-			metrics.NoBackend(r.Context())
-			noBackendHandler(w, r)
-
-			return
-		}
-
-		metrics.SelectBackend(r.Context(), name)
-		backends[name].NonStreaming.ServeHTTP(w, r)
+	models := options.RequestLimits.Protect(&modelsHandler{
+		routing: routing, backends: backends, writeTimeout: options.Limits.StreamErrorTimeout,
 	})
-	models := options.RequestLimits.Protect(modelsBackend)
 	chat = options.RequestLimits.Protect(chat)
 
 	// Keep operational endpoints outside the authenticated inference routes.
@@ -123,6 +112,34 @@ func NewHandler(options HandlerOptions) http.Handler {
 	mux.Handle("POST /v1/chat/completions", options.Authentication.Protect(chat))
 
 	return mux
+}
+
+type modelsHandler struct {
+	writeTimeout time.Duration
+	routing      *router.Router
+	backends     map[string]Backend
+}
+
+// ServeHTTP routes model listings without inference admission. The delivery writer
+// restores the gateway ID after the proxy clears informational response headers.
+func (h *modelsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	name, err := h.routing.Select()
+	if err != nil || h.backends[name].NonStreaming == nil {
+		metrics.NoBackend(r.Context())
+		noBackendHandler(w, r)
+
+		return
+	}
+
+	metrics.SelectBackend(r.Context(), name)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	delivery := newDeliveryWriter(w, r, h.writeTimeout)
+	defer delivery.watch(ctx, cancel)()
+
+	h.backends[name].NonStreaming.ServeHTTP(delivery, r.WithContext(ctx))
+	delivery.finishCancellation(r.Context())
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {

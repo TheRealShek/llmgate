@@ -58,6 +58,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cancel()
 
 	if r.Context().Err() != nil {
+		auth.WriteRevocation(r.Context(), w)
 		return
 	}
 

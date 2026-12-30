@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	_ "embed"
+	"errors"
 	"time"
 
 	"github.com/therealshek/llmgate/internal/store"
@@ -12,15 +13,30 @@ import (
 //go:embed owner.lua
 var ownerSource string
 
+// Only renewal may run under memory pressure. Creating a new owner grows Redis.
+var renewSource = "#!lua flags=allow-oom\n" + ownerSource
+
 //go:embed expired.lua
 var expiredSource string
 
 //go:embed recover.lua
 var recoverSource string
 
+type attemptKey struct{}
+
+// WithAttempt signals when the gateway has finished all handoffs, even if
+// admission succeeded in Redis but the recorder timed out before inference.
+func WithAttempt(ctx context.Context) (context.Context, func()) {
+	done := make(chan struct{})
+	return context.WithValue(ctx, attemptKey{}, (<-chan struct{})(done)), func() { close(done) }
+}
+
 type activeRequest struct {
-	owner  string
-	cancel context.CancelFunc
+	admission string
+	final     string
+	done      <-chan struct{}
+	owner     string
+	cancel    context.CancelFunc // nil once handed to the retry worker
 }
 
 func (q *Queue) ownerKeys(owner string) []string {
@@ -51,24 +67,84 @@ func (q *Queue) startOwnership(ctx context.Context) error {
 	return nil
 }
 
-// register ties cancellation to the lease that admitted this attempt.
-func (q *Queue) register(id, owner string, cancel context.CancelFunc) error {
+// register reserves local retry capacity before Redis can accept the admission.
+func (q *Queue) register(id string, request activeRequest) (bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if q.owner == "" || q.owner != owner || cancel == nil {
-		return ErrOwnershipLost
+	if q.owner == "" || q.owner != request.owner {
+		return false, ErrOwnershipLost
 	}
 
-	if _, exists := q.active[id]; !exists {
-		if len(q.active) >= q.options.MaxPending {
-			return ErrFull
+	if existing, ok := q.active[id]; ok {
+		if existing.admission != request.admission || existing.cancel == nil || existing.done != request.done {
+			return false, ErrConflict
 		}
 
-		q.active[id] = activeRequest{owner: q.owner, cancel: cancel}
+		return false, nil
+	}
+
+	if len(q.active) >= q.options.MaxPending {
+		return false, ErrFull
+	}
+
+	q.active[id] = request
+	return true, nil
+}
+
+// retryFinals handles only completed attempts. Neither elapsed time nor a
+// canceled request establishes that the gateway has finished accounting.
+func (q *Queue) retryFinals(ctx context.Context) error {
+	q.mu.Lock()
+	pending := make(map[string]activeRequest)
+	for id, request := range q.active {
+		if request.cancel != nil {
+			select {
+			case <-request.done:
+			default:
+				continue
+			}
+		}
+
+		pending[id] = request
+		if len(pending) == q.options.BatchSize {
+			break
+		}
+	}
+	q.mu.Unlock()
+
+	for id, request := range pending {
+		if request.final == "" {
+			var a store.Admission
+			if err := decodeAdmission(request.admission, &a); err != nil {
+				return err
+			}
+
+			final, err := interrupted(a, time.Now())
+			if err != nil {
+				return err
+			}
+
+			request.final = final
+		}
+
+		err := q.write(ctx, finalizeSource, q.ownerKeys(request.owner), id, request.admission, request.final, emptyFinal, request.owner)
+		if err != nil && !errors.Is(err, ErrConflict) && !errors.Is(err, ErrOwnershipLost) {
+			return err
+		}
+
+		q.forget(id, request.owner)
 	}
 
 	return nil
+}
+
+func interrupted(record store.Admission, now time.Time) (string, error) {
+	return padded(store.Usage{
+		RequestID: record.RequestID, KeyID: record.KeyID, Backend: record.Backend,
+		Model: record.Model, Streaming: record.Streaming, StartedAt: record.StartedAt,
+		Duration: max(0, now.Sub(record.StartedAt)), Status: store.UsageInterrupted, Recovered: true,
+	})
 }
 
 // forget ignores late cleanup from a previous owner.
@@ -90,7 +166,9 @@ func (q *Queue) loseOwnership() {
 	q.mu.Unlock()
 
 	for _, request := range requests {
-		request.cancel()
+		if request.cancel != nil {
+			request.cancel()
+		}
 	}
 }
 
@@ -100,7 +178,9 @@ func (q *Queue) cancelActive() {
 
 	requests := make([]context.CancelFunc, 0, len(q.active))
 	for _, request := range q.active {
-		requests = append(requests, request.cancel)
+		if request.cancel != nil {
+			requests = append(requests, request.cancel)
+		}
 	}
 	q.mu.Unlock()
 
@@ -124,7 +204,6 @@ func (q *Queue) maintainOwnership(ctx context.Context) {
 		case <-ticker.C:
 			if !q.StorageReady() {
 				q.cancelActive()
-				continue
 			}
 			// A suspended process cannot revive a lease after its safe renewal window.
 			if time.Since(last) >= q.options.LeaseTimeout {
@@ -135,9 +214,13 @@ func (q *Queue) maintainOwnership(ctx context.Context) {
 
 			var err error
 			if owner == "" {
+				if !q.StorageReady() {
+					continue
+				}
+
 				err = q.startOwnership(ctx)
 			} else {
-				err = q.write(ctx, ownerSource, q.ownerKeys(owner), "renew", owner, q.options.LeaseTimeout.Milliseconds())
+				err = q.write(ctx, renewSource, q.ownerKeys(owner), "renew", owner, q.options.LeaseTimeout.Milliseconds())
 			}
 
 			if err != nil {
@@ -191,17 +274,7 @@ func (q *Queue) recoverExpired(ctx context.Context) error {
 			return err
 		}
 
-		outcome, err := padded(store.Usage{
-			RequestID: record.RequestID,
-			KeyID:     record.KeyID,
-			Backend:   record.Backend,
-			Model:     record.Model,
-			Streaming: record.Streaming,
-			StartedAt: record.StartedAt,
-			Duration:  max(0, now.Sub(record.StartedAt)),
-			Status:    store.UsageInterrupted,
-			Recovered: true,
-		})
+		outcome, err := interrupted(record, now)
 		if err != nil {
 			return err
 		}

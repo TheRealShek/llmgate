@@ -88,6 +88,7 @@ func TestAdminInputValidation(t *testing.T) {
 		limit                   int64
 		status                  int
 	}{
+		{name: "inexact daily limit", body: `{"name":"client","requests_per_min":1,"tokens_per_day":9007199254740992}`, contentType: "application/json", status: 400},
 		{name: "missing content type", body: validBody, status: 415},
 		{
 			name:        "wrong content type",

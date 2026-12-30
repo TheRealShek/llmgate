@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -11,9 +12,9 @@ import (
 // It never delays forwarding until a whole SSE event or JSON body has arrived.
 type responseWriter struct {
 	http.ResponseWriter
-	observer *observer
-	status   int
-	writeErr error
+	observer       *observer
+	status         int
+	deliveryFailed atomic.Bool
 }
 
 // Unwrap exposes the original writer to response controllers.
@@ -40,16 +41,21 @@ func (w *responseWriter) Write(p []byte) (int, error) {
 	}
 
 	if err != nil {
-		w.writeErr = err
+		w.deliveryFailed.Store(true)
 	}
 
 	return n, err
 }
 
 // FlushError forwards the reverse proxy's flush to the underlying client writer.
-// It changes no observation state because proxy header flushes may run concurrently.
+// Proxy header flushes may run concurrently with body writes.
 func (w *responseWriter) FlushError() error {
-	return http.NewResponseController(w.ResponseWriter).Flush()
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if err != nil {
+		w.deliveryFailed.Store(true)
+	}
+
+	return err
 }
 
 // Flush preserves streaming delivery through the accounting wrapper.
@@ -70,6 +76,7 @@ type observer struct {
 	firstLine  bool
 	done       bool
 	failed     bool
+	malformed  bool
 	chunks     int64
 	firstData  *time.Time
 	first      func(time.Time)
@@ -96,6 +103,8 @@ func (o *observer) feed(p []byte, at time.Time) {
 		return
 	}
 
+	// Even the smallest metadata budget must fit a BOM and a terminal SSE field.
+	limit := max(o.maxBytes, len("\xef\xbb\xbfdata: [DONE]"))
 	for _, char := range p {
 		if o.skipLF {
 			o.skipLF = false
@@ -106,13 +115,13 @@ func (o *observer) feed(p []byte, at time.Time) {
 		}
 
 		if char == '\r' || char == '\n' {
-			o.finishLine(at)
+			o.finishLine(at, limit)
 			o.skipLF = char == '\r'
 
 			continue
 		}
 
-		if len(o.line) < o.maxBytes {
+		if len(o.line) < limit {
 			o.line = append(o.line, char)
 		} else {
 			o.lineFull = true
@@ -121,7 +130,7 @@ func (o *observer) feed(p []byte, at time.Time) {
 }
 
 // finishLine consumes one SSE field or dispatches the event at a blank line.
-func (o *observer) finishLine(at time.Time) {
+func (o *observer) finishLine(at time.Time, limit int) {
 	line := o.line
 	if o.firstLine {
 		line = bytes.TrimPrefix(line, []byte{0xef, 0xbb, 0xbf})
@@ -145,26 +154,27 @@ func (o *observer) finishLine(at time.Time) {
 		value = value[1:]
 	}
 
-	// Combine data fields before interpreting the event payload.
-	if bytes.Equal(field, []byte("data")) {
-		if o.hasData && !o.eventFull {
-			if len(o.data) < o.maxBytes {
-				o.data = append(o.data, '\n')
-			} else {
-				o.eventFull = true
-			}
+	switch string(field) {
+	case "event":
+		o.eventErr = !o.lineFull && bytes.Equal(value, []byte("error"))
+	case "data":
+		// Joined data fields include one newline between values.
+		remaining := limit - len(o.data)
+		if o.hasData {
+			remaining--
 		}
 
+		if o.eventFull || o.lineFull || len(value) > remaining {
+			o.hasData, o.eventFull = true, true
+			return
+		}
+
+		if o.hasData {
+			o.data = append(o.data, '\n')
+		}
+
+		o.data = append(o.data, value...)
 		o.hasData = true
-		if o.lineFull || len(value) > o.maxBytes-len(o.data) {
-			o.eventFull = true
-		}
-
-		if !o.eventFull {
-			o.data = append(o.data, value...)
-		}
-	} else if !o.lineFull && bytes.Equal(field, []byte("event")) && bytes.Equal(value, []byte("error")) {
-		o.eventErr = true
 	}
 }
 
@@ -196,7 +206,7 @@ func (o *observer) finishEvent(at time.Time) {
 		o.failed = true
 	}
 
-	if !o.eventFull {
+	if !o.eventFull && len(o.data) <= o.maxBytes {
 		o.inspectJSON(o.data)
 	} else {
 		o.prompt, o.completion = nil, nil
@@ -205,11 +215,16 @@ func (o *observer) finishEvent(at time.Time) {
 
 // inspectJSON extracts backend errors and usage without retaining response text.
 func (o *observer) inspectJSON(body []byte) {
-	var response struct {
+	var response *struct {
 		Usage json.RawMessage `json:"usage"`
 		Error json.RawMessage `json:"error"`
 	}
-	if err := json.Unmarshal(body, &response); err != nil {
+	if err := json.Unmarshal(body, &response); err != nil || response == nil {
+		// SSE data fields may contain plain text. A JSON completion must be an object.
+		if !o.streaming {
+			o.malformed = true
+		}
+
 		o.prompt, o.completion = nil, nil
 		return
 	}

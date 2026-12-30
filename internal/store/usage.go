@@ -18,7 +18,7 @@ const (
 	UsageCompleted UsageStatus = "completed"
 	// UsageFailed means the proxy or backend returned a failure response.
 	UsageFailed UsageStatus = "failed"
-	// UsageCanceled means client or revocation cancellation ended the request.
+	// UsageCanceled means client cancellation ended the request.
 	UsageCanceled UsageStatus = "canceled"
 	// UsageInterrupted means copying aborted or an SSE response lacked its terminal marker.
 	UsageInterrupted UsageStatus = "interrupted"
@@ -39,8 +39,6 @@ type Usage struct {
 	HTTPStatus        int
 	Status            UsageStatus
 	StartedAt         time.Time
-	GenerationSkipped bool `json:",omitempty"` // Queue replay must refund an admission closed before inference.
-	Recovered         bool // Duration ends at lease recovery, not an observed inference completion.
 }
 
 // UsageStore inserts final usage records with a caller-owned Postgres pool.
@@ -79,16 +77,6 @@ func (s *UsageStore) RecordUsage(ctx context.Context, record Usage) error {
 
 // Valid reports whether the record satisfies the persisted accounting bounds.
 func (record Usage) Valid() bool {
-	if record.GenerationSkipped && (record.Recovered || record.Status != UsageCanceled ||
-		record.HTTPStatus != 0 || record.PromptTokens != nil || record.TTFT != nil || record.ObservedSSEChunks != 0) {
-		return false
-	}
-
-	if record.Recovered && (record.Status != UsageInterrupted || record.PromptTokens != nil ||
-		record.CompletionTokens != nil || record.TTFT != nil || record.HTTPStatus != 0) {
-		return false
-	}
-
 	if !validUsageText(record.RequestID, 128) || !validUsageText(record.Backend, 128) ||
 		record.KeyID <= 0 || record.StartedAt.IsZero() || record.Duration < 0 ||
 		record.ObservedSSEChunks < 0 || (record.HTTPStatus != 0 && (record.HTTPStatus < 200 || record.HTTPStatus > 599)) {
@@ -124,18 +112,18 @@ func validUsageText(value string, maxBytes int) bool {
 const usageInsert = `
 		INSERT INTO usage (request_id, key_id, backend, model, streaming,
 		    prompt_tokens, completion_tokens, observed_sse_chunks, ttft_ms, total_ms,
-		    http_status, status, created_at, recovered)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		    http_status, status, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (request_id) DO UPDATE SET request_id = EXCLUDED.request_id
 		WHERE (usage.key_id, usage.backend, usage.model, usage.streaming,
 		    usage.prompt_tokens, usage.completion_tokens, usage.observed_sse_chunks,
-		    usage.ttft_ms, usage.total_ms, usage.http_status, usage.status, usage.created_at, usage.recovered)
+		    usage.ttft_ms, usage.total_ms, usage.http_status, usage.status, usage.created_at)
 		IS NOT DISTINCT FROM
 		    (EXCLUDED.key_id, EXCLUDED.backend, EXCLUDED.model, EXCLUDED.streaming,
 		    EXCLUDED.prompt_tokens, EXCLUDED.completion_tokens, EXCLUDED.observed_sse_chunks,
-		    EXCLUDED.ttft_ms, EXCLUDED.total_ms, EXCLUDED.http_status, EXCLUDED.status, EXCLUDED.created_at, EXCLUDED.recovered)`
+		    EXCLUDED.ttft_ms, EXCLUDED.total_ms, EXCLUDED.http_status, EXCLUDED.status, EXCLUDED.created_at)`
 
-// usageArgs keeps single writes and batch inserts in the same parameter order.
+// usageArgs maps final usage fields to SQL parameter order.
 func usageArgs(record Usage) []any {
 	var ttft *float64
 
@@ -146,5 +134,5 @@ func usageArgs(record Usage) []any {
 
 	return []any{record.RequestID, record.KeyID, record.Backend, record.Model, record.Streaming,
 		record.PromptTokens, record.CompletionTokens, record.ObservedSSEChunks, ttft,
-		float64(record.Duration) / float64(time.Millisecond), record.HTTPStatus, record.Status, record.StartedAt, record.Recovered}
+		float64(record.Duration) / float64(time.Millisecond), record.HTTPStatus, record.Status, record.StartedAt}
 }

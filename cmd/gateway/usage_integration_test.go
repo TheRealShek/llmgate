@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"errors"
 	"io"
 	"log/slog"
@@ -18,21 +17,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/therealshek/llmgate/internal/accounting"
 	"github.com/therealshek/llmgate/internal/auth"
 	"github.com/therealshek/llmgate/internal/gateway"
 	"github.com/therealshek/llmgate/internal/proxy"
-	"github.com/therealshek/llmgate/internal/ratelimit"
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/store"
 	"github.com/therealshek/llmgate/internal/usage"
 )
-
-type accountingBatchFunc func(context.Context, []store.AccountingRecord) error
-
-func (f accountingBatchFunc) RecordBatch(ctx context.Context, records []store.AccountingRecord) error {
-	return f(ctx, records)
-}
 
 func migrateUsage(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
@@ -49,161 +40,6 @@ func migrateUsage(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// TestDurableAccountingBatches checks inference avoids Postgres writes and replay survives lost commit replies and pool failure.
-func TestDurableAccountingBatches(t *testing.T) {
-	address := os.Getenv("LLMGATE_TEST_ACCOUNTING_REDIS_URL")
-	if address == "" {
-		t.Skip("set LLMGATE_TEST_ACCOUNTING_REDIS_URL to isolated AOF-always Redis")
-	}
-
-	pool, databaseURL := authenticationTestPool(t)
-	migrateUsage(t, pool)
-
-	client, err := ratelimit.OpenClient(t.Context(), address, ratelimit.ClientLimits{
-		MaxConns: 4, ConnectTimeout: time.Second, CommandTimeout: time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = client.Close() })
-
-	options := accounting.Options{
-		Namespace: "llmgate:test:batch-flow:" + rand.Text(), MaxPending: 16, BatchSize: 8,
-		FlushInterval: 250 * time.Millisecond, Timeout: time.Second, LeaseTimeout: 6 * time.Second, MaxAOFBytes: 256 << 20, Retention: 30 * 24 * time.Hour, PruneInterval: time.Hour,
-	}
-
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-
-		for _, suffix := range []string{":records", ":ready", ":writer", ":healthy"} {
-			_ = client.Del(ctx, options.Namespace+suffix).Err()
-		}
-	})
-
-	usageStore := store.NewUsageStore(pool)
-	loseReply := false
-
-	queue, err := accounting.Open(t.Context(), client, accountingBatchFunc(func(ctx context.Context, records []store.AccountingRecord) error {
-		if err := usageStore.RecordBatch(ctx, records); err != nil {
-			return err
-		}
-
-		if loseReply && len(records) > 0 {
-			loseReply = false
-			return context.DeadlineExceeded
-		}
-
-		return nil
-	}), options)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	keys := store.NewKeyStore(pool)
-
-	_, secret, err := keys.CreateKey(t.Context(), store.CreateKeyParams{
-		Name: "batched", RequestsPerMin: 1000, TokensPerDay: 10000,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	calls := 0
-	backend := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		_, _ = io.WriteString(w, `{"usage":{"prompt_tokens":7,"completion_tokens":2}}`)
-	})
-	routes := gateway.NewHandler(gateway.HandlerOptions{
-		Backends: []gateway.Backend{{
-			Name:         "primary",
-			Admission:    testInferenceQueue(),
-			NonStreaming: backend,
-			Quota:        testTokenQuota(),
-			Usage: usage.NewRecorder(usage.Options{
-				Store: queue, Backend: "primary", WriteTimeout: time.Second, MaxBytes: 1024,
-			})}},
-		Health: testBackendHealth{},
-
-		RequestLimits: testRequestLimits(),
-		Authentication: auth.NewAuthenticator(keys, auth.Options{
-			LookupTimeout: time.Second, CacheTTL: time.Minute, CacheCapacity: 32,
-		}),
-
-		Limits: gateway.ChatLimits{MaxBodyBytes: 1024, MaxTokens: 128},
-	})
-	handler := requestlog.NewHandler(routes, slog.New(slog.NewJSONHandler(io.Discard, nil)))
-
-	request := func(want int) {
-		t.Helper()
-
-		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"test-model"}`))
-		r.Header.Set("Authorization", "Bearer "+secret)
-		r.Header.Set("Content-Type", "application/json")
-
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
-
-		if w.Code != want {
-			t.Fatal("unexpected response", w.Code, w.Body.String())
-		}
-	}
-	for range 16 {
-		request(200)
-	}
-
-	var count int
-	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM usage").Scan(&count); err != nil || count != 0 {
-		t.Fatal("request path wrote to Postgres before a batch", count, err)
-	}
-
-	loseReply = true
-
-	if _, err := queue.Flush(t.Context()); err == nil {
-		t.Fatal("lost commit reply not reported")
-	}
-
-	request(503)
-
-	if _, err := queue.Flush(t.Context()); err != nil {
-		t.Fatal("committed batch replay failed", err)
-	}
-
-	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM usage").Scan(&count); err != nil || count != 8 {
-		t.Fatal("replay duplicated records or exceeded batch size", count, err)
-	}
-
-	pool.Close()
-
-	if _, err := queue.Flush(t.Context()); err == nil {
-		t.Fatal("closed Postgres pool did not pause admission")
-	}
-
-	request(503)
-
-	if calls != 16 {
-		t.Fatal("paused accounting reached inference", calls)
-	}
-
-	reopened, err := pgxpool.New(t.Context(), databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(reopened.Close)
-
-	if _, err := accounting.Open(t.Context(), client, store.NewUsageStore(reopened), options); err != nil {
-		t.Fatal("replacement worker could not recover the backlog", err)
-	}
-
-	if err := reopened.QueryRow(t.Context(), `SELECT count(*) FROM usage u JOIN inference_admissions a
-	    ON a.request_id=u.request_id`).Scan(&count); err != nil || count != 16 {
-		t.Fatal("backlog recovery lost request identity or usage", count, err)
-	}
-}
-
-// TestInferenceUsageRecords checks actual proxy outcomes persist even after cancellation or an HTTP copy abort.
 func TestInferenceUsageRecords(t *testing.T) {
 	pool, _ := authenticationTestPool(t)
 
@@ -263,7 +99,7 @@ func TestInferenceUsageRecords(t *testing.T) {
 			Streaming:    proxy.NewStreamingHandler(target, transport, time.Second),
 			Quota:        testTokenQuota(),
 			Usage: usage.NewRecorder(usage.Options{
-				Store: directUsageStore{store.NewUsageStore(pool)}, Backend: "primary", WriteTimeout: time.Second, MaxBytes: 1024,
+				Store: store.NewUsageStore(pool), Backend: "primary", WriteTimeout: time.Second, MaxBytes: 1024,
 			})}},
 		Health: testBackendHealth{},
 
@@ -286,7 +122,6 @@ func TestInferenceUsageRecords(t *testing.T) {
 		{name: "timeout", status: store.UsageFailed, http: 504},
 		{name: "copy abort", stream: true, status: store.UsageInterrupted, http: 200},
 		{name: "disconnect", stream: true, status: store.UsageCanceled, http: 200},
-		{name: "revocation", stream: true, status: store.UsageCanceled, http: 200},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// Each scenario needs a fresh circuit so earlier failures cannot block admission.
@@ -331,16 +166,12 @@ func TestInferenceUsageRecords(t *testing.T) {
 				t.Fatal("unexpected inference status", response.StatusCode)
 			}
 
-			if tt.name == "disconnect" || tt.name == "revocation" {
+			if tt.name == "disconnect" {
 				if _, err := bufio.NewReader(response.Body).ReadString('\n'); err != nil {
 					t.Fatal(err)
 				}
 
-				if tt.name == "disconnect" {
-					cancel()
-				} else if err := authentication.RevokeKey(t.Context(), key.ID); err != nil {
-					t.Fatal(err)
-				}
+				cancel()
 			} else {
 				_, copyErr := io.ReadAll(response.Body)
 				if (copyErr != nil) != (tt.name == "copy abort") {
@@ -396,93 +227,8 @@ func TestInferenceUsageRecords(t *testing.T) {
 }
 
 // TestAdmissionSurvivesDeliveryFailure checks a lost final write retains admission and cached auth cannot bypass storage.
-func TestAdmissionSurvivesDeliveryFailure(t *testing.T) {
-	pool, databaseURL := authenticationTestPool(t)
-
-	migrateUsage(t, pool)
-
-	keys := store.NewKeyStore(pool)
-
-	key, secret, err := keys.CreateKey(t.Context(), store.CreateKeyParams{
-		Name: "durable-admission", RequestsPerMin: 60, TokensPerDay: 1000,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	authentication := auth.NewAuthenticator(keys, auth.Options{
-		LookupTimeout: time.Second, CacheTTL: time.Minute, CacheCapacity: 32,
-	})
-	calls := 0
-	backend := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-
-		pool.Close()
-
-		_, _ = io.WriteString(w, `{"usage":{"prompt_tokens":7,"completion_tokens":2}}`)
-	})
-	routes := gateway.NewHandler(gateway.HandlerOptions{
-		Backends: []gateway.Backend{{
-			Name:         "primary",
-			Admission:    testInferenceQueue(),
-			NonStreaming: backend,
-			Quota:        testTokenQuota(),
-			Usage: usage.NewRecorder(usage.Options{
-				Store: directUsageStore{store.NewUsageStore(pool)}, Backend: "primary", WriteTimeout: time.Second, MaxBytes: 1024,
-			})}},
-		Health: testBackendHealth{},
-
-		Authentication: authentication,
-		RequestLimits:  testRequestLimits(),
-		Limits:         gateway.ChatLimits{MaxBodyBytes: 1024, MaxTokens: 128},
-	})
-	handler := requestlog.NewHandler(routes, slog.New(slog.NewJSONHandler(io.Discard, nil)))
-
-	var firstID string
-
-	for _, want := range []int{200, 503} {
-		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"test-model"}`))
-		r.Header.Set("Authorization", "Bearer "+secret)
-		r.Header.Set("Content-Type", "application/json")
-
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
-
-		if w.Code != want || calls != 1 {
-			t.Fatal("storage failure changed admitted output or let cached auth bypass admission", w.Code, calls)
-		}
-
-		if want == 200 {
-			firstID = w.Header().Get("X-Request-ID")
-		} else if !strings.Contains(w.Body.String(), "usage_unavailable") {
-			t.Fatal("request did not reach the durable admission gate", w.Body.String())
-		}
-	}
-
-	reopened, err := pgxpool.New(t.Context(), databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(reopened.Close)
-
-	var admitted, missingFinal int
-
-	err = reopened.QueryRow(t.Context(), `
-	    SELECT count(*), count(*) FILTER (WHERE u.request_id IS NULL)
-	    FROM inference_admissions a LEFT JOIN usage u ON u.request_id = a.request_id
-	    WHERE a.request_id = $1 AND a.key_id = $2`, firstID, key.ID).Scan(&admitted, &missingFinal)
-	if err != nil || admitted != 1 || missingFinal != 1 {
-		t.Fatal("admission disappeared with failed final delivery", admitted, missingFinal, err)
-	}
-}
-
 // discardUsage keeps route, authentication, and logging tests independent of persistence.
 type discardUsage struct{}
-
-func (discardUsage) RecordAdmission(context.Context, store.Admission, context.CancelFunc) error {
-	return nil
-}
 
 func (discardUsage) RecordUsage(context.Context, store.Usage) error { return nil }
 
@@ -536,7 +282,7 @@ func TestForcedShutdownPersistsUsage(t *testing.T) {
 			NonStreaming: proxy.NewNonStreamingHandler(target, transport, time.Second),
 			Quota:        testTokenQuota(),
 			Usage: usage.NewRecorder(usage.Options{
-				Store: directUsageStore{store.NewUsageStore(pool)}, Backend: "primary", WriteTimeout: time.Second, MaxBytes: 1024,
+				Store: store.NewUsageStore(pool), Backend: "primary", WriteTimeout: time.Second, MaxBytes: 1024,
 			})}},
 		Health: testBackendHealth{},
 
@@ -648,12 +394,3 @@ func TestForcedShutdownPersistsUsage(t *testing.T) {
 }
 
 // directUsageStore isolates response-observation checks from the Redis transport.
-type directUsageStore struct{ *store.UsageStore }
-
-func (s directUsageStore) RecordAdmission(ctx context.Context, record store.Admission, _ context.CancelFunc) error {
-	return s.RecordBatch(ctx, []store.AccountingRecord{{Admission: record}})
-}
-
-func (f accountingBatchFunc) PruneAccounting(context.Context, time.Time, int) (int64, error) {
-	return 0, nil
-}

@@ -7,17 +7,16 @@ import (
 
 // config contains validated startup settings. Dependencies are assembled in run.
 type config struct {
-	server     serverConfig
-	chat       chatConfig
-	inference  inferenceConfig
-	postgres   postgresConfig
-	redis      redisConfig
-	auth       authConfig
-	rateLimit  rateLimitConfig
-	quota      quotaConfig
-	accounting accountingConfig
-	metrics    metricsConfig
-	admin      adminConfig
+	server    serverConfig
+	chat      chatConfig
+	inference inferenceConfig
+	postgres  postgresConfig
+	redis     redisConfig
+	auth      authConfig
+	rateLimit rateLimitConfig
+	quota     quotaConfig
+	usage     usageConfig
+	metrics   metricsConfig
 }
 
 // loadConfig is the single environment-loading boundary. Subsystem loaders own
@@ -29,11 +28,6 @@ func loadConfig(getenv func(string) string) (config, error) {
 	)
 
 	// Validate each subsystem before constructing any clients or listeners.
-	cfg.admin, err = loadAdminConfig(getenv)
-	if err != nil {
-		return config{}, err
-	}
-
 	cfg.postgres, err = loadPostgresConfig(getenv)
 	if err != nil {
 		return config{}, err
@@ -69,7 +63,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 
-	cfg.accounting, err = loadAccountingConfig(getenv)
+	cfg.usage, err = loadUsageConfig(getenv)
 	if err != nil {
 		return config{}, err
 	}
@@ -82,11 +76,6 @@ func loadConfig(getenv func(string) string) (config, error) {
 	cfg.inference, err = loadInferenceConfig(getenv)
 	if err != nil {
 		return config{}, err
-	}
-
-	// The admin write budget must also cover time spent reading the request.
-	if cfg.admin.enabled && cfg.server.readTimeout+max(cfg.admin.createTimeout, cfg.admin.revokeTimeout) <= 0 {
-		return config{}, fmt.Errorf("validate admin write timeout: read and operation timeouts are too large together")
 	}
 
 	return cfg, nil

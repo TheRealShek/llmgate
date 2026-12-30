@@ -194,60 +194,46 @@ func TestAdmissionDeadlineDoesNotLimitStreams(t *testing.T) {
 	})
 }
 
-// TestLimiterCancellation checks disconnects and revocation cancel in-flight admission and release its handler.
+// TestLimiterCancellation checks client disconnects cancel in-flight admission and release its handler.
 func TestLimiterCancellation(t *testing.T) {
-	for _, revoke := range []bool{false, true} {
-		t.Run(map[bool]string{false: "client disconnect", true: "admin revocation"}[revoke], func(t *testing.T) {
-			started := make(chan struct{})
-			done := make(chan struct{})
-			buckets := bucketFunc(func(ctx context.Context, _, _ int64) (Decision, error) {
-				close(started)
-				<-ctx.Done()
+	started := make(chan struct{})
+	done := make(chan struct{})
+	buckets := bucketFunc(func(ctx context.Context, _, _ int64) (Decision, error) {
+		close(started)
+		<-ctx.Done()
 
-				return Decision{}, ctx.Err()
-			})
-			a := auth.NewAuthenticator(testKeys{}, auth.Options{
-				LookupTimeout: time.Second, CacheTTL: 30 * time.Second, CacheCapacity: 8,
-			})
-			next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("canceled admission reached backend") })
-			handler := a.Protect(NewLimiter(buckets, time.Minute).Protect(next))
+		return Decision{}, ctx.Err()
+	})
+	a := auth.NewAuthenticator(testKeys{}, auth.Options{
+		LookupTimeout: time.Second, CacheTTL: 30 * time.Second, CacheCapacity: 8,
+	})
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("canceled admission reached backend") })
+	handler := a.Protect(NewLimiter(buckets, time.Minute).Protect(next))
 
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 
-			w := httptest.NewRecorder()
+	w := httptest.NewRecorder()
 
-			t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); <-done })
 
-			go func() { defer close(done); handler.ServeHTTP(w, request("low").WithContext(ctx)) }()
+	go func() { defer close(done); handler.ServeHTTP(w, request("low").WithContext(ctx)) }()
 
-			select {
-			case <-started:
-			case <-time.After(time.Second):
-				t.Fatal("admission did not start")
-			}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("admission did not start")
+	}
 
-			if revoke {
-				if err := a.RevokeKey(t.Context(), 1); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				cancel()
-			}
+	cancel()
 
-			select {
-			case <-done:
-			case <-time.After(time.Second):
-				t.Fatal("admission did not stop")
-			}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("admission did not stop")
+	}
 
-			if revoke {
-				if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "invalid_api_key") {
-					t.Fatal("missing revocation response", w.Code)
-				}
-			} else if w.Body.Len() != 0 {
-				t.Fatal("disconnected request attempted an error response")
-			}
-		})
+	if w.Body.Len() != 0 {
+		t.Fatal("disconnected request attempted an error response")
 	}
 }

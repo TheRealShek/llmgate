@@ -39,11 +39,9 @@ type failoverState struct {
 	mu           sync.Mutex
 	mode         string
 	cancel       context.CancelFunc
-	ownerCancel  context.CancelFunc
 	generation   []string
 	sentLimits   []int64
 	counts       []string
-	admissions   []store.Admission
 	finals       []store.Usage
 	reservations []quota.Reservation
 	charges      []int64
@@ -113,23 +111,6 @@ func (s *failoverState) Settle(_ context.Context, _ quota.Reservation, charge in
 
 	return nil
 }
-func (s *failoverState) RecordAdmission(_ context.Context, record store.Admission, cancel context.CancelFunc) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if !record.Valid() {
-		return errors.New("invalid admission")
-	}
-
-	if s.mode == "admission unavailable" {
-		return errors.New("admission unavailable")
-	}
-
-	s.ownerCancel = cancel
-	s.admissions = append(s.admissions, record)
-
-	return nil
-}
 func (s *failoverState) RecordUsage(_ context.Context, record store.Usage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -139,12 +120,8 @@ func (s *failoverState) RecordUsage(_ context.Context, record store.Usage) error
 	}
 
 	s.finals = append(s.finals, record)
-	if s.mode == "ownership handoff" {
-		s.ownerCancel()
-	}
-
 	if s.mode == "handoff" {
-		return errors.New("durable handoff unavailable")
+		return errors.New("usage write failed")
 	}
 
 	return nil
@@ -239,16 +216,13 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 		failing := name == "a" || mode == "both"
 		if failing {
 			switch mode {
-			case "transport", "fresh allowance", "handoff", "quota", "ownership handoff":
+			case "transport", "fresh allowance", "handoff", "quota":
 				return nil, errors.New("private-backend-secret")
 			case "slow timeout":
 				<-r.Context().Done()
 				return nil, r.Context().Err()
 			case "timeout":
 				return nil, context.DeadlineExceeded
-			case "ownership":
-				state.ownerCancel()
-				return nil, context.Canceled
 			case "cancel":
 				state.cancel()
 				return nil, context.Canceled
@@ -378,11 +352,11 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 	return requestlog.NewHandler(m.Observe(routes), slog.New(slog.NewJSONHandler(io.Discard, nil))), state
 }
 
-// TestChatFailover checks fresh reservations and durable attempt identities across
-// transport/status failures, bounded attempts, quota exhaustion, and failed handoff.
+// TestChatFailover checks fresh reservations and unique attempt IDs across
+// transport/status failures, bounded attempts, quota exhaustion, and best-effort usage write failure.
 func TestChatFailover(t *testing.T) {
 	for _, stream := range []bool{false, true} {
-		for _, mode := range []string{"transport", "502", "503", "504", "timeout", "both", "fresh allowance", "handoff", "quota", "400", "informational", "ownership", "ownership handoff"} {
+		for _, mode := range []string{"transport", "502", "503", "504", "timeout", "both", "fresh allowance", "handoff", "quota", "400", "informational"} {
 			t.Run(fmt.Sprintf("stream=%t/%s", stream, mode), func(t *testing.T) {
 				routes, state := failoverGateway(t, mode, 2, 3)
 
@@ -415,17 +389,15 @@ func TestChatFailover(t *testing.T) {
 				wantStatus, wantAttempts := http.StatusOK, 2
 
 				switch mode {
-				case "both", "handoff", "informational", "ownership handoff":
+				case "both", "informational":
 					wantStatus = http.StatusBadGateway
-				case "ownership":
-					wantStatus = http.StatusServiceUnavailable
 				case "quota":
 					wantStatus = http.StatusTooManyRequests
 				case "400":
 					wantStatus = http.StatusBadRequest
 				}
 
-				if mode == "handoff" || mode == "400" || mode == "informational" || mode == "quota" || mode == "ownership" || mode == "ownership handoff" {
+				if mode == "400" || mode == "informational" || mode == "quota" {
 					wantAttempts = 1
 				}
 
@@ -466,8 +438,8 @@ func TestChatFailover(t *testing.T) {
 				state.mu.Lock()
 				defer state.mu.Unlock()
 
-				if len(state.generation) != wantAttempts || len(state.admissions) != wantAttempts || len(state.finals) != wantAttempts {
-					t.Fatal("wrong attempt counts", state.generation, state.admissions, state.finals)
+				if len(state.generation) != wantAttempts || len(state.finals) != wantAttempts {
+					t.Fatal("wrong attempt counts", state.generation, state.finals)
 				}
 
 				firstStatus := map[string]int{"502": 502, "503": 503, "504": 504, "transport": 0}
@@ -475,25 +447,21 @@ func TestChatFailover(t *testing.T) {
 					t.Fatalf("first attempt HTTP status = %d, want %d", state.finals[0].HTTPStatus, want)
 				}
 
-				for i, record := range state.admissions {
+				for i, final := range state.finals {
 					wantID := response.Header.Get("X-Request-ID")
-					wantBackend, wantPrompt := "a", int64(3)
+					wantBackend := "a"
 
 					if i == 1 {
 						wantID += ":attempt-2"
-						wantBackend, wantPrompt = "b", 5
+						wantBackend = "b"
 					}
 
-					if record.RequestID != wantID || record.Backend != wantBackend || record.PromptTokens != wantPrompt || record.ReservationID != state.reservations[i].ID {
-						t.Fatal("attempt admission mismatch", record)
+					if final.RequestID != wantID || final.Backend != wantBackend {
+						t.Fatal("attempt final mismatch", final)
 					}
 
-					if i == 1 && !record.StartedAt.After(state.finals[0].StartedAt) {
+					if i == 1 && !final.StartedAt.After(state.finals[0].StartedAt) {
 						t.Fatal("retry reused the previous attempt start")
-					}
-
-					if state.finals[i].RequestID != record.RequestID || state.finals[i].Backend != record.Backend {
-						t.Fatal("attempt final mismatch", state.finals[i])
 					}
 
 					if state.queues[wantBackend].State() != (queue.State{}) {
@@ -501,24 +469,18 @@ func TestChatFailover(t *testing.T) {
 					}
 				}
 
-				if mode == "handoff" {
-					if len(state.charges) != 0 {
-						t.Fatal("settled without durable final handoff")
-					}
-				} else {
-					if len(state.charges) != wantAttempts || state.charges[0] != -1 {
-						t.Fatal("unknown consumption refunded", state.charges)
+				if len(state.charges) != wantAttempts || state.charges[0] != -1 {
+					t.Fatal("unknown consumption refunded", state.charges)
+				}
+
+				if wantAttempts == 2 {
+					wantCharge := int64(6)
+					if mode == "both" {
+						wantCharge = -1
 					}
 
-					if wantAttempts == 2 {
-						wantCharge := int64(6)
-						if mode == "both" {
-							wantCharge = -1
-						}
-
-						if state.charges[1] != wantCharge || state.reservations[0].ID == state.reservations[1].ID {
-							t.Fatal("retry reused quota or settled wrong counts", state.charges)
-						}
+					if state.charges[1] != wantCharge || state.reservations[0].ID == state.reservations[1].ID {
+						t.Fatal("retry reused quota or settled wrong counts", state.charges)
 					}
 				}
 
@@ -691,7 +653,7 @@ func TestChatFallbackWait(t *testing.T) {
 					t.Fatal("retry wait replaced the original upstream failure", response.Code)
 				}
 
-				if len(state.counts) != 1 || len(state.generation) != 1 || len(state.admissions) != 1 {
+				if len(state.counts) != 1 || len(state.generation) != 1 {
 					t.Fatal("waiting retry entered generation or accounting")
 				}
 
@@ -809,7 +771,7 @@ func (w *stalledDelivery) FlushError() error {
 }
 
 func TestStalledDelivery(t *testing.T) {
-	for _, mode := range []string{"write", "flush", "cancel", "ownership"} {
+	for _, mode := range []string{"write", "flush", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			routes, state := failoverGateway(t, "success", 2, 2)
 			conn, peer := net.Pipe()
@@ -823,11 +785,8 @@ func TestStalledDelivery(t *testing.T) {
 			defer cancel()
 			writer := &stalledDelivery{ResponseRecorder: httptest.NewRecorder(), conn: conn, flush: mode == "flush"}
 			writer.onBlock = func() {
-				switch mode {
-				case "cancel":
+				if mode == "cancel" {
 					cancel()
-				case "ownership":
-					state.ownerCancel()
 				}
 			}
 
@@ -844,7 +803,7 @@ func TestStalledDelivery(t *testing.T) {
 			}()
 
 			elapsed := time.Since(start)
-			if mode == "cancel" || mode == "ownership" {
+			if mode == "cancel" {
 				if elapsed >= time.Second {
 					t.Error("cancellation waited for the idle timeout", elapsed)
 				}

@@ -258,10 +258,6 @@ func TestMissingAuthenticator(t *testing.T) {
 	}
 }
 
-func (lookupFunc) RevokeKey(context.Context, int64) error {
-	return store.ErrDatabaseUnavailable
-}
-
 // TestAuthenticatedMetrics checks only a verified identity enters the per-key metric label.
 func TestAuthenticatedMetrics(t *testing.T) {
 	m := metrics.New(metrics.Options{KeyCapacity: 2, MaxScrapes: 2, ScrapeTimeout: time.Second})

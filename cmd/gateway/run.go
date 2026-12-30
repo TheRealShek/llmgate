@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/therealshek/llmgate/internal/accounting"
-	"github.com/therealshek/llmgate/internal/admin"
 	"github.com/therealshek/llmgate/internal/auth"
 	"github.com/therealshek/llmgate/internal/backend"
 	"github.com/therealshek/llmgate/internal/gateway"
@@ -61,7 +59,7 @@ func run(ctx context.Context) error {
 	redisClient, err := ratelimit.OpenClient(ctx, cfg.redis.url, ratelimit.ClientLimits{
 		MaxConns:       cfg.redis.maxConnections,
 		ConnectTimeout: cfg.redis.connectTimeout,
-		CommandTimeout: max(cfg.rateLimit.checkTimeout, cfg.quota.redisTimeout, cfg.accounting.writeTimeout),
+		CommandTimeout: max(cfg.rateLimit.checkTimeout, cfg.quota.redisTimeout),
 	})
 	if err != nil {
 		return fmt.Errorf("initialize request limiting: %w", err)
@@ -72,25 +70,6 @@ func run(ctx context.Context) error {
 	requestLimits := ratelimit.NewLimiter(buckets, cfg.rateLimit.checkTimeout)
 
 	usageStore := store.NewUsageStore(pool)
-
-	accountingQueue, err := accounting.Open(ctx, redisClient, usageStore, accounting.Options{
-		Namespace:     "llmgate:accounting:v1",
-		MaxPending:    cfg.accounting.maxPendingAttempts,
-		BatchSize:     cfg.accounting.batchSize,
-		FlushInterval: cfg.accounting.flushInterval,
-		Timeout:       cfg.accounting.writeTimeout,
-		LeaseTimeout:  cfg.accounting.ownershipLeaseTimeout,
-		MaxAOFBytes:   cfg.accounting.maxAOFBytes,
-		Retention:     cfg.accounting.retentionPeriod,
-		PruneInterval: cfg.accounting.pruneInterval,
-	})
-	if err != nil {
-		return fmt.Errorf("initialize durable accounting: %w", err)
-	}
-
-	// Keep accounting alive through HTTP drain and join it before closing the pools.
-	stopAccounting := startWorker(accountingQueue.Run)
-	defer stopAccounting()
 
 	transport := newBackendTransport(cfg.inference)
 	defer transport.CloseIdleConnections()
@@ -103,7 +82,7 @@ func run(ctx context.Context) error {
 	for _, target := range cfg.inference.targets {
 		reservations := quota.NewRedisStore(redisClient)
 		inferenceBackend, err := buildBackend(
-			target, cfg, transport, reservations, accountingQueue,
+			target, cfg, transport, reservations, usageStore,
 		)
 		if err != nil {
 			return err
@@ -128,7 +107,7 @@ func run(ctx context.Context) error {
 	stopHealth := startWorker(registry.Run)
 	defer stopHealth()
 
-	// Public requests pass through logging, metrics and the accounting guard before routing.
+	// Public requests pass through logging and metrics before routing.
 	gatewayMetrics := metrics.New(metrics.Options{
 		KeyCapacity:   cfg.metrics.keyLabelCapacity,
 		MaxScrapes:    cfg.metrics.maxConcurrentScrapes,
@@ -155,8 +134,7 @@ func run(ctx context.Context) error {
 		},
 	})
 
-	protectedRoutes := accountingQueue.Protect(routes)
-	observedRoutes := gatewayMetrics.Observe(protectedRoutes)
+	observedRoutes := gatewayMetrics.Observe(routes)
 	loggedRoutes := requestlog.NewHandler(observedRoutes, slog.Default())
 
 	// Bound request reads and idle connections without limiting response streams.
@@ -169,11 +147,6 @@ func run(ctx context.Context) error {
 	}
 
 	servers := []namedServer{{name: "gateway", server: server}}
-
-	if cfg.admin.enabled {
-		adminServer := newAdminServer(cfg, keys, authentication)
-		servers = append(servers, namedServer{name: "admin", server: adminServer})
-	}
 
 	bound, err := listenServers(servers)
 	if err != nil {
@@ -209,13 +182,13 @@ func newBackendTransport(cfg inferenceConfig) *http.Transport {
 	return transport
 }
 
-// buildBackend ties admission, counting, accounting and both proxies to one target.
+// buildBackend ties admission, counting, usage logging and both proxies to one target.
 func buildBackend(
 	target backendConfig,
 	cfg config,
 	transport http.RoundTripper,
 	reservations *quota.RedisStore,
-	accountingQueue *accounting.Queue,
+	usageStore *store.UsageStore,
 ) (gateway.Backend, error) {
 	admission, err := queue.New(queue.Options{
 		Slots:       target.slots,
@@ -234,10 +207,10 @@ func buildBackend(
 	})
 
 	recorder := usage.NewRecorder(usage.Options{
-		Store:        accountingQueue,
+		Store:        usageStore,
 		Backend:      target.name,
-		WriteTimeout: cfg.accounting.writeTimeout,
-		MaxBytes:     cfg.accounting.observationMaxBytes,
+		WriteTimeout: cfg.usage.writeTimeout,
+		MaxBytes:     cfg.usage.observationMaxBytes,
 	})
 
 	return gateway.Backend{
@@ -248,26 +221,4 @@ func buildBackend(
 		NonStreaming: proxy.NewNonStreamingHandler(target.url, transport, cfg.inference.jsonResponseTimeout),
 		Streaming:    proxy.NewStreamingHandler(target.url, transport, cfg.inference.streamIdleTimeout),
 	}, nil
-}
-
-func newAdminServer(cfg config, keys *store.KeyStore, authentication *auth.Authenticator) *http.Server {
-	adminRoutes := admin.NewHandler(admin.HandlerOptions{
-		Keys:          keys,
-		Revoker:       authentication,
-		Token:         cfg.admin.token,
-		MaxBodyBytes:  cfg.admin.maxRequestBodyBytes,
-		CreateTimeout: cfg.admin.createTimeout,
-		RevokeTimeout: cfg.admin.revokeTimeout,
-	})
-	loggedAdminRoutes := requestlog.NewHandler(adminRoutes, slog.Default())
-
-	return &http.Server{
-		Addr:              cfg.admin.address,
-		Handler:           loggedAdminRoutes,
-		ReadTimeout:       cfg.server.readTimeout,
-		ReadHeaderTimeout: cfg.server.readHeaderTimeout,
-		IdleTimeout:       cfg.server.idleTimeout,
-		// Bound admin uploads, storage operations, and response delivery.
-		WriteTimeout: cfg.server.readTimeout + max(cfg.admin.createTimeout, cfg.admin.revokeTimeout),
-	}
 }

@@ -1,10 +1,16 @@
 # llmgate
 
-An OpenAI-compatible Go gateway for `llama.cpp`. It bounds waiting, enforces per-key request and token limits, and accounts for interrupted work.
+An OpenAI-compatible Go gateway for `llama.cpp`. It bounds waiting, enforces per-key request and token limits, and records best-effort usage per request.
 
-**Phase 2 is in progress.** Single-stream durable accounting and queued backend-death failover are verified ([BENCHMARKS.md](docs/BENCHMARKS.md)). Sustainable open-loop capacity, overload recovery, and prefix/KV-aware routing remain unmeasured.
+**Phase 2 is in progress.** Request routing, bounded FIFO queues, circuit breakers, failover, in-Redis reserve/settle quotas, and best-effort Postgres usage logging are implemented ([BENCHMARKS.md](docs/BENCHMARKS.md)). Sustainable open-loop capacity, overload recovery, and prefix/KV-aware routing remain unmeasured.
 
 > **Not production-ready.** Single-host, private deployment.
+
+## Known limitations
+
+- **Best-effort usage logging:** Usage rows are written directly to Postgres after inference with a unique `request_id` per attempt (`:attempt-2` for retries). If the gateway crashes mid-request or Postgres is unavailable, usage rows can be lost and there is no replay or recovery queue.
+- **No leases or crash recovery:** There are no Redis ownership leases, AOF disk-fsync admission guards, or background retention sweeps. Daily token reservations live in Redis (`reserve`/`settle`); uncertain outcomes keep the reserved allowance charged.
+- **No admin HTTP API or instant revocation:** API keys are created with the `llmgate key-create` CLI. Revoking a key in Postgres takes effect after the auth cache TTL expires rather than canceling in-flight requests.
 
 ## Architecture
 

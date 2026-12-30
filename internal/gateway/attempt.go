@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/therealshek/llmgate/internal/accounting"
 	"github.com/therealshek/llmgate/internal/api"
 	"github.com/therealshek/llmgate/internal/auth"
 	"github.com/therealshek/llmgate/internal/metrics"
@@ -39,7 +38,7 @@ type attemptResult struct {
 }
 
 // forward keeps validation and the request-rate charge outside the attempt loop.
-// Each attempt owns a new queue assignment, token reservation, and durable ID.
+// Each attempt owns a new queue assignment, token reservation, and request ID.
 func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byte, chat chatRequest) {
 	delivery := newDeliveryWriter(w, r, h.streamErrorTimeout)
 	excluded := ""
@@ -198,9 +197,6 @@ func (h *chatHandler) attempt(
 	requestCtx, cancelRequest := context.WithCancel(r.Context())
 	defer cancelRequest()
 
-	requestCtx, finishAttempt := accounting.WithAttempt(requestCtx)
-	defer finishAttempt()
-
 	captureCtx, outcome := proxy.NewAttempt(requestCtx, options.number < h.maxAttempts && len(h.backends) > 1)
 	request := r.Clone(captureCtx)
 	request.Body = io.NopCloser(bytes.NewReader(admission.Body))
@@ -214,22 +210,13 @@ func (h *chatHandler) attempt(
 
 	_ = json.Unmarshal(chat.fields["model"], &model)
 
-	var ownershipLost atomic.Bool
-
-	cancelOwnership := func() {
-		ownershipLost.Store(true)
-		cancelRequest()
-	}
-
-	// Persist the reservation identity before sending any prompt bytes.
+	// Create a response observer with a unique request ID for this attempt.
 	observation, err := target.Usage.Observe(w, request, usage.Request{
-		Model:       model,
-		Streaming:   chat.stream,
-		Attempt:     options.number,
-		StartedAt:   options.started,
-		Reservation: admission.Permit.Reservation(),
-		Cancel:      cancelOwnership,
-		FirstData:   func(at time.Time) { metrics.FirstData(request.Context(), at) },
+		Model:     model,
+		Streaming: chat.stream,
+		Attempt:   options.number,
+		StartedAt: options.started,
+		FirstData: func(at time.Time) { metrics.FirstData(request.Context(), at) },
 	})
 	if err != nil {
 		admission.Permit.Release(request.Context())
@@ -237,7 +224,7 @@ func (h *chatHandler) attempt(
 			return result
 		}
 
-		requestlog.Logger(r.Context()).ErrorContext(r.Context(), "inference admission write failed", "key_id", key.ID)
+		requestlog.Logger(r.Context()).ErrorContext(r.Context(), "usage observer setup failed", "key_id", key.ID)
 		_ = api.WriteError(w, http.StatusServiceUnavailable, api.Error{
 			Message: "usage recording unavailable",
 			Type:    "server_error",
@@ -253,19 +240,8 @@ func (h *chatHandler) attempt(
 	defer func() {
 		recovered := recover()
 
-		if recovered == nil || recovered == http.ErrAbortHandler {
-			switch {
-			case w.failed.Load():
-				recovered = http.ErrAbortHandler
-			case ownershipLost.Load() && !w.final.Load():
-				w.resetHeaders()
-				recovered = nil
-				result.failure = http.StatusServiceUnavailable
-			case ownershipLost.Load() || auth.Revoked(r.Context()) && w.final.Load():
-				recovered = http.ErrAbortHandler
-			case auth.Revoked(r.Context()):
-				recovered = nil
-			}
+		if (recovered == nil || recovered == http.ErrAbortHandler) && w.failed.Load() {
+			recovered = http.ErrAbortHandler
 		}
 
 		// SSE can carry a terminal error after response commitment. JSON must abort
@@ -299,7 +275,7 @@ func (h *chatHandler) attempt(
 			record.HTTPStatus = status
 		}
 
-		if finishCtx.Err() == nil && !ownershipLost.Load() {
+		if finishCtx.Err() == nil {
 			successStatus := record.HTTPStatus >= 200 && record.HTTPStatus < 300
 			backendError := observation.BackendError() || record.Status == store.UsageFailed
 			prematureEOF := incomplete && !observation.DeliveryFailed()
@@ -322,15 +298,9 @@ func (h *chatHandler) attempt(
 		// Cancellation does not acknowledge that remote GPU work has already stopped.
 		cancelRequest()
 
-		if err := target.Usage.Write(request.Context(), record); err == nil {
-			admission.Permit.Finish(request.Context(), record)
-		} else {
-			// A second generation may not start after losing the first known outcome.
-			result.retryable = false
-		}
-
-		// Lease callbacks may run during final handoff, after proxying returned.
-		result.retryable = result.retryable && !ownershipLost.Load()
+		// Best-effort usage log in Postgres; settle the Redis reservation from the observed outcome.
+		target.Usage.Write(request.Context(), record)
+		admission.Permit.Finish(request.Context(), record)
 
 		if recovered != nil {
 			panic(recovered)
@@ -427,22 +397,9 @@ func (w *deliveryWriter) deadline(ctx context.Context) (func(), error) {
 	}, nil
 }
 
-func (w *deliveryWriter) finishCancellation(ctx context.Context) {
-	if w.failed.Load() || w.final.Load() && auth.Revoked(ctx) {
+func (w *deliveryWriter) finishCancellation(_ context.Context) {
+	if w.failed.Load() {
 		panic(http.ErrAbortHandler)
-	}
-
-	if !w.final.Load() && auth.Revoked(ctx) {
-		w.resetHeaders()
-		auth.WriteRevocation(ctx, w.ResponseWriter)
-	}
-}
-
-// Discard any backend headers copied just before cancellation, especially Content-Length.
-func (w *deliveryWriter) resetHeaders() {
-	clear(w.Header())
-	if w.requestID != "" {
-		w.Header().Set("X-Request-ID", w.requestID)
 	}
 }
 

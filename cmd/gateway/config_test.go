@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"reflect"
 	"strconv"
 	"strings"
@@ -86,27 +85,14 @@ func TestLoadConfig(t *testing.T) {
 			name: "defaults",
 			env:  map[string]string{},
 			want: config{
-				accounting: accountingConfig{
-					maxAOFBytes:           256 << 20,
-					retentionPeriod:       30 * 24 * time.Hour,
-					pruneInterval:         time.Hour,
-					ownershipLeaseTimeout: 30 * time.Second,
-					maxPendingAttempts:    1024,
-					batchSize:             64,
-					flushInterval:         250 * time.Millisecond,
-					writeTimeout:          2 * time.Second,
-					observationMaxBytes:   64 << 10,
+				usage: usageConfig{
+					writeTimeout:        2 * time.Second,
+					observationMaxBytes: 64 << 10,
 				},
 				metrics: metricsConfig{
 					keyLabelCapacity:     0,
 					maxConcurrentScrapes: 2,
 					scrapeTimeout:        2 * time.Second,
-				},
-				admin: adminConfig{
-					address:             "127.0.0.1:8082",
-					maxRequestBodyBytes: 4096,
-					createTimeout:       2 * time.Second,
-					revokeTimeout:       2 * time.Second,
 				},
 				postgres: postgresConfig{
 					url:            "postgres://localhost/llmgate",
@@ -182,27 +168,14 @@ func TestLoadConfig(t *testing.T) {
 				"GATEWAY_SHUTDOWN_CLEANUP_TIMEOUT": "4s",
 			},
 			want: config{
-				accounting: accountingConfig{
-					maxAOFBytes:           256 << 20,
-					retentionPeriod:       30 * 24 * time.Hour,
-					pruneInterval:         time.Hour,
-					ownershipLeaseTimeout: 30 * time.Second,
-					maxPendingAttempts:    1024,
-					batchSize:             64,
-					flushInterval:         250 * time.Millisecond,
-					writeTimeout:          2 * time.Second,
-					observationMaxBytes:   64 << 10,
+				usage: usageConfig{
+					writeTimeout:        2 * time.Second,
+					observationMaxBytes: 64 << 10,
 				},
 				metrics: metricsConfig{
 					keyLabelCapacity:     0,
 					maxConcurrentScrapes: 2,
 					scrapeTimeout:        2 * time.Second,
-				},
-				admin: adminConfig{
-					address:             "127.0.0.1:8082",
-					maxRequestBodyBytes: 4096,
-					createTimeout:       2 * time.Second,
-					revokeTimeout:       2 * time.Second,
 				},
 				postgres: postgresConfig{
 					url:            "postgres://localhost/llmgate",
@@ -358,236 +331,6 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
-// TestAdminConfiguration checks opt-in, loopback-only binding, safe credentials, and positive limits.
-func TestAdminConfiguration(t *testing.T) {
-	for _, tt := range []struct {
-		name      string
-		env       map[string]string
-		wantError bool
-	}{
-		{
-			name: "token alone does not enable",
-			env: map[string]string{
-				"GATEWAY_ADMIN_TOKEN": strings.Repeat("a", 64),
-			},
-		},
-		{
-			name: "default loopback",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 64),
-			},
-		},
-		{
-			name: "IPv6 loopback",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 64),
-				"GATEWAY_ADMIN_ADDR":    "[::1]:8082",
-			},
-		},
-		{
-			name: "positive resource overrides",
-			env: map[string]string{
-				"GATEWAY_ADMIN_MAX_BODY_BYTES": "2048",
-				"GATEWAY_ADMIN_CREATE_TIMEOUT": "750ms",
-				"GATEWAY_ADMIN_REVOKE_TIMEOUT": "900ms",
-			},
-		},
-		{
-			name: "write timeout overflow",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 64),
-				"GATEWAY_READ_TIMEOUT":  "2562047h47m16.854775807s",
-			},
-			wantError: true,
-		},
-		{
-			name: "overlong token",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 257),
-			},
-			wantError: true,
-		},
-		{
-			name: "missing token",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-			},
-			wantError: true,
-		},
-		{
-			name: "short token",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   "private-secret",
-			},
-			wantError: true,
-		},
-		{
-			name: "invalid characters",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 64) + "\nprivate-secret",
-			},
-			wantError: true,
-		},
-		{
-			name: "wildcard",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 64),
-				"GATEWAY_ADMIN_ADDR":    "0.0.0.0:8082",
-			},
-			wantError: true,
-		},
-		{
-			name: "empty host",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 64),
-				"GATEWAY_ADMIN_ADDR":    ":8082",
-			},
-			wantError: true,
-		},
-		{
-			name: "hostname",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 64),
-				"GATEWAY_ADMIN_ADDR":    "localhost:8082",
-			},
-			wantError: true,
-		},
-		{
-			name: "non-loopback",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 64),
-				"GATEWAY_ADMIN_ADDR":    "192.0.2.1:8082",
-			},
-			wantError: true,
-		},
-		{
-			name: "zero port",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 64),
-				"GATEWAY_ADMIN_ADDR":    "127.0.0.1:0",
-			},
-			wantError: true,
-		},
-		{
-			name: "service port",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED": "true",
-				"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 64),
-				"GATEWAY_ADMIN_ADDR":    "127.0.0.1:http",
-			},
-			wantError: true,
-		},
-		{
-			name: "zero body limit",
-			env: map[string]string{
-				"GATEWAY_ADMIN_MAX_BODY_BYTES": "0",
-			},
-			wantError: true,
-		},
-		{
-			name:      "zero revoke timeout",
-			env:       map[string]string{"GATEWAY_ADMIN_REVOKE_TIMEOUT": "0s"},
-			wantError: true,
-		},
-		{
-			name: "revoke write timeout overflow",
-			env: map[string]string{
-				"GATEWAY_ADMIN_ENABLED":        "true",
-				"GATEWAY_ADMIN_TOKEN":          strings.Repeat("a", 64),
-				"GATEWAY_ADMIN_REVOKE_TIMEOUT": "2562047h47m16s",
-			},
-			wantError: true,
-		},
-		{
-			name: "zero create timeout",
-			env: map[string]string{
-				"GATEWAY_ADMIN_CREATE_TIMEOUT": "0s",
-			},
-			wantError: true,
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := loadConfig(func(k string) string {
-				if k == "GATEWAY_DATABASE_URL" {
-					return "postgres://localhost/db"
-				}
-
-				return tt.env[k]
-			})
-			if (err != nil) != tt.wantError {
-				t.Fatalf("error = %v, want error %v", err, tt.wantError)
-			}
-
-			if err != nil {
-				if strings.Contains(err.Error(), "private-secret") {
-					t.Fatal("configuration error exposed input")
-				}
-
-				return
-			}
-
-			if cfg.admin.enabled != (tt.env["GATEWAY_ADMIN_ENABLED"] == "true") {
-				t.Fatal("admin enablement changed")
-			}
-
-			if tt.name == "positive resource overrides" && (cfg.admin.maxRequestBodyBytes != 2048 || cfg.admin.createTimeout.String() != "750ms" || cfg.admin.revokeTimeout.String() != "900ms") {
-				t.Fatal("admin resource overrides were lost")
-			}
-
-			if !cfg.admin.enabled && cfg.admin.token != "" {
-				t.Fatal("disabled administration retained token")
-			}
-		})
-	}
-}
-
-// TestAdminParsingCauses checks parsing errors preserve causes without exposing configuration input.
-func TestAdminParsingCauses(t *testing.T) {
-	for _, tt := range []struct{ name, key, value string }{
-		{name: "creation timeout", key: "GATEWAY_ADMIN_CREATE_TIMEOUT", value: "private-secret"},
-		{name: "revocation timeout", key: "GATEWAY_ADMIN_REVOKE_TIMEOUT", value: "private-secret"},
-		{name: "boolean", key: "GATEWAY_ADMIN_ENABLED", value: "private-secret"},
-		{name: "address format", key: "GATEWAY_ADMIN_ADDR", value: "private-secret"},
-		{name: "IP address", key: "GATEWAY_ADMIN_ADDR", value: "private-secret:8082"},
-		{name: "port", key: "GATEWAY_ADMIN_ADDR", value: "127.0.0.1:private-secret"},
-		{name: "body size", key: "GATEWAY_ADMIN_MAX_BODY_BYTES", value: "private-secret"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := loadConfig(func(k string) string {
-				if k == tt.key {
-					return tt.value
-				}
-
-				return map[string]string{
-					"GATEWAY_ADMIN_ENABLED": "true",
-					"GATEWAY_ADMIN_TOKEN":   strings.Repeat("a", 64),
-					"GATEWAY_DATABASE_URL":  "postgres://localhost/db",
-				}[k]
-			})
-
-			safeError, ok := errors.AsType[*configError](err)
-			if !ok || errors.Unwrap(safeError) == nil {
-				t.Fatal("configuration parsing lost its private cause")
-			}
-
-			if strings.Contains(err.Error(), "private-secret") {
-				t.Fatal("configuration parsing exposed supplied input")
-			}
-		})
-	}
-}
-
 // TestAuthCacheConfiguration checks cache overrides and rejects invalid bounds without leaking values.
 func TestAuthCacheConfiguration(t *testing.T) {
 	for _, tt := range []struct {
@@ -710,7 +453,6 @@ func TestUsageConfiguration(t *testing.T) {
 		invalid        bool
 	}{
 		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "750ms"},
-		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "1ns", invalid: true},
 		{setting: "GATEWAY_USAGE_MAX_BYTES", value: "4096"},
 		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "0s", invalid: true},
 		{setting: "GATEWAY_USAGE_WRITE_TIMEOUT", value: "private-value", invalid: true},
@@ -743,11 +485,11 @@ func TestUsageConfiguration(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if tt.setting == "GATEWAY_USAGE_WRITE_TIMEOUT" && cfg.accounting.writeTimeout != 750*time.Millisecond {
+			if tt.setting == "GATEWAY_USAGE_WRITE_TIMEOUT" && cfg.usage.writeTimeout != 750*time.Millisecond {
 				t.Fatal("usage deadline override ignored")
 			}
 
-			if tt.setting == "GATEWAY_USAGE_MAX_BYTES" && cfg.accounting.observationMaxBytes != 4096 {
+			if tt.setting == "GATEWAY_USAGE_MAX_BYTES" && cfg.usage.observationMaxBytes != 4096 {
 				t.Fatal("usage observation bound override ignored")
 			}
 		})
@@ -879,43 +621,6 @@ func TestShutdownCleanupConfiguration(t *testing.T) {
 }
 
 // TestAccountingConfig checks shared capacity, batch bounds, and delivery interval validation.
-func TestAccountingConfig(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		values  map[string]string
-		invalid bool
-	}{
-		{name: "custom", values: map[string]string{"GATEWAY_ACCOUNTING_MAX_PENDING": "128", "GATEWAY_ACCOUNTING_BATCH_SIZE": "32", "GATEWAY_ACCOUNTING_FLUSH_INTERVAL": "100ms", "GATEWAY_ACCOUNTING_MAX_AOF_BYTES": "536870912", "GATEWAY_ACCOUNTING_RETENTION": "48h", "GATEWAY_ACCOUNTING_PRUNE_INTERVAL": "1m", "GATEWAY_ACCOUNTING_LEASE_TIMEOUT": "10s"}},
-		{name: "zero storage budget", values: map[string]string{"GATEWAY_ACCOUNTING_MAX_AOF_BYTES": "0"}, invalid: true},
-		{name: "zero retention", values: map[string]string{"GATEWAY_ACCOUNTING_RETENTION": "0s"}, invalid: true},
-		{name: "zero prune interval", values: map[string]string{"GATEWAY_ACCOUNTING_PRUNE_INTERVAL": "0s"}, invalid: true},
-		{name: "unsafe lease", values: map[string]string{"GATEWAY_ACCOUNTING_LEASE_TIMEOUT": "2s"}, invalid: true},
-		{name: "zero capacity", values: map[string]string{"GATEWAY_ACCOUNTING_MAX_PENDING": "0"}, invalid: true},
-		{name: "negative batch", values: map[string]string{"GATEWAY_ACCOUNTING_BATCH_SIZE": "-1"}, invalid: true},
-		{name: "batch exceeds capacity", values: map[string]string{"GATEWAY_ACCOUNTING_MAX_PENDING": "4"}, invalid: true},
-		{name: "zero interval", values: map[string]string{"GATEWAY_ACCOUNTING_FLUSH_INTERVAL": "0s"}, invalid: true},
-		{name: "invalid integer", values: map[string]string{"GATEWAY_ACCOUNTING_BATCH_SIZE": "private-value"}, invalid: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := loadConfig(func(name string) string {
-				if name == "GATEWAY_DATABASE_URL" {
-					return "postgres://localhost/llmgate"
-				}
-
-				return tt.values[name]
-			})
-			if (err != nil) != tt.invalid {
-				t.Fatal("unexpected accounting configuration validation", err)
-			}
-
-			if !tt.invalid && (cfg.accounting.maxPendingAttempts != 128 || cfg.accounting.batchSize != 32 || cfg.accounting.flushInterval != 100*time.Millisecond || cfg.accounting.maxAOFBytes != 536870912 || cfg.accounting.retentionPeriod != 48*time.Hour || cfg.accounting.pruneInterval != time.Minute || cfg.accounting.ownershipLeaseTimeout != 10*time.Second) {
-				t.Fatal("custom accounting settings ignored")
-			}
-		})
-	}
-}
-
-// TestBackendHealthConfig checks custom health settings and rejects invalid bounds.
 func TestBackendHealthConfig(t *testing.T) {
 	env := map[string]string{
 		"GATEWAY_DATABASE_URL":             "postgres://localhost/llmgate",

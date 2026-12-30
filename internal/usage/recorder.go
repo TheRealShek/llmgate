@@ -1,4 +1,4 @@
-// Package usage records inference admission, observes responses, and writes final accounting.
+// Package usage observes responses and writes best-effort final usage records.
 package usage
 
 import (
@@ -9,14 +9,12 @@ import (
 	"time"
 
 	"github.com/therealshek/llmgate/internal/auth"
-	"github.com/therealshek/llmgate/internal/quota"
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/store"
 )
 
-// Store persists admission before inference and final accounting afterward.
+// Store persists final usage records on a best-effort basis.
 type Store interface {
-	RecordAdmission(context.Context, store.Admission, context.CancelFunc) error
 	RecordUsage(context.Context, store.Usage) error
 }
 
@@ -41,14 +39,12 @@ func NewRecorder(options Options) *Recorder {
 // Request describes validated chat metadata without retaining the prompt body.
 type Request struct {
 	// Attempt is the backend selection ordinal, including queued-only work.
-	// Selection two appends :attempt-2 to the durable ID.
-	Attempt     int
-	StartedAt   time.Time // Optional attempt start; zero uses client arrival time.
-	Model       string
-	Streaming   bool
-	FirstData   func(time.Time) // Optional notification for the first complete SSE data event.
-	Reservation quota.Reservation
-	Cancel      context.CancelFunc // Stops this request if accounting ownership is lost.
+	// Selection two appends :attempt-2 to the request ID so each row stays unique.
+	Attempt   int
+	StartedAt time.Time // Optional attempt start; zero uses client arrival time.
+	Model     string
+	Streaming bool
+	FirstData func(time.Time) // Optional notification for the first complete SSE data event.
 }
 
 // Observation owns the response writer and accounting state for one inference attempt.
@@ -57,7 +53,7 @@ type Observation struct {
 	record store.Usage
 }
 
-// Observe durably hands off admission before returning a writer that may enter inference.
+// Observe creates a response observer with a unique request ID for this attempt.
 func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadata Request) (*Observation, error) {
 	key, ok := auth.Identity(request.Context())
 	if !ok || r == nil || r.options.Store == nil || r.options.Backend == "" ||
@@ -84,63 +80,22 @@ func (r *Recorder) Observe(w http.ResponseWriter, request *http.Request, metadat
 		return nil, ErrUnavailable
 	}
 
-	// Give a second selection a distinct durable identity.
+	// Give a second selection a distinct request ID.
 	if metadata.Attempt == 2 {
 		id += ":attempt-2"
 	}
 
 	record := store.Usage{
-		RequestID: id,
-		KeyID:     key.ID,
-		Backend:   r.options.Backend,
-		Streaming: metadata.Streaming,
-		StartedAt: started,
+		RequestID: id, KeyID: key.ID, Backend: r.options.Backend,
+		Streaming: metadata.Streaming, StartedAt: started,
 	}
 	if metadata.Model != "" && len(metadata.Model) <= 256 && !strings.ContainsRune(metadata.Model, 0) {
 		record.Model = &metadata.Model
 	}
 
-	reservation := metadata.Reservation
-	if reservation.ID != "" && reservation.KeyID != key.ID {
-		return nil, ErrUnavailable
-	}
-
-	// Fail closed if the reservation cannot be recorded before inference.
-	admitCtx, cancel := context.WithTimeout(request.Context(), r.options.WriteTimeout)
-	defer cancel()
-
-	err := r.options.Store.RecordAdmission(admitCtx, store.Admission{
-		RequestID:      record.RequestID,
-		KeyID:          record.KeyID,
-		Backend:        record.Backend,
-		Model:          record.Model,
-		Streaming:      record.Streaming,
-		StartedAt:      record.StartedAt,
-		ReservationID:  reservation.ID,
-		ReservationDay: reservation.Day,
-		PromptTokens:   reservation.PromptTokens,
-		OutputTokens:   reservation.OutputTokens,
-	}, metadata.Cancel)
-	if err != nil {
-		return nil, ErrUnavailable
-	}
-
-	if admitCtx.Err() != nil {
-		// The store owns this admission even though the caller cannot start inference.
-		record.Status = store.UsageCanceled
-		record.GenerationSkipped = true
-		record.Duration = time.Since(record.StartedAt)
-		_ = r.Write(request.Context(), record)
-
-		return nil, ErrUnavailable
-	}
-
-	// Only admitted attempts receive a response observer.
 	observed := &observer{
-		streaming: metadata.Streaming,
-		maxBytes:  r.options.MaxBytes,
-		firstLine: true,
-		first:     metadata.FirstData,
+		streaming: metadata.Streaming, maxBytes: r.options.MaxBytes,
+		firstLine: true, first: metadata.FirstData,
 	}
 
 	return &Observation{
@@ -204,16 +159,12 @@ func (o *Observation) Finish(ctx context.Context, returned bool) store.Usage {
 	return record
 }
 
-// Write durably hands off the final outcome independently of client cancellation.
-// A failed handoff must leave uncertain quota charged rather than refunding it.
-func (r *Recorder) Write(ctx context.Context, record store.Usage) error {
+// Write records the final outcome best-effort, independently of client cancellation.
+func (r *Recorder) Write(ctx context.Context, record store.Usage) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.options.WriteTimeout)
 	defer cancel()
 
 	if err := r.options.Store.RecordUsage(ctx, record); err != nil {
 		requestlog.Logger(ctx).ErrorContext(ctx, "usage record write failed", "key_id", record.KeyID)
-		return err
 	}
-
-	return nil
 }

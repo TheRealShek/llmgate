@@ -35,7 +35,6 @@ func TestRoutedChatFlow(t *testing.T) {
 
 			entered := make(chan string, 2)
 			allow := make(chan struct{})
-			admissions := make(chan store.Admission, 2)
 			finals := make(chan store.Usage, 2)
 
 			var targets []backend.Target
@@ -114,10 +113,10 @@ func TestRoutedChatFlow(t *testing.T) {
 				counter := quota.NewCounter(target, transport, 4096)
 				reservations := accountingReservations{settle: func(context.Context, quota.Reservation, int64) error { return nil }}
 				recorder := usage.NewRecorder(usage.Options{
-					Store: admissionUsage{
-						admit:        func(_ context.Context, record store.Admission) error { admissions <- record; return nil },
-						captureUsage: func(_ context.Context, record store.Usage) error { finals <- record; return nil },
-					}, Backend: name, WriteTimeout: time.Second, MaxBytes: 4096,
+					Store:        captureUsage(func(_ context.Context, record store.Usage) error { finals <- record; return nil }),
+					Backend:      name,
+					WriteTimeout: time.Second,
+					MaxBytes:     4096,
 				})
 				targets = append(targets, backend.Target{Name: name, URL: target})
 				backends = append(backends, Backend{
@@ -213,17 +212,6 @@ func TestRoutedChatFlow(t *testing.T) {
 			}
 
 			for range 2 {
-				record := <-admissions
-
-				want := int64(3)
-				if record.Backend == "b" {
-					want = 5
-				}
-
-				if record.PromptTokens != want || record.OutputTokens != 8 {
-					t.Fatal("counting or admission identity mismatch", record)
-				}
-
 				final := <-finals
 				if final.Status != store.UsageCompleted || final.PromptTokens == nil || *final.PromptTokens != map[string]int64{"a": 3, "b": 5}[final.Backend] {
 					t.Fatal("final usage identity mismatch", final)

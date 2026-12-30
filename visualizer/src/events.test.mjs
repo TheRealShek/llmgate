@@ -1,14 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { simulate } from './events.ts'
+import { simulate, labelInstances, describe } from './events.ts'
 import { messages, runLive } from './live.ts'
 
 test('reroute recounts without spending another request credit', () => {
-  const steps = simulate('GPU count failure', true)
+  const steps = simulate('Instance A count failure', true)
   const stages = steps.map((s) => s.stage)
   assert.deepEqual(
     steps.filter((s) => s.stage === 'select').map((s) => s.backend),
-    ['GPU', 'CPU'],
+    ['llama.cpp · A', 'llama.cpp · B'],
   )
   assert.deepEqual(
     stages.filter((s) =>
@@ -87,4 +87,94 @@ test('malformed handshake closes the subscription before sending a prompt', asyn
   )
   assert.equal(fetch.mock.callCount(), 1)
   assert.equal(canceled, true)
+})
+
+test('both response modes finish before releasing, logging and settling', () => {
+  for (const streaming of [true, false]) {
+    const stages = simulate('Normal request', streaming).map((e) => e.stage)
+    assert.deepEqual(stages.slice(stages.lastIndexOf('text') + 1), [
+      'result',
+      'release',
+      'log',
+      'settle',
+      'end',
+    ])
+    assert.equal(stages.indexOf('log'), stages.lastIndexOf('log'))
+  }
+})
+
+test('live instance labels survive a change in candidate order and keep the original target', () => {
+  const events = labelInstances(
+    ['gpu', 'cpu', 'aux', 'aux', 'cpu'].map((backend) => ({ stage: 'candidate', backend })),
+  )
+  assert.deepEqual(
+    events.map((e) => e.backend),
+    ['llama.cpp · A', 'llama.cpp · B', 'llama.cpp · C', 'llama.cpp · C', 'llama.cpp · B'],
+  )
+  assert.equal(events.at(-1).source, 'cpu')
+})
+
+function mockStreams(t, stages, reply) {
+  const frames = [{ stage: 'ready', detail: 'ticket' }, ...stages.map((stage) => ({ stage }))]
+  t.mock.method(globalThis, 'fetch', async (url, options) =>
+    url === '/v1/trace'
+      ? new Response(frames.map((e) => 'data: ' + JSON.stringify(e) + '\n\n').join(''), {
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      : reply(options.signal),
+  )
+}
+
+test('a lost trace does not turn a delivered reply into a chat error', async (t) => {
+  mockStreams(t, ['request'], () => Response.json({ choices: [{ message: { content: 'hello' } }] }))
+  const trace = []
+  await runLive({}, 'hi', false, new AbortController().signal, (e) => trace.push(e))
+  assert.deepEqual(trace.slice(-2), [{ stage: 'text', text: 'hello' }, { stage: 'trace_error' }])
+})
+
+test('a truncated reply preserves text and confirmed cleanup', async (t) => {
+  mockStreams(
+    t,
+    ['first', 'result', 'release', 'settle', 'end'],
+    () => new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'),
+  )
+  const trace = []
+  await runLive({}, 'hi', true, new AbortController().signal, (e) => trace.push(e.stage))
+  assert.deepEqual(trace, ['first', 'text', 'result', 'release', 'settle', 'error'])
+})
+
+test('stop while reading chat preserves partial text without reporting success', async (t) => {
+  const controller = new AbortController()
+  mockStreams(
+    t,
+    ['first', 'end'],
+    (signal) =>
+      new Response(
+        new ReadableStream({
+          start(stream) {
+            signal.addEventListener('abort', () => stream.error(signal.reason))
+            stream.enqueue(
+              new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'),
+            )
+          },
+        }),
+      ),
+  )
+  const trace = []
+  await assert.rejects(
+    runLive({}, 'hi', true, controller.signal, (e) => {
+      trace.push(e.stage)
+      if (e.stage === 'text') controller.abort()
+    }),
+    { name: 'AbortError' },
+  )
+  assert.deepEqual(trace, ['first', 'text'])
+})
+
+test('unknown usage retains the allowance without implying measured consumption', () => {
+  assert.equal(
+    describe({ stage: 'settle', value: 82, detail: 'retained' }),
+    '82 retained · usage unknown',
+  )
+  assert.equal(describe({ stage: 'settle', value: 24, extra: 58 }), '24 charged · 58 returned')
 })

@@ -1,6 +1,7 @@
 export type Step = {
   stage: string
   backend?: string
+  source?: string
   detail?: string
   value?: number
   extra?: number
@@ -8,7 +9,18 @@ export type Step = {
   text?: string
 }
 
-export const scenarios = ['Normal request', 'GPU count failure', 'Quota exhausted', 'Cached key']
+export const scenarios = ['Normal request', 'Instance A count failure', 'Quota exhausted', 'Cached key']
+
+// Assign stable instance labels in first-seen order, even when the two visible lanes change.
+export function labelInstances(steps: Step[]): Step[] {
+  const names = new Map<string, string>()
+  return steps.map((step) => {
+    const source = step.backend
+    if (!source) return step
+    if (!names.has(source)) names.set(source, 'llama.cpp · ' + String.fromCharCode(65 + names.size))
+    return { ...step, source, backend: names.get(source) }
+  })
+}
 
 export function simulate(scenario: string, streaming: boolean): Step[] {
   const steps: Step[] = []
@@ -22,19 +34,19 @@ export function simulate(scenario: string, streaming: boolean): Step[] {
   add('rate', { value: 60 })
   add('credit')
   add('attempt', { value: 1 })
-  add('candidate', { backend: 'GPU', value: 1 })
-  add('candidate', { backend: 'CPU', value: 2 })
-  add('select', { backend: 'GPU', value: 1 })
+  add('candidate', { backend: 'llama.cpp · A', value: 1 })
+  add('candidate', { backend: 'llama.cpp · B', value: 2 })
+  add('select', { backend: 'llama.cpp · A', value: 1 })
   add('wait', { value: 1, extra: 4 })
-  add('slot', { backend: 'GPU' })
+  add('slot', { backend: 'llama.cpp · A' })
   add('template')
-  let backend = 'GPU'
-  if (scenario === 'GPU count failure') {
+  let backend = 'llama.cpp · A'
+  if (scenario === 'Instance A count failure') {
     add('count_error')
     add('release', { backend })
     add('attempt', { value: 2, backend })
     add('candidate', { backend, detail: 'excluded', value: 0 })
-    backend = 'CPU'
+    backend = 'llama.cpp · B'
     add('candidate', { backend, value: 2 })
     add('select', { backend, value: 2 })
     add('wait', { value: 2, extra: 4 })
@@ -90,9 +102,13 @@ export function describe(e: Step) {
     release: backend + ' slot released',
     log: 'Usage saved to Postgres',
     log_error: 'Usage write failed',
-    settle: value + ' charged · ' + Math.max(0, extra) + ' returned',
+    settle:
+      detail === 'retained'
+        ? value + ' retained · usage unknown'
+        : value + ' charged · ' + Math.max(0, extra) + ' returned',
     settle_error: 'Settlement failed',
     end: 'Request complete',
+    trace_error: 'Reply received · trace incomplete',
     error: detail || 'Request failed',
   }
   return labels[stage] ?? stage

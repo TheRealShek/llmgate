@@ -4,7 +4,7 @@ import '@xyflow/react/dist/style.css'
 import './style.css'
 import { Icon } from './Art'
 import { Map } from './Map'
-import { scenarios, simulate, describe, type Step } from './events'
+import { scenarios, simulate, describe, labelInstances, type Step } from './events'
 import { runLive } from './live'
 
 function App() {
@@ -18,13 +18,26 @@ function App() {
   const [playing, setPlaying] = useState(false)
   const [index, setIndex] = useState(0)
   const [speed, setSpeed] = useState(1)
-  const [drawer, setDrawer] = useState(false)
+  const [drawer, setDrawer] = useState('')
   const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    if (!drawer) return
+    function dismiss(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !dialog.current?.open) setDrawer('')
+    }
+    window.addEventListener('keydown', dismiss)
+    return () => window.removeEventListener('keydown', dismiss)
+  }, [drawer])
   const request = useRef<AbortController | null>(null)
-  const steps = live ? trace : simulate(scenario, stream)
+  const steps = live ? labelInstances(trace) : simulate(scenario, stream)
   const pos = recording ? steps.length - 1 : Math.min(index, steps.length - 1)
   const shown = steps.slice(0, pos + 1)
   const event = shown.at(-1)
+  const traceRows = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (drawer === 'trace')
+      traceRows.current?.querySelector('.focused')?.scrollIntoView({ block: 'nearest' })
+  }, [drawer, pos])
   const fragments = steps.filter((s) => s.stage === 'text').length
   const reply = shown.map((s) => s.text).join('')
   const last = pos === steps.length - 1
@@ -34,7 +47,10 @@ function App() {
       setPlaying(false)
       return
     }
-    const id = setTimeout(() => setIndex(pos + 1), (event?.stage === 'text' ? 350 : 1050) / speed)
+    const id = setTimeout(
+      () => setIndex(pos + 1),
+      (event?.stage === 'text' ? 350 : 1050) / (speed * 0.8),
+    )
     return () => clearTimeout(id)
   }, [playing, pos, last, speed, event?.stage])
 
@@ -46,7 +62,7 @@ function App() {
   function reset() {
     seek(0)
     setTrace([])
-    setDrawer(false)
+    setDrawer('')
   }
   function play() {
     if (last) setIndex(0)
@@ -123,13 +139,15 @@ function App() {
           <Icon name={recording ? 'close' : 'send'} />
         </button>
       </div>
-      <div className="answer">
+      <div className={event?.stage === 'error' ? 'answer danger' : 'answer'}>
         {reply ||
           (event?.stage === 'error'
-            ? 'Request failed'
-            : shown.some((s) => s.stage === 'generate')
-              ? 'Generating…'
-              : 'Awaiting reply')}
+            ? event.detail || 'Request failed'
+            : event?.stage === 'end' || event?.stage === 'trace_error'
+              ? 'No text returned'
+              : shown.some((s) => s.stage === 'generate')
+                ? 'Generating…'
+                : 'Awaiting reply')}
       </div>
     </section>
   )
@@ -137,107 +155,108 @@ function App() {
     <main>
       <header>
         <div className="brand">
-          <svg width="36" height="36" viewBox="0 0 36 36">
-            <rect width="36" height="36" rx="10" fill="#192636" />
-            <path d="M9 24V12l9-5 9 5v12l-5 3V15l-4-2-4 2v12Z" fill="#ff7543" />
-          </svg>
-          llmgate
+          llmgate <span>/</span> {live ? 'Live trace' : 'Simulation'}
         </div>
-        <span className="subtitle">Request explorer</span>
-        <div className="modes">
-          {['Simulation', 'Live'].map((m, i) => (
-            <button
-              key={m}
-              disabled={recording}
-              className={live === !!i ? 'selected' : ''}
-              onClick={() => {
-                if (live === !!i) return
+        <div className="tools">
+          <div className="modes">
+            {['Simulation', 'Live'].map((m, i) => (
+              <button
+                key={m}
+                disabled={recording}
+                className={live === !!i ? 'selected' : ''}
+                onClick={() => {
+                  if (live === !!i) return
+                  reset()
+                  setLive(!!i)
+                  if (i && !connection.key) dialog.current?.showModal()
+                }}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+          {live ? (
+            <button className="control" disabled={recording} onClick={() => dialog.current?.showModal()}>
+              <Icon name="settings" />
+              Connection
+            </button>
+          ) : (
+            <select
+              aria-label="Scenario"
+              value={scenario}
+              onChange={(e) => {
+                setScenario(e.target.value)
                 reset()
-                setLive(!!i)
-                if (i && !connection.key) dialog.current?.showModal()
               }}
             >
-              {m}
-            </button>
-          ))}
-        </div>
-        {live ? (
-          <button className="control" disabled={recording} onClick={() => dialog.current?.showModal()}>
-            <Icon name="settings" />
-            Connection
-          </button>
-        ) : (
-          <select
-            aria-label="Scenario"
-            value={scenario}
-            onChange={(e) => {
-              setScenario(e.target.value)
-              reset()
+              {scenarios.map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+          )}
+          <button
+            className="control"
+            onClick={() => {
+              setPlaying(false)
+              setDrawer(drawer === 'trace' ? '' : 'trace')
             }}
           >
-            {scenarios.map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
-        )}
-        <button className="control" onClick={() => setDrawer(!drawer)}>
-          <Icon name="list" />
-          Trace
-        </button>
+            <Icon name="list" />
+            Trace
+          </button>
+        </div>
       </header>
       <div className="workspace">
         <Map
           steps={shown}
           live={live}
+          stream={stream}
           running={playing || recording}
           speed={recording ? 1 : speed}
           client={client}
-          inspect={(stage) => {
-            const i = steps.findLastIndex((s, j) => j <= pos && s.stage === stage)
-            if (i >= 0) seek(i)
-            else if (!live && stage) {
-              const next = steps.findIndex((s) => s.stage === stage)
-              if (next >= 0) seek(next)
-            }
-            setDrawer(true)
-          }}
+          inspected={drawer}
+          onInspect={setDrawer}
         />
-        {drawer && (
-          <aside>
+        {drawer === 'trace' && (
+          <aside className="trace">
             <div className="line">
               <strong>Request trace</strong>
-              <button aria-label="Close trace" onClick={() => setDrawer(false)}>
+              <button aria-label="Close trace" onClick={() => setDrawer('')}>
                 <Icon name="close" />
               </button>
             </div>
-            <small>{steps[0]?.stage === 'request' ? steps[0].detail : 'No request'}</small>
-            {steps.map((step, i) =>
-              step.stage === 'text' && steps[i + 1]?.stage === 'text' ? null : (
-                <button
-                  disabled={recording}
-                  key={i}
-                  className={
-                    pos === i || (step.stage === 'text' && event?.stage === 'text') ? 'focused' : ''
-                  }
-                  onClick={() => seek(i)}
-                >
-                  <small>
-                    {step.us != null
-                      ? (step.us / 1000).toFixed(1) + ' ms'
-                      : live
-                        ? 'Client'
-                        : String(i + 1).padStart(2, '0')}
-                  </small>
-                  <span>
-                    {step.stage === 'text'
-                      ? fragments === 1
-                        ? 'Reply received'
-                        : fragments + ' text fragments'
-                      : describe(step)}
-                  </span>
-                </button>
-              ),
-            )}
+            <small>
+              {live && steps[0]?.stage === 'request' ? steps[0].detail : live ? 'No request' : scenario}
+            </small>
+            <div ref={traceRows} className="traceRows">
+              {steps.map((step, i) =>
+                step.stage === 'text' && steps[i + 1]?.stage === 'text' ? null : (
+                  <button
+                    disabled={recording}
+                    key={i}
+                    className={
+                      pos === i || (step.stage === 'text' && event?.stage === 'text') ? 'focused' : ''
+                    }
+                    onClick={() => seek(i)}
+                  >
+                    <small>
+                      {step.us != null
+                        ? (step.us / 1000).toFixed(1) + ' ms'
+                        : live
+                          ? 'Client'
+                          : String(i + 1).padStart(2, '0')}
+                    </small>
+                    <span>
+                      {step.stage === 'text'
+                        ? fragments === 1
+                          ? 'Reply received'
+                          : fragments + ' text fragments'
+                        : describe(step)}
+                    </span>
+                  </button>
+                ),
+              )}
+            </div>
           </aside>
         )}
       </div>
@@ -266,16 +285,16 @@ function App() {
             <small>{recording ? '● LIVE' : pos + 1 + ' / ' + steps.length}</small>
           </div>
           <div className="ticks">
-            {steps.map((s, i) => (
-              <button
-                disabled={recording}
-                key={i}
-                title={describe(s)}
-                aria-label={'Step ' + (i + 1)}
-                className={i === pos ? 'now' : i < pos ? 'past' : ''}
-                onClick={() => seek(i)}
-              />
-            ))}
+            <input
+              aria-label="Scrub request"
+              disabled={recording || !steps.length}
+              type="range"
+              min={0}
+              max={Math.max(0, steps.length - 1)}
+              value={Math.max(0, pos)}
+              aria-valuetext={event ? describe(event) : 'No request'}
+              onChange={(e) => seek(Number(e.target.value))}
+            />
           </div>
         </div>
         <select

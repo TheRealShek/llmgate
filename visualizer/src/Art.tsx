@@ -1,4 +1,9 @@
 const glyphs = {
+  db: 'M4 6C4 1 20 1 20 6S4 11 4 6M4 6v12c0 5 16 5 16 0V6M4 12c0 5 16 5 16 0',
+  layers: 'm2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
+  pulse: 'M1 12h6l3-9 4 18 3-9h6',
+  cpu: 'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+
   key: 'M14 13a6 6 0 1 0-4-4L2 17v5h5v-3h3v-3z M17 7h.01',
   router: 'M4 12h5q3 0 3-3V7q0-3 3-3h6m-3-3 3 3-3 3M9 12q3 0 3 3v2q0 3 3 3h6m-3-3 3 3-3 3',
   check: 'm4 12 5 5L20 6',
@@ -34,80 +39,6 @@ export function Icon({ name, size = 20 }: { name: keyof typeof glyphs; size?: nu
       strokeLinejoin="round"
     >
       <path d={glyphs[name]} />
-    </svg>
-  )
-}
-
-export function Storage({ redis = false }) {
-  return (
-    <svg width="78" height="78" viewBox="0 0 80 80" aria-hidden="true">
-      {redis
-        ? [28, 15, 2].map((y) => (
-            <g key={y} transform={'translate(0 ' + y + ')'}>
-              <path d="M6 21 41 8 74 21v8L40 43 6 29Z" fill="#ae402d" />
-              <path d="M6 21 40 35v8L6 29Z" fill="#d95235" />
-              <path d="M6 21 40 7 74 21 40 35Z" fill="#ff7451" />
-              <path d="M23 21 39 15 56 21 40 27Z" fill="#fff1d7" />
-            </g>
-          ))
-        : [44, 28, 12].map((y) => (
-            <g key={y} transform={'translate(0 ' + y + ')'}>
-              <path d="M10 0v15a30 11 0 0 0 60 0V0" fill="#355994" />
-              <path d="M10 0v15q0 9 25 11V4" fill="#5381c5" />
-              <ellipse cx="40" rx="30" ry="11" fill="#91b9ef" stroke="#d6e8ff" strokeWidth="2" />
-              <circle cx="58" cy="14" r="2.3" fill="white" />
-            </g>
-          ))}
-    </svg>
-  )
-}
-
-export function Server({ busy, failed }: { busy: boolean; failed: boolean }) {
-  return (
-    <svg viewBox="0 0 186 116" width="180" aria-hidden="true" className="machine">
-      <path d="M5 91 64 66l119 17-62 32Z" fill="#ccd1d7" opacity=".6" />
-      {[40, 5].map((y) => (
-        <g key={y} transform={'translate(2 ' + y + ')'}>
-          <path d="M6 23 61 0l111 15-55 25Z" fill="#aebac9" />
-          <path d="M6 23 117 40v29L6 52Z" fill="#354357" />
-          <path d="m117 40 55-25v29l-55 25Z" fill="#202c3c" />
-          <path d="m12 29 74 11v18L12 47Z" fill="#192432" />
-          {Array.from({ length: 13 }, (_, j) => (
-            <path
-              key={j}
-              d={'M' + (16 + 5.4 * j) + ' ' + (32 + j * 0.8) + 'v12'}
-              stroke="#526176"
-              strokeWidth="2.5"
-            />
-          ))}
-          {Array.from({ length: 10 }, (_, j) => (
-            <path
-              key={j}
-              d={'M' + (124 + 4.5 * j) + ' ' + (42 - j * 2) + 'v18'}
-              stroke="#455369"
-              strokeWidth="2"
-            />
-          ))}
-          {[0, 1, 2].map((j) => (
-            <circle
-              key={j}
-              cx={94 + j * 7}
-              cy={48 + j}
-              r="2.3"
-              fill={failed ? '#ff775c' : busy ? '#ffc25c' : '#61edbd'}
-            />
-          ))}
-          <path d="M7 23 117 40l55-25" stroke="#e0e7ed" fill="none" />
-          {Array.from({ length: 7 }, (_, j) => (
-            <path
-              key={j}
-              d={'M' + (43 + 8 * j) + ' ' + (21 + 1.1 * j) + 'l24-10'}
-              stroke="#75869c"
-              strokeWidth="3"
-            />
-          ))}
-        </g>
-      ))}
     </svg>
   )
 }

@@ -1,48 +1,34 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ReactFlow, ViewportPortal, type Node, type Viewport } from '@xyflow/react'
+import { ReactFlow, ViewportPortal, type Viewport } from '@xyflow/react'
 import { gsap } from 'gsap'
-import { Icon, Storage, Server } from './Art'
-import type { Step } from './events'
+import { Icon } from './Art'
+import { describe, type Step } from './events'
 
 const width = 1800,
-  height = 770
-const budgetPath = 'V198Q1382 184 1368 184H829Q817 184 817 172V154'
+  height = 820
+const replyLane = 'V744H160V632'
 const paths = {
-  request: 'M280 410H397',
-  lookup: 'M480 335V294Q480 282 468 282H359Q347 282 347 270V181Q347 169 359 169H480V154',
-  rate: 'M563 410H623',
-  credit: 'M708 335V154',
-  attempt: 'M793 410H853',
-  health: 'M942 335V188Q942 176 954 176H1110V154',
-  log: 'M1000 700H338Q313 700 313 675V113Q313 91 335 91H360',
-  budget: 'M1382 306' + budgetPath,
-  settle: 'M1000 700H1073Q1086 700 1086 687V213Q1086 199 1072 199H849Q837 199 837 187V154',
+  request: 'M160 354V300H411V434H450',
+  lookup: 'M535 365V155',
+  rate: 'M620 434H680',
+  credit: 'M757 365V155',
+  attempt: 'M842 434H910',
+  health: 'M995 155V365',
+  budget: 'M871 568V180H811V155',
+  log: 'M599 568V532H650V180H590V155',
+  reply: 'M1768 744H160V632',
 }
-const branch = (i: number) => {
-  const y = i ? 514 : 306
+function branch(i: number) {
+  const y = i ? 550 : 318
   return {
-    select:
-      'M1031 410H1048Q1066 410 1066 ' +
-      (i ? 428 : 392) +
-      'V' +
-      (i ? 496 : 324) +
-      'Q1066 ' +
-      y +
-      ' 1084 ' +
-      y +
-      'H1120',
-    generate: 'M1348 ' + y + 'H1494',
-    reply:
-      'M1494 ' +
-      (y + 43) +
-      'H1465Q1445 ' +
-      (y + 43) +
-      ' 1445 ' +
-      (y + 63) +
-      'V680Q1445 700 1425 700H167Q147 700 147 680V561',
-    count: 'M1494 ' + y + 'H1382',
+    select: 'M1080 434H1115V' + y + 'H1150',
+    generate: 'M1366 ' + y + 'H1490',
+    count: i ? 'M1570 622V676H894V648' : 'M1526 390V436H1452V676H894V648',
+    reply: 'M1730 ' + y + 'H1768' + replyLane,
   }
 }
+
+type Inspection = { title: string; input: string; decision: string; output: string }
 
 function Packet({
   path,
@@ -57,44 +43,40 @@ function Packet({
   reverse: boolean
   speed: number
 }) {
-  const wire = useRef<SVGPathElement>(null)
-  const dot = useRef<SVGGElement>(null)
+  const pulses = useRef<SVGGElement>(null)
   useLayoutEffect(() => {
-    const line = wire.current!,
-      packet = dot.current!
-    const length = line.getTotalLength()
-    const pos = { t: running ? 0 : 0.54 }
-    function move() {
-      const point = line.getPointAtLength((reverse ? 1 - pos.t : pos.t) * length)
-      packet.setAttribute('transform', 'translate(' + point.x + ' ' + point.y + ')')
-    }
-    move()
+    const target = pulses.current!
     if (!running || matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const tween = gsap.to(pos, {
-      t: 1,
-      duration: 0.78 / speed,
-      ease: 'power1.inOut',
+    const tween = gsap.to(target.children, {
+      strokeDashoffset: reverse ? '+=100' : '-=100',
+      duration: 1.25 / speed,
+      ease: 'none',
       repeat: -1,
-      onUpdate: move,
     })
     return () => {
-      tween.kill()
+      tween.revert()
     }
-  }, [path, running, reverse, speed])
+  }, [running, reverse, speed, path])
 
   return (
-    <g stroke={color}>
-      <path d={path} ref={wire} strokeWidth="3.5" />
-      <g ref={dot}>
-        <circle r="15" fill={color} opacity=".18" />
-        <circle r="8" fill={color} stroke="white" strokeWidth="3" />
+    <g stroke={color} strokeLinecap="butt">
+      <path d={path} stroke="#10151b" strokeWidth="10" />
+      <path d={path} strokeWidth="4" opacity=".38" />
+      <g ref={pulses} strokeDasharray="9 91">
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <path
+            key={i}
+            pathLength="300"
+            d={path}
+            strokeWidth={2 + i * 0.85}
+            opacity={(i + 1) / 6}
+            strokeDashoffset={reverse ? i * 8 - 50 : -8 - i * 8}
+          />
+        ))}
       </g>
     </g>
   )
 }
-
-type View = { content: ReactNode }
-const nodeTypes = { part: ({ data }: { data: View }) => <>{data.content}</> }
 
 export function Map({
   steps,
@@ -102,21 +84,26 @@ export function Map({
   speed,
   live,
   client,
-  inspect,
+  stream,
+  inspected,
+  onInspect,
 }: {
   steps: Step[]
   running: boolean
   speed: number
   live: boolean
   client: ReactNode
-  inspect: (stage: string) => void
+  stream: boolean
+  inspected: string
+  onInspect: (id: string) => void
 }) {
+  const inspections: Record<string, Inspection> = {}
   const frame = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 })
   function fit() {
     const { clientWidth: w, clientHeight: h } = frame.current!
-    const zoom = Math.min(w / width, h / height)
-    setViewport({ zoom, x: (w - width * zoom) / 2, y: (h - height * zoom) / 2 })
+    const zoom = Math.min(w / width, Math.max(140, h - (w < 900 ? 194 : 166)) / height)
+    setViewport({ zoom, x: (w - width * zoom) / 2, y: (h - height * zoom) / 2 - 10 })
   }
   useLayoutEffect(() => {
     const observer = new ResizeObserver(fit)
@@ -147,385 +134,644 @@ export function Map({
   const candidates = attempt.filter((e) => e.stage === 'candidate')
   const names = live
     ? [...new Set(steps.filter((e) => e.stage === 'candidate').map((e) => e.backend!))]
-    : ['GPU', 'CPU']
+    : ['llama.cpp · A', 'llama.cpp · B']
+  // Keep the first server in its lane during failover, even when it was the third candidate.
   const visible = names.slice(0, 2)
-  if (selected && !visible.includes(selected)) visible[1] = selected
+  const excluded = here('attempt')?.backend
+  if (excluded && !visible.includes(excluded)) visible[1] = excluded
+  if (selected && !visible.includes(selected)) visible[excluded === visible[1] ? 0 : 1] = selected
   const active = visible.indexOf(selected ?? '')
-  const reply = ['first', 'text', 'result', 'end', 'error'].includes(stage)
-  const storage = [
-    'lookup',
-    'auth',
-    'credit',
-    'rate',
-    'budget',
-    'reserve',
-    'denied',
-    'log',
-    'settle',
-  ].includes(stage)
   const bad = ['error', 'denied', 'count_error', 'log_error', 'settle_error'].includes(stage)
-  const color = bad ? '#cd3945' : reply ? '#008876' : storage ? '#5268cd' : '#e75721'
+  const retry = stage === 'attempt' && current?.value === 2
+  const color = bad
+    ? 'var(--red)'
+    : retry
+      ? 'var(--amber)'
+      : ['text', 'first', 'candidate', 'result'].includes(stage)
+        ? 'var(--green)'
+        : ['credit', 'budget', 'reserve', 'settle'].includes(stage)
+          ? 'var(--amber)'
+          : ['lookup', 'auth', 'log'].includes(stage)
+            ? 'var(--lilac)'
+            : 'var(--cyan)'
   const part = branch(active)
   const wire: Record<string, string> = {
     ...paths,
     auth: last('cache') ? '' : paths.lookup,
+    candidate: paths.health,
     select: part.select,
     wait: part.select,
+    slot: part.select,
     template: part.generate,
     tokenize: part.generate,
     generate: part.generate,
-    slot: part.select,
     count_error: part.generate,
-    budget: part.count + budgetPath,
-    reserve: 'M1382 ' + (active === 1 ? 514 : 306) + budgetPath,
-    denied: 'M1382 ' + (active === 1 ? 514 : 306) + budgetPath,
+    budget: part.count,
+    reserve: paths.budget,
+    denied: paths.budget,
+    log_error: paths.log,
+    settle_error: paths.budget,
+    settle: paths.budget,
     first: part.reply,
     text: part.reply,
-    result: part.reply,
   }
-  const nodes: Node<View>[] = []
-  function add(id: string, x: number, y: number, w: number, content: ReactNode) {
-    nodes.push({
-      id,
-      position: { x, y },
-      type: 'part',
-      style: { width: w, pointerEvents: 'all' },
-      data: { content },
-    })
+  if (retry && excluded) wire.attempt = branch(visible.indexOf(excluded)).select
+  // Fixed positions share the wire viewport, so rapid trace updates never wait for node measurement.
+  const nodes: ReactNode[] = []
+  function add(id: string, x: number, y: number, width: number, content: ReactNode) {
+    nodes.push(
+      <div key={id} className="part nopan" style={{ left: x, top: y, width }}>
+        {content}
+      </div>,
+    )
   }
-  function box(id: string, x: number, y: number, w: number, stages: string[], content: ReactNode) {
-    const on =
-      stages.includes(stage) &&
-      (stage !== 'candidate' ||
-        id === 'router' ||
-        id === 'queue' + visible.indexOf(current?.backend ?? ''))
+  function box(
+    id: string,
+    x: number,
+    y: number,
+    w: number,
+    stages: string[],
+    content: ReactNode,
+    info: Inspection,
+  ) {
+    inspections[id] = info
+    const on = stages.includes(stage)
     add(
       id,
       x,
       y,
       w,
       <button
-        className={'unit ' + id + (on ? ' on' : '')}
-        style={on ? { borderColor: color, boxShadow: '0 0 0 5px ' + color + '1b' } : {}}
-        onClick={() =>
-          inspect(on ? stage : (steps.findLast((s) => stages.includes(s.stage))?.stage ?? stages[0]))
-        }
+        className={'unit ' + id + (on ? ' active' : '')}
+        style={on ? { borderColor: color, color } : {}}
+        aria-expanded={inspected === id}
+        onClick={() => onInspect(inspected === id ? '' : id)}
       >
         {content}
       </button>,
     )
   }
 
+  const reserve = here('reserve'),
+    settled = here('settle'),
+    budget = here('budget')
+  const total = reserve ? Number(reserve.value) + Number(reserve.extra) : 0
+  const charge = settled?.value ?? total
+  const cache = last('cache'),
+    lookup = last('lookup')
+  const interrupted = stage === 'error' || stage === 'trace_error'
+  const observing = !interrupted && !!here('generate') && !here('result')
+  const logged = here('log_error')
+    ? 'Write failed'
+    : here('log')
+      ? 'Usage saved'
+      : observing
+        ? 'No write yet'
+        : lookup
+          ? 'Key lookup'
+          : cache
+            ? 'Lookup skipped'
+            : 'Keys & usage'
+  const settlementLabel = settled?.detail === 'retained' ? ' retained' : ' charged'
+  const cost = settled
+    ? charge + settlementLabel
+    : here('settle_error')
+      ? 'Settlement failed'
+      : here('denied')
+        ? 'Quota denied'
+        : reserve
+          ? interrupted
+            ? 'Unconfirmed'
+            : total + ' held'
+          : last('credit')
+            ? '−1 request'
+            : 'Credits & tokens'
+  const choice = candidates
+    .map((c) => c.backend + ' · ' + (c.detail || c.value + ' assigned'))
+    .join(' / ')
+  const route = here('attempt')
+  const compare =
+    choice ||
+    (live
+      ? 'Waiting for candidates'
+      : route?.value === 2
+        ? 'Retry · check alternate'
+        : 'llama.cpp · A · 1 assigned / llama.cpp · B · 2 assigned')
+  const blocked = candidates
+    .filter((c) => c.detail)
+    .map((c) => c.backend + ' · ' + c.detail)
+    .join(', ')
+  const gate = last('auth')
+    ? cache
+      ? 'Cache hit'
+      : 'Verified'
+    : lookup
+      ? 'Checking key'
+      : 'Authenticate'
+  const count = budget ? budget.value + ' in + ' + budget.extra + ' max' : 'Input + output'
+  const accounting = here('result')?.detail
+  const skipped = !!here('denied')
+  const publicID = last('request')?.detail
+  const response =
+    stage === 'error'
+      ? current?.detail === 'Stopped'
+        ? 'Stopped'
+        : 'Request failed'
+      : stream
+        ? 'SSE stream'
+        : 'JSON response'
+  add('client', 24, 354, 272, client)
+  add('gateway', 1190, 798, 185, <div className="gateway">Go gateway</div>)
+  if (route) add('attempt', 1148, 214, 180, <small className="attempt">Attempt {route.value}</small>)
   add(
-    'gateway',
-    381,
-    239,
-    460,
-    <div className="gateway">
-      <span>G</span> Go gateway{' '}
-      <small>{last('attempt') ? 'Attempt ' + last('attempt')?.value : ''}</small>
-    </div>,
-  )
-  add(
-    'route',
-    393,
-    550,
-    620,
+    'endpoint',
+    172,
+    255,
+    277,
     <div className="endpoint">
-      <b>POST</b> /v1/chat/completions
+      <b>POST</b> /v1/chat/completions →
     </div>,
   )
   add(
     'return',
-    578,
-    679,
-    330,
-    <div className="return">
-      ← &nbsp;{' '}
-      {here('result')?.detail === 'completed'
-        ? 'Reply delivered'
-        : here('first')
-          ? 'Streaming'
-          : 'Response'}{' '}
-      {here('budget') && ' · ' + here('budget')?.value + ' in'}
-    </div>,
-  )
-  add('client', 12, 259, 268, client)
-  box(
-    'storage',
-    360,
-    28,
-    240,
-    ['lookup', 'log', 'log_error'],
-    <>
-      <Storage />
-      <div>
-        <strong>Postgres</strong>
-        <small>{last('log') ? 'Usage saved' : last('lookup') ? 'Key lookup' : 'Keys & usage'}</small>
-      </div>
-    </>,
-  )
-  const reserve = here('reserve'),
-    settled = here('settle')
-  if (reserve) {
-    const total = Number(reserve.value) + Number(reserve.extra)
-    const charge = settled?.value ?? total
-    add(
-      'meter',
-      735,
-      536,
-      304,
-      <div className="meter">
-        <small>
-          {charge} / {total} tokens · {settled ? 'charged' : 'held'}
-        </small>
-        <div>
-          <i style={{ width: Math.min(100, (charge / total) * 100) + '%' }} />
-        </div>
-      </div>,
-    )
-  }
-  box(
-    'redis',
-    637,
-    28,
-    296,
-    ['rate', 'credit', 'budget', 'reserve', 'denied', 'settle', 'settle_error'],
-    <>
-      <Storage redis />
-      <div>
-        <strong>Redis</strong>
-        <small>
-          {settled
-            ? settled.value + ' charged'
-            : here('denied')
-              ? 'Quota exceeded'
-              : reserve
-                ? Number(reserve.value) + Number(reserve.extra) + ' reserved'
-                : last('credit')
-                  ? '−1 request'
-                  : 'Credits & tokens'}
-        </small>
-      </div>
-    </>,
+    403,
+    696,
+    250,
+    <div className={'return' + (stage === 'error' ? ' danger' : '')}>← {response}</div>,
   )
   add(
-    'health',
-    996,
-    28,
-    253,
-    <div className="unit health">
-      <svg width="81" height="50" viewBox="0 0 81 50">
-        <path
-          d="M1 27h17l8-14 10 30L47 4l9 23h24"
-          fill="none"
-          stroke="#169381"
-          strokeWidth="3"
-          strokeLinejoin="round"
-        />
-      </svg>
-      <div>
-        <strong>Health</strong>
-        <small>Probes & circuits</small>
-      </div>
+    'cache-label',
+    463,
+    278,
+    144,
+    <div className="wire-label">
+      {cache ? 'Cache hit' : last('auth') ? 'Limits cached' : 'Key cache'}
     </div>,
   )
+  add('limit-label', 686, 278, 142, <div className="wire-label amber">Pass limits ↑</div>)
+  box(
+    'observer account',
+    680,
+    704,
+    250,
+    ['first', 'text', 'result'],
+    <>
+      <strong>{stream ? 'SSE' : 'JSON'} observer</strong>
+      <small>{skipped ? 'Skipped' : accounting || (observing ? 'Observing' : 'In memory')}</small>
+    </>,
+    {
+      title: stream ? 'SSE observer' : 'JSON observer',
+      input: skipped
+        ? 'No generation'
+        : stream
+          ? 'SSE data forwarded to the client'
+          : 'JSON response forwarded to the client',
+      decision: stream ? 'Track first data and usage in memory' : 'Read usage from the completed body',
+      output: skipped ? 'Skipped before generation' : 'No database writes while forwarding',
+    },
+  )
+  box(
+    'infra',
+    428,
+    43,
+    214,
+    ['lookup', 'log', 'log_error'],
+    <>
+      <Icon name="db" size={29} />
+      <div>
+        <strong>
+          <span>01</span>Postgres
+        </strong>
+        <small>{logged}</small>
+      </div>
+    </>,
+    {
+      title: 'Postgres',
+      input: cache ? 'Cache hit · skip key lookup' : 'Key ID and limits → gateway cache',
+      decision: 'Write usage once after slot release',
+      output: observing ? 'No write during generation' : logged,
+    },
+  )
+  box(
+    'redis infra',
+    664,
+    43,
+    214,
+    ['credit', 'reserve', 'settle', 'settle_error', 'denied'],
+    <>
+      <Icon name="layers" size={29} />
+      <div>
+        <strong>
+          <span>02</span>Redis
+        </strong>
+        <small>{cost}</small>
+      </div>
+    </>,
+    {
+      title: 'Redis',
+      input: 'The gateway supplies the cached key ID, requests/min and daily token limit',
+      decision: reserve
+        ? total + ' tokens reserved'
+        : 'Apply the limits in Redis, without reading Postgres',
+      output: settled ? describe(settled) : cost,
+    },
+  )
+  box(
+    'health infra',
+    900,
+    43,
+    230,
+    ['candidate'],
+    <>
+      <Icon name="pulse" size={32} />
+      <div>
+        <strong>
+          <span>03</span>Health
+        </strong>
+        <small>{blocked ? 'Filtered targets' : 'Probes & circuits'}</small>
+      </div>
+    </>,
+    {
+      title: 'Eligibility',
+      input: 'Health probes + circuit state',
+      decision: 'Skip unhealthy, excluded, open or full servers',
+      output: blocked || (candidates.length ? candidates.length + ' eligible' : 'Checked at selection'),
+    },
+  )
+
   box(
     'auth',
-    397,
-    335,
-    166,
+    450,
+    365,
+    170,
     ['request', 'cache', 'auth'],
     <>
-      <Icon name="key" size={32} />
+      <Icon name="key" size={29} />
       <strong>API key</strong>
-      <small>{last('cache') ? 'Cache hit' : last('auth') ? 'Verified' : 'Authenticate'}</small>
+      <small>{gate}</small>
     </>,
+    {
+      title: 'Authentication',
+      input: 'Bearer key → hash',
+      decision: cache
+        ? 'Cache hit · skip Postgres'
+        : lookup
+          ? 'Cache miss · query Postgres'
+          : 'Check cache, then Postgres on a miss',
+      output: last('auth') ? 'Cache key ID and both limits' : 'Only active keys pass',
+    },
   )
   box(
     'limits',
-    623,
-    335,
-    170,
-    ['rate', 'credit', 'attempt'],
+    680,
+    365,
+    162,
+    ['rate', 'credit'],
     <>
-      <Icon name="shield" size={34} />
+      <Icon name="shield" size={30} />
       <strong>Admission</strong>
-      <small>{last('attempt') ? 'Chat valid' : last('credit') ? 'Credit spent' : 'Rate & format'}</small>
+      <small>{route ? 'Chat valid' : last('credit') ? 'Credit spent' : 'Rate & format'}</small>
     </>,
+    {
+      title: 'Admission',
+      input: last('credit') ? 'One Redis credit spent' : 'Spend one Redis credit first',
+      decision: 'Then validate JSON, stream and output cap. Invalid chats still spend the credit.',
+      output: route ? 'Valid chat · ' + (stream ? 'stream' : 'JSON') : 'Pass valid requests to routing',
+    },
   )
   box(
     'router',
-    853,
-    335,
-    178,
-    ['candidate', 'select'],
+    910,
+    365,
+    170,
+    ['attempt', 'candidate', 'select'],
     <>
-      <Icon name="router" size={32} />
+      <Icon name="router" size={30} />
       <strong>Router</strong>
       <small>{selected || 'Least loaded'}</small>
     </>,
+    {
+      title: 'Backend selection',
+      input: compare,
+      decision: 'Fewest active + waiting · rotate ties',
+      output: selected
+        ? 'Selected ' + selected
+        : route?.backend
+          ? 'Retry without ' + route.backend
+          : 'Choose one eligible server',
+    },
   )
-  for (let i = 0; i < visible.length; i++) {
-    const y = i ? 514 : 306,
-      name = visible[i],
-      chosen = active === i
+  box(
+    'account',
+    450,
+    568,
+    170,
+    ['log', 'log_error'],
+    <>
+      <strong>Usage</strong>
+      <small>
+        {here('log_error')
+          ? 'Write failed'
+          : here('log')
+            ? 'Recorded'
+            : observing
+              ? 'In memory'
+              : skipped
+                ? 'Skipped'
+                : accounting || 'Per attempt'}
+      </small>
+    </>,
+    {
+      title: 'Usage record',
+      input: skipped
+        ? 'No generation'
+        : route?.value === 2
+          ? 'Public ID unchanged · usage ID ' + (publicID ?? 'request_id') + ':attempt-2'
+          : publicID
+            ? 'Request ID · ' + publicID
+            : 'Awaiting request ID',
+      decision: skipped
+        ? 'Quota denied before observation'
+        : 'Finish attempt → free slot → one best-effort Postgres write',
+      output: skipped
+        ? 'No usage row'
+        : here('log_error')
+          ? 'Write failed · still settle Redis'
+          : here('log')
+            ? 'Row saved → settle Redis'
+            : 'Settle Redis even if the write fails',
+    },
+  )
+  box(
+    'budget account',
+    680,
+    568,
+    250,
+    ['budget', 'reserve', 'denied', 'settle', 'settle_error'],
+    <>
+      <strong>Token budget</strong>
+      <small>
+        {here('settle_error') || (interrupted && reserve && !settled)
+          ? cost
+          : reserve
+            ? charge + ' / ' + total + (settled ? settlementLabel : ' held')
+            : count}
+      </small>
+      {reserve && (!interrupted || settled) && !here('settle_error') && (
+        <div className="meter">
+          <i style={{ width: Math.min(100, (charge / total) * 100) + '%' }} />
+        </div>
+      )}
+    </>,
+    {
+      title: 'Token budget',
+      input: count,
+      decision: reserve
+        ? reserve.extra + ' output tokens allowed'
+        : 'Fit output to the remaining daily allowance',
+      output: budget
+        ? here('denied')
+          ? 'No output available · stop'
+          : reserve
+            ? cost
+            : 'Checking Redis'
+        : 'Reserve before generation',
+    },
+  )
+
+  function lastSource(name: string) {
+    return steps.findLast((s) => s.backend === name)?.source ?? name
+  }
+  for (const [i, name] of visible.entries()) {
+    const y = i ? 550 : 318,
+      chosen = active === i,
+      letter = name.split(' · ').at(-1)
+    const metadata = 'GPU / CPU'
     const c = candidates.find((s) => s.backend === name)
-    const failed = c?.detail || (chosen && here('count_error') ? 'unavailable' : '')
-    const slot = chosen && here('slot') && !here('release')
-    const wait = chosen && here('wait') && !here('slot') && !here('release')
-    const assigned = c?.value ?? (live ? undefined : i + 1)
+    const failed =
+      c?.detail || (name === excluded ? 'excluded' : chosen && here('count_error') ? 'unavailable' : '')
+    const unknown = interrupted && chosen && !here('release')
+    const slot = !unknown && chosen && here('slot') && !here('release')
+    const wait = !unknown && chosen && here('wait') && !here('slot') && !here('release')
+    const freed = chosen && here('release')
+    const assigned = c?.value ?? (live || name === excluded ? undefined : i + 1)
     const waiting = wait ? Number(here('wait')?.value) : !live && i && !(chosen && here('slot')) ? 1 : 0
     const status =
       failed ||
+      (unknown && 'Unknown') ||
       (slot
-        ? 'Your slot'
+        ? 'Yours'
         : wait
           ? '#' + waiting
-          : chosen && here('release')
+          : freed
             ? 'Released'
             : assigned === undefined
               ? '—'
               : assigned + ' assigned')
     const working = slot && here('generate') && !here('result')
+    const state =
+      failed ||
+      (unknown && 'Unknown') ||
+      (working ? 'Generating' : slot ? 'Active' : live ? (c ? 'Eligible' : '') : 'Online')
+    const op =
+      slot && !here('generate') && !failed
+        ? here('tokenize')
+          ? '/tokenize'
+          : here('template')
+            ? '/apply-template'
+            : 'Ready'
+        : state
     box(
-      'queue' + i,
-      1120,
-      y - 64,
-      228,
-      chosen ? ['select', 'wait', 'slot', 'release'] : ['candidate'],
+      'queue' + letter + ' queue',
+      1150,
+      y - 72,
+      216,
+      chosen ? ['select', 'wait', 'slot', 'release'] : [],
       <>
         <div className="line">
-          <strong>Queue {i ? 'B' : 'A'}</strong>
+          <strong>Queue {letter}</strong>
           <small>{status}</small>
         </div>
         <div className="slots">
-          {live && !wait && <small>{assigned === undefined ? '—' : assigned + ' at pick'}</small>}
-          {Array.from(
-            { length: live && !wait ? 0 : Math.min(8, (chosen && here('wait')?.extra) || 4) },
-            (_, j) => (
-              <i
-                key={j}
-                className={wait && j === waiting - 1 ? 'mine' : j < waiting ? 'occupied' : ''}
-              />
-            ),
-          )}
-          <Icon name="arrow" size={16} />
-          <b
-            className={
-              slot
-                ? 'mine'
-                : (wait || !live) && !failed && !(chosen && here('release'))
-                  ? 'occupied'
-                  : ''
-            }
-          />
+          <div>
+            <small>Wait</small>
+            <div className="cells">
+              {live && !wait ? (
+                <small>—</small>
+              ) : (
+                Array.from({ length: Math.min(6, (chosen && here('wait')?.extra) || 4) }, (_, j) => (
+                  <i
+                    key={j}
+                    className={
+                      wait && j === Math.min(5, waiting - 1) ? 'mine' : j < waiting ? 'occupied' : ''
+                    }
+                  />
+                ))
+              )}
+            </div>
+          </div>
+          <Icon name="arrow" size={17} />
+          <div>
+            <small>Slot</small>
+            <b className={slot ? 'mine' : (wait || !live) && !failed && !freed ? 'occupied' : ''} />
+          </div>
         </div>
       </>,
+      {
+        title: 'Queue ' + letter,
+        input: assigned === undefined ? 'Assigned requests' : assigned + ' assigned at selection',
+        decision: 'First in, first out → recheck eligibility',
+        output: status,
+      },
     )
     box(
-      'host' + i,
-      1494,
-      y - 92,
-      290,
+      'host' + letter + ' host',
+      1490,
+      y - 72,
+      240,
       chosen ? ['template', 'tokenize', 'count_error', 'generate', 'first', 'text', 'result'] : [],
       <>
         <div className="line">
-          <strong>{name || (names.length ? '—' : 'Server ' + (i ? 'B' : 'A'))}</strong>
-          <small className={failed ? 'danger' : ''}>
-            {failed ||
-              (working ? 'Generating' : slot ? 'Active' : live ? (c ? 'Eligible' : '') : 'Online')}
-          </small>
+          <Icon name="cpu" size={26} />
+          <strong>{name}</strong>
         </div>
-        <Server busy={!!working} failed={!!failed} />
-        <small>
-          {slot && !here('generate') && here('tokenize')
-            ? '/tokenize'
-            : slot && !here('generate') && here('template')
-              ? '/apply-template'
-              : 'llama.cpp'}
-        </small>
+        <div className="line">
+          <small title={live ? lastSource(name) : metadata}>{metadata}</small>
+          <small className={failed ? 'danger' : unknown ? '' : 'ok'}>{op}</small>
+        </div>
       </>,
+      {
+        title: name,
+        input: metadata + ' · chat messages',
+        decision: 'Apply template → tokenize → await quota',
+        output:
+          failed ||
+          (chosen && accounting ? accounting : working ? response : 'Generate on this same server'),
+      },
     )
   }
 
+  const detail = inspections[inspected]
+  // A retry can evict a server from the two visible lanes. Never retarget its inspector.
+  const evicted = inspected !== '' && inspected !== 'trace' && !detail
+  useLayoutEffect(() => {
+    if (evicted) onInspect('')
+  }, [evicted, onInspect])
   return (
-    <div ref={frame} className="map">
-      <ReactFlow
-        nodes={nodes}
-        nodeTypes={nodeTypes}
-        viewport={viewport}
-        onViewportChange={setViewport}
-        minZoom={0.15}
-        maxZoom={2.5}
-        nodesDraggable={false}
-        nodesConnectable={false}
-        elementsSelectable={false}
-        zoomOnDoubleClick={false}
-        deleteKeyCode={null}
-      >
-        <ViewportPortal>
-          <svg className="wires" width={width} height={height} fill="none">
-            <rect
-              x="348"
-              y="212"
-              width="1060"
-              height="408"
-              rx="30"
-              fill="#ecf0f5"
-              fillOpacity=".91"
-              stroke="#b8c4d0"
-              strokeWidth="1.5"
-              strokeDasharray="7 5"
-            />
-            <g stroke="#a6b3c2" strokeWidth="2.2">
-              {Object.entries(paths).map(([key, d]) => (
-                <path
-                  key={key}
-                  d={d}
-                  strokeDasharray={['health', 'log', 'settle'].includes(key) ? '6 6' : undefined}
-                />
-              ))}
-              {visible.map((_, i) => (
-                <g key={i}>
-                  <path d={branch(i).select} />
-                  <path d={branch(i).generate} />
-                  <path stroke="#69a99f" d={branch(i).reply} />
-                </g>
-              ))}
-            </g>
-            {wire[stage] && (
-              <Packet
-                path={wire[stage]}
-                color={color}
-                running={running}
-                speed={speed}
-                reverse={['auth', 'reserve', 'denied', 'count_error'].includes(stage)}
+    <>
+      <div ref={frame} className="map">
+        <ReactFlow
+          viewport={viewport}
+          onViewportChange={setViewport}
+          minZoom={0.15}
+          maxZoom={2.5}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          elementsSelectable={false}
+          zoomOnDoubleClick={false}
+          deleteKeyCode={null}
+        >
+          <ViewportPortal>
+            <svg className="wires" width={width} height={height} fill="none">
+              <rect
+                x="365"
+                y="200"
+                width="1040"
+                height="608"
+                rx="3"
+                fill="#10151b"
+                stroke="#46515d"
+                strokeWidth="1"
               />
-            )}
-            <g fill="#8795a9">
-              {[374, 604, 832].map((x) => (
-                <path key={x} d={'M' + x + ' 403l10 7-10 7z'} />
-              ))}
-              {visible.map((_, i) => (
-                <path key={i} d={i ? 'M1468 507l10 7-10 7z' : 'M1468 299l10 7-10 7z'} />
-              ))}
-            </g>
-            <path d="M142 592l5-10 5 10z M430 693l-12 7 12 7z M1310 693l-12 7 12 7z" fill="#008876" />
-          </svg>
-        </ViewportPortal>
-      </ReactFlow>
-      <div className="zoom">
-        <button aria-label="Zoom out" onClick={() => zoomBy(0.8)}>
-          <Icon name="minus" />
-        </button>
-        <button aria-label="Fit map" onClick={fit}>
-          <Icon name="fit" />
-        </button>
-        <button aria-label="Zoom in" onClick={() => zoomBy(1.25)}>
-          <Icon name="plus" />
-        </button>
+              <path
+                d="M351 200h28m-14-14v28M1391 200h28m-14-14v28M351 808h28m-14-14v28M1391 808h28m-14-14v28"
+                stroke="#8290a0"
+              />
+              <g stroke="#657280" strokeWidth="1.2" strokeDasharray="4 5">
+                <path d="M535 648V680H733V704" />
+                <path d="M805 648V704" />
+                <path d="M620 608H680" />
+              </g>
+              <g strokeWidth="1.6">
+                {Object.entries(paths)
+                  .filter(([id]) => id !== 'log' && id !== 'budget')
+                  .map(([key, d]) => (
+                    <path
+                      key={key}
+                      d={d}
+                      stroke={
+                        key === 'reply'
+                          ? '#459b80'
+                          : ['request', 'rate', 'attempt'].includes(key)
+                            ? '#548cca'
+                            : '#726795'
+                      }
+                      strokeDasharray={['health', 'lookup', 'credit'].includes(key) ? '6 6' : undefined}
+                    />
+                  ))}
+                {visible.map((_, i) => (
+                  <g key={i}>
+                    <path d={branch(i).select} stroke="#548cca" />
+                    <path d={branch(i).generate} stroke="#548cca" />
+                    <path d={branch(i).reply} stroke="#459b80" />
+                  </g>
+                ))}
+              </g>
+              {wire[stage] && (
+                <Packet
+                  path={wire[stage]}
+                  color={color}
+                  running={running}
+                  speed={speed}
+                  reverse={retry || ['auth', 'denied', 'count_error'].includes(stage)}
+                />
+              )}
+              <g fill="var(--cyan)">
+                {[431, 661, 891].map((x) => (
+                  <path key={x} d={'M' + x + ' 427l12 7-12 7z'} />
+                ))}
+                {visible.map((_, i) => (
+                  <path key={i} d={i ? 'M1467 543l12 7-12 7z' : 'M1467 311l12 7-12 7z'} />
+                ))}
+              </g>
+              <path
+                d="M152 657l8-14 8 14z M384 736l-14 8 14 8z M972 736l-14 8 14 8z M1320 736l-14 8 14 8z"
+                fill="var(--green)"
+              />
+            </svg>
+            {nodes}
+          </ViewportPortal>
+        </ReactFlow>
+        <div className="zoom">
+          <button aria-label="Zoom out" onClick={() => zoomBy(0.8)}>
+            <Icon name="minus" />
+          </button>
+          <button aria-label="Fit map" onClick={fit}>
+            <Icon name="fit" />
+          </button>
+          <button aria-label="Zoom in" onClick={() => zoomBy(1.25)}>
+            <Icon name="plus" />
+          </button>
+        </div>
       </div>
-    </div>
+      {detail && (
+        <aside className="inspector" aria-label="Component inspector">
+          <div className="line">
+            <strong>{detail.title}</strong>
+            <button aria-label="Close inspector" onClick={() => onInspect('')}>
+              <Icon name="close" />
+            </button>
+          </div>
+          <dl>
+            {[detail.input, detail.decision, detail.output].map((value, i) => (
+              <div key={i}>
+                <dt>{['Input', 'Check', 'Output'][i]}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </aside>
+      )}
+    </>
   )
 }

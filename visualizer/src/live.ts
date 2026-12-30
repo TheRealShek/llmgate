@@ -88,8 +88,10 @@ export async function runLive(
     else pending.push(step)
   }
 
+  let finished = false
   async function trace() {
     for await (const data of events) {
+      if (finished || signal.aborted) return
       const step: Step = JSON.parse(data)
       if (step.stage === 'end') return
       if (step.stage === 'attempt') {
@@ -107,6 +109,7 @@ export async function runLive(
   }
 
   async function chat() {
+    signal.throwIfAborted()
     const response = await post(ticket)
     if (!response.ok) {
       const error = await response.json().catch(() => null)
@@ -126,14 +129,35 @@ export async function runLive(
   }
 
   // A diagnostic disconnect cannot cancel the user's model call.
-  const [traceError, error] = await Promise.all([
-    trace().then(
-      () => '',
-      () => 'Trace interrupted',
-    ),
-    chat(),
-  ])
-  pending.forEach(emit)
-  tail.forEach(emit)
-  emit(error || traceError ? { stage: 'error', detail: error || traceError } : { stage: 'end' })
+  const traced = trace().then(
+    () => true,
+    () => {
+      if (finished) return false
+      // No first-data event can arrive after a disconnect. Keep showing live text.
+      first = true
+      pending.splice(0).forEach(emit)
+      return false
+    },
+  )
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  let complete = false
+  let error
+  try {
+    error = await chat()
+    // Allow delayed accounting events, but never let a silent trace strand the UI.
+    complete = await Promise.race([
+      traced,
+      new Promise<false>((resolve) => {
+        timeout = setTimeout(() => resolve(false), 5000)
+      }),
+    ])
+    signal.throwIfAborted()
+  } finally {
+    finished = true
+    clearTimeout(timeout)
+    pending.forEach(emit)
+    tail.forEach(emit)
+  }
+  if (error) emit({ stage: 'error', detail: error })
+  else emit({ stage: complete ? 'end' : 'trace_error' })
 }

@@ -15,105 +15,17 @@ import (
 	"time"
 
 	"github.com/therealshek/llmgate/internal/auth"
-	"github.com/therealshek/llmgate/internal/quota"
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/store"
 )
 
 type usageFunc func(context.Context, store.Usage) error
 
-func (usageFunc) RecordAdmission(context.Context, store.Admission, context.CancelFunc) error {
-	return nil
-}
-
 func (f usageFunc) RecordUsage(ctx context.Context, record store.Usage) error { return f(ctx, record) }
-
-type admissionStore struct {
-	usageFunc
-	admit func(context.Context, store.Admission) error
-}
-
-func (s admissionStore) RecordAdmission(ctx context.Context, record store.Admission, _ context.CancelFunc) error {
-	return s.admit(ctx, record)
-}
-
-// TestAdmissionDeadline checks failed, expired, and canceled admission cannot return an inference writer.
-func TestAdmissionDeadline(t *testing.T) {
-	for _, scenario := range []string{"failure", "deadline", "late success", "canceled", "canceled success"} {
-		t.Run(scenario, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				calls := 0
-				var active *store.Admission
-				reservation := quota.Reservation{ID: "pending", KeyID: 11, PromptTokens: 3, OutputTokens: 7}
-				recorder := NewRecorder(Options{
-					Store: admissionStore{
-						usageFunc: func(ctx context.Context, record store.Usage) error {
-							if active == nil || record.RequestID != active.RequestID || !record.Valid() {
-								t.Fatal("unexpected final usage", record)
-							}
-							if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {
-								t.Error("cleanup requires a live bounded context")
-							}
-							if quota.Charge(reservation, record) != 0 {
-								t.Error("delivery before permit release would consume the reservation")
-							}
-
-							active = nil
-							return nil
-						},
-						admit: func(ctx context.Context, record store.Admission) error {
-							calls++
-
-							if _, ok := ctx.Deadline(); !ok || record.KeyID != 11 || record.Model == nil {
-								t.Error("admission lost deadline or identity")
-							}
-
-							if scenario != "failure" {
-								<-ctx.Done()
-							}
-
-							if scenario == "late success" || scenario == "canceled success" {
-								active = &record
-								return nil
-							}
-
-							return errors.New("private-database-diagnostics")
-						},
-					}, Backend: "primary", WriteTimeout: time.Second, MaxBytes: 1024,
-				})
-				a := auth.NewAuthenticator(keyLookup{}, auth.Options{
-					LookupTimeout: time.Second, CacheTTL: time.Minute, CacheCapacity: 8,
-				})
-				handler := a.Protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if strings.HasPrefix(scenario, "canceled") {
-						ctx, cancel := context.WithCancel(r.Context())
-						cancel()
-
-						r = r.WithContext(ctx)
-					}
-
-					observation, err := recorder.Observe(w, r, Request{Model: "model", Reservation: reservation})
-					if !errors.Is(err, ErrUnavailable) || observation != nil {
-						t.Error("failed admission returned an inference writer", err)
-					}
-				}))
-				handler.ServeHTTP(httptest.NewRecorder(), inferenceRequest())
-
-				if active != nil {
-					t.Error("admission still active after Observe returned")
-				}
-				if calls != 1 {
-					t.Fatal("admission was skipped or retried", calls)
-				}
-			})
-		})
-	}
-}
 
 type keyLookup struct{}
 
 func (keyLookup) LookupKey(context.Context, string) (store.Key, error) { return store.Key{ID: 11}, nil }
-func (keyLookup) RevokeKey(context.Context, int64) error               { return nil }
 
 func authenticated(recorder *Recorder, next http.Handler, streaming bool) http.Handler {
 	a := auth.NewAuthenticator(keyLookup{}, auth.Options{

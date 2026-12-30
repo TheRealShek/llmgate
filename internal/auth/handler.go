@@ -17,10 +17,9 @@ import (
 	"github.com/therealshek/llmgate/internal/store"
 )
 
-// KeyStore resolves active identities and persists revocation without retaining secrets.
+// KeyStore resolves active identities without retaining secrets.
 type KeyStore interface {
 	LookupKey(context.Context, string) (store.Key, error)
-	RevokeKey(context.Context, int64) error
 }
 
 // Options bounds database lookups and the successful-identity cache. All values must be positive.
@@ -30,19 +29,15 @@ type Options struct {
 	CacheCapacity int
 }
 
-// Authenticator owns key lookup, revocation, and active requests for one gateway process.
+// Authenticator owns key lookup and caching for one gateway process.
 type Authenticator struct {
 	keys          KeyStore
 	lookupTimeout time.Duration
 	cacheTTL      time.Duration
 	cacheCapacity int
-	// mu coordinates lookup admission with revocation publication. It never covers
-	// database operations, inference handlers, or cancellation callbacks.
-	mu         sync.Mutex
-	generation uint64
-	active     map[int64]map[*activeRequest]struct{}
-	cache      map[[sha256.Size]byte]*list.Element
-	cacheOrder list.List
+	mu            sync.Mutex
+	cache         map[[sha256.Size]byte]*list.Element
+	cacheOrder    list.List
 }
 
 // NewAuthenticator uses keys and the positive limits supplied by startup.
@@ -52,7 +47,6 @@ func NewAuthenticator(keys KeyStore, options Options) *Authenticator {
 		lookupTimeout: options.LookupTimeout,
 		cacheTTL:      options.CacheTTL,
 		cacheCapacity: options.CacheCapacity,
-		active:        make(map[int64]map[*activeRequest]struct{}),
 		cache:         make(map[[sha256.Size]byte]*list.Element),
 	}
 }
@@ -76,7 +70,7 @@ func Identity(ctx context.Context) (store.Key, bool) {
 	return key, ok
 }
 
-// ServeHTTP authenticates one bearer token and forwards a revocable request.
+// ServeHTTP authenticates one bearer token and forwards the request.
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
@@ -97,31 +91,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The matched route supplies client cancellation. Revocation can also cancel
-	// this request; its database deadline ends before the request enters next.
-	requestCtx, cancelRequest := context.WithCancelCause(r.Context())
-	defer cancelRequest(nil)
-
-	request := &activeRequest{cancel: func() { cancelRequest(store.ErrKeyNotFound) }}
-
-	lookupCtx, cancel := context.WithTimeout(requestCtx, h.auth.lookupTimeout)
-	defer cancel()
-
-	key, err := h.auth.lookupAndRegister(lookupCtx, parts[1], request)
+	lookupCtx, cancel := context.WithTimeout(r.Context(), h.auth.lookupTimeout)
+	key, err := h.auth.lookup(lookupCtx, parts[1])
 	lookupErr := lookupCtx.Err()
 
 	cancel()
 
-	if err == nil {
-		defer h.auth.remove(key.ID, request)
-	}
-
 	if r.Context().Err() != nil {
-		return
-	}
-
-	if requestCtx.Err() != nil {
-		writeUnauthorized(w)
 		return
 	}
 
@@ -137,24 +113,39 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metrics.Authenticate(requestCtx, key.ID)
+	metrics.Authenticate(r.Context(), key.ID)
 
 	// WithContext adds identity while retaining request logging and client cancellation.
 	// Pass the original writer to the protected handler so streaming can still flush.
-	r = r.WithContext(context.WithValue(requestCtx, identityKey{}, key))
+	r = r.WithContext(context.WithValue(r.Context(), identityKey{}, key))
 	h.next.ServeHTTP(w, r)
 }
 
-// Revoked distinguishes a local key revocation from a closed client connection.
-func Revoked(ctx context.Context) bool {
-	return errors.Is(context.Cause(ctx), store.ErrKeyNotFound)
-}
+func (a *Authenticator) lookup(ctx context.Context, secret string) (store.Key, error) {
+	hash := sha256.Sum256([]byte(secret))
+	lookupStarted := time.Now()
 
-// WriteRevocation challenges a still-connected client before final headers.
-func WriteRevocation(ctx context.Context, w http.ResponseWriter) {
-	if Revoked(ctx) {
-		writeUnauthorized(w)
+	a.mu.Lock()
+	key, cached := a.cachedKey(hash, lookupStarted)
+	a.mu.Unlock()
+	if cached {
+		return key, nil
 	}
+
+	key, err := a.keys.LookupKey(ctx, secret)
+	if err != nil {
+		return store.Key{}, err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return store.Key{}, err
+	}
+
+	a.mu.Lock()
+	a.cacheKey(hash, key, lookupStarted.Add(a.cacheTTL), time.Now())
+	a.mu.Unlock()
+
+	return key, nil
 }
 
 func writeUnauthorized(w http.ResponseWriter) {

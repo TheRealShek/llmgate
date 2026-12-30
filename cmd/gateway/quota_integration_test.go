@@ -182,9 +182,6 @@ func TestDailyQuotaFlow(t *testing.T) {
 			expected := int64(20) + tt.grace/5
 			if tt.refund {
 				expected = 7
-				if tt.dbDown {
-					expected = 15
-				}
 			}
 
 			deadline := time.Now().Add(2 * time.Second)
@@ -207,9 +204,6 @@ func TestDailyQuotaFlow(t *testing.T) {
 				}
 
 				wantFields := int64(2)
-				if tt.dbDown {
-					wantFields = 3
-				}
 
 				if fields == wantFields && rows == 1 {
 					break
@@ -310,7 +304,7 @@ func quotaTestGateway(t *testing.T, address string, grace int64) (*httptest.Serv
 			NonStreaming: proxy.NewNonStreamingHandler(target, transport, time.Second),
 			Streaming:    proxy.NewStreamingHandler(target, transport, time.Second),
 			Quota:        tokenQuota,
-			Usage:        usage.NewRecorder(usage.Options{Store: directUsageStore{store.NewUsageStore(pool)}, Backend: "primary", WriteTimeout: time.Second, MaxBytes: 1024})}},
+			Usage:        usage.NewRecorder(usage.Options{Store: store.NewUsageStore(pool), Backend: "primary", WriteTimeout: time.Second, MaxBytes: 1024})}},
 		Health: testBackendHealth{},
 
 		Metrics: m,

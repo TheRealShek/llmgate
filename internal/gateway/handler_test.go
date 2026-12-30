@@ -281,10 +281,6 @@ func authenticatedClient(server *httptest.Server) *http.Client {
 	return &client
 }
 
-func (testKeyLookup) RevokeKey(context.Context, int64) error {
-	return store.ErrDatabaseUnavailable
-}
-
 type routeBuckets func(context.Context, int64, int64) (ratelimit.Decision, error)
 
 func (f routeBuckets) Take(ctx context.Context, id, limit int64) (ratelimit.Decision, error) {

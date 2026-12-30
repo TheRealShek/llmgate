@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/therealshek/llmgate/internal/accounting"
-	"github.com/therealshek/llmgate/internal/admin"
 	"github.com/therealshek/llmgate/internal/auth"
 	"github.com/therealshek/llmgate/internal/backend"
 	"github.com/therealshek/llmgate/internal/gateway"
@@ -63,7 +61,7 @@ func run(ctx context.Context) error {
 	redisClient, err := ratelimit.OpenClient(ctx, cfg.redis.url, ratelimit.ClientLimits{
 		MaxConns:       cfg.redis.maxConnections,
 		ConnectTimeout: cfg.redis.connectTimeout,
-		CommandTimeout: max(cfg.rateLimit.checkTimeout, cfg.quota.redisTimeout, cfg.accounting.writeTimeout),
+		CommandTimeout: max(cfg.rateLimit.checkTimeout, cfg.quota.redisTimeout),
 	})
 	if err != nil {
 		return fmt.Errorf("initialize request limiting: %w", err)
@@ -75,36 +73,6 @@ func run(ctx context.Context) error {
 
 	usageStore := store.NewUsageStore(pool)
 
-	accountingQueue, err := accounting.Open(ctx, redisClient, usageStore, accounting.Options{
-		Namespace:     "llmgate:accounting:v1",
-		MaxPending:    cfg.accounting.maxPendingAttempts,
-		BatchSize:     cfg.accounting.batchSize,
-		FlushInterval: cfg.accounting.flushInterval,
-		Timeout:       cfg.accounting.writeTimeout,
-		LeaseTimeout:  cfg.accounting.ownershipLeaseTimeout,
-		MaxAOFBytes:   cfg.accounting.maxAOFBytes,
-		Retention:     cfg.accounting.retentionPeriod,
-		PruneInterval: cfg.accounting.pruneInterval,
-	})
-	if err != nil {
-		return fmt.Errorf("initialize durable accounting: %w", err)
-	}
-
-	// Keep delivery running through HTTP drain; join it before closing either pool.
-	accountingCtx, stopAccounting := context.WithCancel(context.Background())
-
-	accountingDone := make(chan struct{})
-	go func() {
-		defer close(accountingDone)
-
-		accountingQueue.Run(accountingCtx)
-	}()
-
-	defer func() {
-		stopAccounting()
-		<-accountingDone
-	}()
-
 	// DefaultTransport is declared as the http.RoundTripper interface.
 	// Assert its underlying type is *http.Transport and clone it so custom
 	// timeouts and idle connection cleanup do not mutate the process-wide transport.
@@ -115,8 +83,8 @@ func run(ctx context.Context) error {
 	transport.ResponseHeaderTimeout = cfg.inference.responseHeaderTimeout
 	defer transport.CloseIdleConnections()
 
-	// Each backend gets its own queue, counter, proxies, and accounting identity.
-	// Redis quota state and durable accounting storage remain shared across targets.
+	// Each backend gets its own queue, counter, proxies, and usage recorder identity.
+	// Redis quota state and Postgres usage storage remain shared across targets.
 	targets := make([]backend.Target, 0, len(cfg.inference.targets))
 	backends := make([]gateway.Backend, 0, len(cfg.inference.targets))
 
@@ -134,7 +102,7 @@ func run(ctx context.Context) error {
 			CountTimeout: cfg.quota.promptCountTimeout, RedisTimeout: cfg.quota.redisTimeout, GracePercent: cfg.quota.gracePercent,
 		})
 		recorder := usage.NewRecorder(usage.Options{
-			Store: accountingQueue, Backend: target.name, WriteTimeout: cfg.accounting.writeTimeout, MaxBytes: cfg.accounting.observationMaxBytes,
+			Store: usageStore, Backend: target.name, WriteTimeout: cfg.usage.writeTimeout, MaxBytes: cfg.usage.observationMaxBytes,
 		})
 		targets = append(targets, backend.Target{Name: target.name, URL: target.url})
 		admissions[target.name] = admission
@@ -186,7 +154,7 @@ func run(ctx context.Context) error {
 			StreamErrorTimeout: cfg.inference.streamIdleTimeout,
 		},
 	})
-	observedRoutes := gatewayMetrics.Observe(accountingQueue.Protect(routes))
+	observedRoutes := gatewayMetrics.Observe(routes)
 	loggedRoutes := requestlog.NewHandler(observedRoutes, slog.Default())
 
 	// Bound request reads and idle connections without limiting response streams.
@@ -199,28 +167,6 @@ func run(ctx context.Context) error {
 	}
 
 	servers := []namedServer{{name: "gateway", server: server}}
-
-	if cfg.admin.enabled {
-		adminRoutes := admin.NewHandler(admin.HandlerOptions{
-			Keys:          keys,
-			Revoker:       authentication,
-			Token:         cfg.admin.token,
-			MaxBodyBytes:  cfg.admin.maxRequestBodyBytes,
-			CreateTimeout: cfg.admin.createTimeout,
-			RevokeTimeout: cfg.admin.revokeTimeout,
-		})
-		loggedAdminRoutes := requestlog.NewHandler(adminRoutes, slog.Default())
-		adminServer := &http.Server{
-			Addr:              cfg.admin.address,
-			Handler:           loggedAdminRoutes,
-			ReadTimeout:       cfg.server.readTimeout,
-			ReadHeaderTimeout: cfg.server.readHeaderTimeout,
-			IdleTimeout:       cfg.server.idleTimeout,
-			// Bound admin uploads, storage operations, and response delivery.
-			WriteTimeout: cfg.server.readTimeout + max(cfg.admin.createTimeout, cfg.admin.revokeTimeout),
-		}
-		servers = append(servers, namedServer{name: "admin", server: adminServer})
-	}
 
 	bound, err := listenServers(servers)
 	if err != nil {

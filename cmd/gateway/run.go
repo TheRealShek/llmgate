@@ -24,6 +24,7 @@ import (
 
 // run owns the command or server lifetime, including shutdown of shared dependencies.
 func run(ctx context.Context) error {
+	// Run key creation without starting listeners or background workers.
 	if len(os.Args) > 1 {
 		if os.Args[1] != "key-create" {
 			return fmt.Errorf("unsupported command: use key-create or start without arguments")
@@ -32,15 +33,16 @@ func run(ctx context.Context) error {
 		return createKey(ctx, os.Args[2:], os.Stdout, os.Getenv)
 	}
 
+	// Validate all settings before opening connections.
 	cfg, err := loadConfig(os.Getenv)
 	if err != nil {
 		return fmt.Errorf("load gateway config: %w", err)
 	}
 
-	// Startup owns the pool. Its deferred close runs after HTTP draining completes.
+	// Use Postgres for key lookups and best-effort usage writes.
 	pool, err := store.OpenPool(ctx, cfg.postgres.url, store.PoolLimits{
 		MaxConns:       cfg.postgres.maxConnections,
-		ConnectTimeout: cfg.postgres.connectTimeout,
+		ConnectTimeout: postgresConnectTimeout,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize gateway database: %w", err)
@@ -49,17 +51,17 @@ func run(ctx context.Context) error {
 
 	keys := store.NewKeyStore(pool)
 	authentication := auth.NewAuthenticator(keys, auth.Options{
-		LookupTimeout: cfg.auth.keyStoreTimeout,
-		CacheTTL:      cfg.auth.cacheTTL,
-		CacheCapacity: cfg.auth.cacheCapacity,
+		LookupTimeout: keyStoreTimeout,
+		CacheTTL:      cfg.authCacheTTL,
+		CacheCapacity: authCacheCapacity,
 	})
 
-	// Startup owns this pool too. Closing it after HTTP draining lets admitted
+	// Keep both pools open through shutdown so admitted
 	// requests finish without losing shared dependencies during shutdown.
 	redisClient, err := ratelimit.OpenClient(ctx, cfg.redis.url, ratelimit.ClientLimits{
-		MaxConns:       cfg.redis.maxConnections,
-		ConnectTimeout: cfg.redis.connectTimeout,
-		CommandTimeout: max(cfg.rateLimit.checkTimeout, cfg.quota.redisTimeout),
+		MaxConns:       redisMaxConnections,
+		ConnectTimeout: redisConnectTimeout,
+		CommandTimeout: cfg.redis.commandTimeout,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize request limiting: %w", err)
@@ -67,7 +69,7 @@ func run(ctx context.Context) error {
 	defer redisClient.Close()
 
 	buckets := ratelimit.NewRedisStore(redisClient)
-	requestLimits := ratelimit.NewLimiter(buckets, cfg.rateLimit.checkTimeout)
+	requestLimits := ratelimit.NewLimiter(buckets, cfg.redis.commandTimeout)
 
 	usageStore := store.NewUsageStore(pool)
 
@@ -109,9 +111,9 @@ func run(ctx context.Context) error {
 
 	// Public requests pass through logging and metrics before routing.
 	gatewayMetrics := metrics.New(metrics.Options{
-		KeyCapacity:   cfg.metrics.keyLabelCapacity,
-		MaxScrapes:    cfg.metrics.maxConcurrentScrapes,
-		ScrapeTimeout: cfg.metrics.scrapeTimeout,
+		KeyCapacity:   cfg.metricsKeyCapacity,
+		MaxScrapes:    maxConcurrentScrapes,
+		ScrapeTimeout: metricsScrapeTimeout,
 		Backends:      admissions,
 	})
 
@@ -141,19 +143,20 @@ func run(ctx context.Context) error {
 	server := &http.Server{
 		Addr:              cfg.server.address,
 		Handler:           loggedRoutes,
-		ReadTimeout:       cfg.server.readTimeout,
-		ReadHeaderTimeout: cfg.server.readHeaderTimeout,
-		IdleTimeout:       cfg.server.idleTimeout,
+		ReadTimeout:       readTimeout,
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 
 	servers := []namedServer{{name: "gateway", server: server}}
 
+	// Bind the listener before handing its lifetime to the shutdown loop.
 	bound, err := listenServers(servers)
 	if err != nil {
 		return err
 	}
 
-	return runServers(ctx, bound, cfg.server.shutdownTimeout, cfg.server.shutdownCleanupTimeout)
+	return runServers(ctx, bound, cfg.server.shutdownTimeout, shutdownCleanupTimeout)
 }
 
 // startWorker returns a stop function that waits for the worker to exit.
@@ -173,10 +176,11 @@ func startWorker(run func(context.Context)) func() {
 	}
 }
 
+// newBackendTransport clones the default transport so gateway deadlines stay local.
 func newBackendTransport(cfg inferenceConfig) *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{Timeout: cfg.connectTimeout}).DialContext
-	transport.TLSHandshakeTimeout = cfg.connectTimeout
+	transport.DialContext = (&net.Dialer{Timeout: upstreamConnectTimeout}).DialContext
+	transport.TLSHandshakeTimeout = upstreamConnectTimeout
 	transport.ResponseHeaderTimeout = cfg.responseHeaderTimeout
 
 	return transport
@@ -190,6 +194,7 @@ func buildBackend(
 	reservations *quota.RedisStore,
 	usageStore *store.UsageStore,
 ) (gateway.Backend, error) {
+	// Each backend owns its own queue and slot limit.
 	admission, err := queue.New(queue.Options{
 		Slots:       target.slots,
 		Capacity:    target.queueCapacity,
@@ -199,18 +204,20 @@ func buildBackend(
 		return gateway.Backend{}, fmt.Errorf("initialize backend %s admission: %w", target.name, err)
 	}
 
-	counter := quota.NewCounter(target.url, transport, cfg.quota.maxCountResponseBytes)
+	// Count on the selected backend and reserve against the shared Redis budget.
+	counter := quota.NewCounter(target.url, transport, maxCountResponseBytes)
 	tokenQuota := quota.NewLimiter(counter, reservations, quota.Options{
 		CountTimeout: cfg.quota.promptCountTimeout,
-		RedisTimeout: cfg.quota.redisTimeout,
+		RedisTimeout: cfg.redis.commandTimeout,
 		GracePercent: cfg.quota.gracePercent,
 	})
 
+	// Tag each attempt with the same backend that receives the prompt.
 	recorder := usage.NewRecorder(usage.Options{
 		Store:        usageStore,
 		Backend:      target.name,
-		WriteTimeout: cfg.usage.writeTimeout,
-		MaxBytes:     cfg.usage.observationMaxBytes,
+		WriteTimeout: cfg.usageWriteTimeout,
+		MaxBytes:     usageObservationBytes,
 	})
 
 	return gateway.Backend{

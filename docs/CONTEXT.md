@@ -36,6 +36,6 @@ Clients share one or more local `llama.cpp` backends through `llmgate`. The gate
 
 **Response commitment** is the point where status headers or streamed body bytes have started leaving for the client. After commitment, a failed stream cannot retry on another backend and must terminate with an error event or aborted connection.
 
-**Graceful drain** stops accepting new requests on shutdown and waits up to `GATEWAY_SHUTDOWN_TIMEOUT` for active requests to finish before forcing cancellation and running the bounded cleanup window (`GATEWAY_SHUTDOWN_CLEANUP_TIMEOUT`).
+**Graceful drain** stops accepting new requests on shutdown and waits up to `GATEWAY_SHUTDOWN_TIMEOUT` for active requests to finish before forcing cancellation and running a three-second cleanup window.
 
 **Body-free scoring** evaluates saved `manifest.json` and `results.jsonl` artifacts offline (`cmd/eval score`) with zero network or model calls, separating artifact integrity, generator validity, and acceptance verdicts.

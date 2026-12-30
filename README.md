@@ -72,7 +72,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 ```
 
 Stop without removing Postgres/Redis volumes: `docker compose --env-file deploy/.env -f deploy/docker-compose.yml down`.
-For config defaults, see [ARCHITECTURE.md](docs/ARCHITECTURE.md#6-configuration).
+When upgrading, compare your overrides with the [configuration reference](docs/ARCHITECTURE.md#6-configuration). Removed settings are ignored. `GATEWAY_QUOTA_REDIS_TIMEOUT` now covers request credits and daily quotas.
 
 ## Eval and tests
 

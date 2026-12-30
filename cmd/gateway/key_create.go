@@ -15,6 +15,7 @@ import (
 // createKey provisions a local key through the same store used by authentication.
 // It writes the secret once after insertion succeeds; diagnostics never contain it.
 func createKey(ctx context.Context, args []string, output io.Writer, getenv func(string) string) error {
+	// Handle help and invalid input without touching the database.
 	flags := flag.NewFlagSet("key-create", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 
@@ -45,11 +46,7 @@ func createKey(ctx context.Context, args []string, output io.Writer, getenv func
 		return fmt.Errorf("validate key-create options: %w", store.ErrInvalidKeyOptions)
 	}
 
-	timeout, err := loadKeyStoreTimeout(getenv)
-	if err != nil {
-		return fmt.Errorf("load key-create config: %w", err)
-	}
-
+	// Open only the Postgres pool needed for this command.
 	cfg, err := loadPostgresConfig(getenv)
 	if err != nil {
 		return fmt.Errorf("load key-create config: %w", err)
@@ -57,14 +54,14 @@ func createKey(ctx context.Context, args []string, output io.Writer, getenv func
 
 	pool, err := store.OpenPool(ctx, cfg.url, store.PoolLimits{
 		MaxConns:       cfg.maxConnections,
-		ConnectTimeout: cfg.connectTimeout,
+		ConnectTimeout: postgresConnectTimeout,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize key-create database: %w", err)
 	}
 	defer pool.Close()
 
-	operationCtx, cancel := context.WithTimeout(ctx, timeout)
+	operationCtx, cancel := context.WithTimeout(ctx, keyStoreTimeout)
 	defer cancel()
 
 	key, secret, err := store.NewKeyStore(pool).CreateKey(operationCtx, params)
@@ -74,6 +71,7 @@ func createKey(ctx context.Context, args []string, output io.Writer, getenv func
 		return fmt.Errorf("create local API key: %w", &keyCreateError{cause: err})
 	}
 
+	// Return the secret once, after the insert succeeds.
 	result := struct {
 		ID             int64  `json:"id"`
 		Name           string `json:"name"`

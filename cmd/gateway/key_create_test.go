@@ -101,8 +101,7 @@ func TestCreateKeyCanceled(t *testing.T) {
 		}
 
 		switch k {
-		case "GATEWAY_DATABASE_MAX_CONNS", "GATEWAY_DATABASE_CONNECT_TIMEOUT",
-			"GATEWAY_AUTH_LOOKUP_TIMEOUT":
+		case "GATEWAY_DATABASE_MAX_CONNS":
 			return ""
 		default:
 			t.Errorf("key-create read unrelated setting %s", k)

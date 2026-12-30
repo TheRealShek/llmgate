@@ -30,17 +30,17 @@ func TestQuotaConfiguration(t *testing.T) {
 		})
 	}
 
-	for _, name := range []string{"GATEWAY_QUOTA_COUNT_TIMEOUT", "GATEWAY_QUOTA_REDIS_TIMEOUT", "GATEWAY_QUOTA_COUNT_MAX_BYTES"} {
-		for _, value := range []string{"0", "-1", "invalid"} {
-			if _, err := loadQuotaConfig(func(key string) string {
-				if key == name {
-					return value
-				}
+	const name = "GATEWAY_QUOTA_COUNT_TIMEOUT"
 
-				return ""
-			}); err == nil {
-				t.Fatal("invalid quota bound accepted", name, value)
+	for _, value := range []string{"0", "-1", "invalid"} {
+		if _, err := loadQuotaConfig(func(key string) string {
+			if key == name {
+				return value
 			}
+
+			return ""
+		}); err == nil {
+			t.Fatal("invalid quota bound accepted", name, value)
 		}
 	}
 }

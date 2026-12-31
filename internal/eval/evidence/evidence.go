@@ -51,6 +51,7 @@ const (
 type Config struct {
 	RunID            string
 	MetricsURL       string
+	BackendNames     []string
 	SlotsURLs        []string
 	Interval         time.Duration
 	PollTimeout      time.Duration
@@ -73,11 +74,19 @@ type Sample struct {
 
 // MetricsSnapshot holds only bounded numeric gateway counters and gauges from Prometheus text.
 type MetricsSnapshot struct {
-	ActiveStreams    *float64           `json:"active_streams,omitempty"`
-	QueueDepth       *float64           `json:"queue_depth,omitempty"`
-	RequestsTotal    *float64           `json:"requests_total,omitempty"`
-	RequestsByStatus map[string]float64 `json:"requests_by_status,omitempty"`
-	RejectedTotal    *float64           `json:"rejected_total,omitempty"`
+	Backends         map[string]BackendSnapshot `json:"backends,omitempty"`
+	ActiveStreams    *float64                   `json:"active_streams,omitempty"`
+	QueueDepth       *float64                   `json:"queue_depth,omitempty"`
+	RequestsTotal    *float64                   `json:"requests_total,omitempty"`
+	RequestsByStatus map[string]float64         `json:"requests_by_status,omitempty"`
+	RejectedTotal    *float64                   `json:"rejected_total,omitempty"`
+}
+
+// BackendSnapshot records gauges for explicitly selected names. Missing samples stay absent.
+type BackendSnapshot struct {
+	Healthy       *float64 `json:"healthy,omitempty"`
+	ActiveStreams *float64 `json:"active_streams,omitempty"`
+	QueueDepth    *float64 `json:"queue_depth,omitempty"`
 }
 
 // SlotsSnapshot holds compact slot occupancy counts extracted from llama.cpp /slots.
@@ -88,9 +97,10 @@ type SlotsSnapshot struct {
 }
 
 type target struct {
-	rawURL string
-	source string
-	kind   string
+	backendNames []string
+	rawURL       string
+	source       string
+	kind         string
 }
 
 // NormalizeAndValidate applies defaults and validates URLs and bounds without mutating external inputs.
@@ -195,7 +205,7 @@ func Start(ctx context.Context, t0 time.Time, cfg Config) (*Sampler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: metrics_url: %w", ErrInvalidConfig, err)
 		}
-		targets = append(targets, target{rawURL: cfg.MetricsURL, source: src, kind: KindMetrics})
+		targets = append(targets, target{rawURL: cfg.MetricsURL, source: src, kind: KindMetrics, backendNames: cfg.BackendNames})
 	}
 	for i, raw := range cfg.SlotsURLs {
 		src, err := parseAndSanitizeURL(raw)
@@ -407,7 +417,7 @@ func pollTarget(ctx context.Context, client *http.Client, t0 time.Time, runID st
 	// Parse only bounded numeric fields for the target kind.
 	switch tgt.kind {
 	case KindMetrics:
-		snapshot, err := parsePrometheusMetrics(data)
+		snapshot, err := parsePrometheusMetrics(data, tgt.backendNames...)
 		if err != nil {
 			sample.Status = StatusParseError
 			sample.ErrorKind = StatusParseError
@@ -473,7 +483,7 @@ func parseAndSanitizeURL(raw string) (string, error) {
 }
 
 // parsePrometheusMetrics extracts only bounded numeric gateway gauges and counters without storing raw text or key IDs.
-func parsePrometheusMetrics(data []byte) (MetricsSnapshot, error) {
+func parsePrometheusMetrics(data []byte, backendNames ...string) (MetricsSnapshot, error) {
 	var snap MetricsSnapshot
 	sawSupported := false
 
@@ -494,22 +504,42 @@ func parsePrometheusMetrics(data []byte) (MetricsSnapshot, error) {
 
 		// Aggregate supported series without storing individual key labels.
 		switch name {
-		case "gateway_active_streams":
+		case "gateway_active_streams", "gateway_queue_depth", "gateway_backend_healthy":
 			val, err := parseFiniteFloat(valStr)
 			if err != nil {
 				return MetricsSnapshot{}, err
 			}
-			if err := addFloat(&snap.ActiveStreams, val); err != nil {
-				return MetricsSnapshot{}, err
+
+			if name == "gateway_active_streams" {
+				err = addFloat(&snap.ActiveStreams, val)
+			} else if name == "gateway_queue_depth" {
+				err = addFloat(&snap.QueueDepth, val)
 			}
-			sawSupported = true
-		case "gateway_queue_depth":
-			val, err := parseFiniteFloat(valStr)
 			if err != nil {
 				return MetricsSnapshot{}, err
 			}
-			if err := addFloat(&snap.QueueDepth, val); err != nil {
-				return MetricsSnapshot{}, err
+
+			// Gateway gauges carry exactly one fixed backend label.
+			for _, backend := range backendNames {
+				if labels != `backend="`+backend+`"` {
+					continue
+				}
+
+				if snap.Backends == nil {
+					snap.Backends = make(map[string]BackendSnapshot)
+				}
+
+				gauges := snap.Backends[backend]
+				switch name {
+				case "gateway_active_streams":
+					gauges.ActiveStreams = &val
+				case "gateway_queue_depth":
+					gauges.QueueDepth = &val
+				case "gateway_backend_healthy":
+					gauges.Healthy = &val
+				}
+				snap.Backends[backend] = gauges
+				break
 			}
 			sawSupported = true
 		case "gateway_requests_total":

@@ -3,6 +3,7 @@ package runner_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -31,20 +32,32 @@ func writeSSEOK(w http.ResponseWriter) {
 
 func TestRunWarmupAPIKeyAndScoreRoundTrip(t *testing.T) {
 	const secretKey = "lg_super_secret_do_not_persist"
+	const warmupKey = "lg_warmup_secret"
 	var order []string
 	var mu sync.Mutex
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer "+secretKey {
-			http.Error(w, "bad auth", http.StatusUnauthorized)
-			return
-		}
 		var body struct {
 			Messages []struct {
 				Content string `json:"content"`
 			} `json:"messages"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Messages) == 0 {
+			t.Error("missing request message")
+			return
+		}
+
+		want := secretKey
+		if body.Messages[0].Content == "warmup" {
+			want = warmupKey
+		}
+
+		if r.Header.Get("Authorization") != "Bearer "+want {
+			t.Error("wrong caller credential")
+			http.Error(w, "bad auth", http.StatusUnauthorized)
+			return
+		}
+
 		mu.Lock()
 		order = append(order, body.Messages[0].Content)
 		mu.Unlock()
@@ -61,19 +74,33 @@ func TestRunWarmupAPIKeyAndScoreRoundTrip(t *testing.T) {
 		DrainTimeoutMS:     500,
 		MaxStartDelayMS:    50,
 		Intervals:          []schema.Interval{{ID: "i1", StartMS: 0, EndMS: 50}},
-		Callers:            map[string]schema.CallerSLO{"dev": {TTFTDeadlineMS: 500, E2EDeadlineMS: 500}},
+		Callers: map[string]schema.CallerSLO{
+			"dev":       {TTFTDeadlineMS: 500, E2EDeadlineMS: 500},
+			"assistant": {E2EDeadlineMS: 500},
+		},
 		Warmup: []schema.WarmupRequest{
-			{ID: "w1", Caller: "dev", Payload: json.RawMessage(`{"model":"m","stream":true,"messages":[{"role":"user","content":"warmup"}]}`)},
+			{ID: "w1", Caller: "assistant", Payload: json.RawMessage(`{"model":"m","stream":true,"messages":[{"role":"user","content":"warmup"}]}`)},
 		},
 		Requests: []schema.ScheduledRequest{
 			{ID: "r1", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Payload: json.RawMessage(`{"model":"m","stream":true,"messages":[{"role":"user","content":"measured"}]}`)},
 		},
 	}
 
+	for _, keys := range []map[string]string{
+		{"dev": secretKey},
+		{"dev": secretKey, "other": warmupKey},
+		{"dev": secretKey, "assistant": secretKey},
+	} {
+		cfg := runner.RunConfig{TargetURL: srv.URL, CallerKeys: keys, MaxWorkers: 1}
+		if _, err := runner.Run(t.Context(), sched, testSHA("d"), cfg); !errors.Is(err, runner.ErrInvalidConfig) {
+			t.Fatalf("expected caller credential error, got %v", err)
+		}
+	}
+
 	outDir := t.TempDir()
 	res, err := runner.Run(context.Background(), sched, testSHA("d"), runner.RunConfig{
 		TargetURL:  srv.URL,
-		APIKey:     secretKey,
+		CallerKeys: map[string]string{"dev": secretKey, "assistant": warmupKey},
 		MaxWorkers: 2,
 		OutputDir:  outDir,
 	})
@@ -92,7 +119,7 @@ func TestRunWarmupAPIKeyAndScoreRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		if strings.Contains(string(data), secretKey) {
+		if strings.Contains(string(data), secretKey) || strings.Contains(string(data), warmupKey) {
 			t.Fatalf("%s leaked API key", name)
 		}
 	}

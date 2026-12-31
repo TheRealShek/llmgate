@@ -48,6 +48,7 @@ var startEvidence = evidence.Start
 type RunConfig struct {
 	TargetURL        string
 	APIKey           string
+	CallerKeys       map[string]string
 	TraceToken       string
 	ConnectionPolicy string
 	MaxWorkers       int
@@ -64,6 +65,7 @@ type RunConfig struct {
 	Limits           parse.Limits
 	OutputDir        string
 	MetricsURL       string
+	EvidenceBackends []string
 	SlotsURLs        []string
 	EvidenceInterval time.Duration
 
@@ -145,6 +147,23 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	if err := schedule.Validate(); err != nil {
 		return RunResult{}, err
 	}
+
+	if cfg.CallerKeys != nil {
+		if len(cfg.CallerKeys) != len(schedule.Callers) || cfg.APIKey != "" {
+			return RunResult{}, fmt.Errorf("%w: supply one credential per caller", ErrInvalidConfig)
+		}
+
+		seen := make(map[string]bool, len(schedule.Callers))
+		for caller := range schedule.Callers {
+			key := cfg.CallerKeys[caller]
+			invalid := strings.IndexFunc(key, func(r rune) bool { return r <= 32 || r >= 127 })
+			if key == "" || invalid >= 0 || seen[key] {
+				return RunResult{}, fmt.Errorf("%w: missing, invalid or duplicate caller credential", ErrInvalidConfig)
+			}
+			seen[key] = true
+		}
+	}
+
 	baseURL, err := cfg.NormalizeAndValidate()
 	if err != nil {
 		return RunResult{}, err
@@ -316,11 +335,12 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	var sampler *evidence.Sampler
 	if cfg.OutputDir != "" && (cfg.MetricsURL != "" || len(cfg.SlotsURLs) > 0) {
 		sampler, err = startEvidence(runCtx, t0, evidence.Config{
-			RunID:      cfg.RunID,
-			MetricsURL: cfg.MetricsURL,
-			SlotsURLs:  cfg.SlotsURLs,
-			Interval:   cfg.EvidenceInterval,
-			OutputPath: filepath.Join(cfg.OutputDir, "evidence.jsonl"),
+			RunID:        cfg.RunID,
+			MetricsURL:   cfg.MetricsURL,
+			BackendNames: cfg.EvidenceBackends,
+			SlotsURLs:    cfg.SlotsURLs,
+			Interval:     cfg.EvidenceInterval,
+			OutputPath:   filepath.Join(cfg.OutputDir, "evidence.jsonl"),
 		})
 		if err != nil {
 			return RunResult{Manifest: manifest}, err
@@ -550,6 +570,21 @@ func dialWithFallback(
 	return nil, errors.Join(errs...)
 }
 
+// credentials selects the caller's key and protects all run credentials from echoed metadata.
+func (c RunConfig) credentials(caller string) (string, []string) {
+	if c.CallerKeys == nil {
+		return c.APIKey, []string{c.APIKey, c.TraceToken}
+	}
+
+	secrets := make([]string, 0, len(c.CallerKeys)+2)
+	secrets = append(secrets, c.TraceToken)
+	for _, key := range c.CallerKeys {
+		secrets = append(secrets, key)
+	}
+
+	return c.CallerKeys[caller], secrets
+}
+
 // runWarmup executes warm-up requests sequentially before the measured timeline starts.
 func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg RunConfig, warmup []schema.WarmupRequest) ([]schema.WarmupResult, error) {
 	if len(warmup) == 0 {
@@ -562,6 +597,8 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 			return results, err
 		}
 
+		key, secrets := cfg.credentials(w.Caller)
+
 		stream, _ := schema.ParsePayloadStream(w.Payload)
 		res := schema.WarmupResult{
 			ID:     w.ID,
@@ -572,7 +609,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 
 		// Build the request with a dedicated per-warmup deadline.
 		reqCtx, cancel := context.WithTimeout(ctx, cfg.WarmupTimeout)
-		httpReq, err := newChatRequest(reqCtx, endpointURL, cfg.APIKey, w.Payload)
+		httpReq, err := newChatRequest(reqCtx, endpointURL, key, w.Payload)
 		if err != nil {
 			cancel()
 			res.E2EMS = float64(time.Since(start).Nanoseconds()) / float64(schema.MSToNS)
@@ -602,7 +639,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 		// Parse the response body when HTTP 200 and capture compact metadata.
 		status := resp.StatusCode
 		res.HTTPStatus = &status
-		res.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey, cfg.TraceToken)
+		res.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), secrets...)
 
 		var parsed parse.Response
 		if resp.StatusCode == http.StatusOK {
@@ -653,6 +690,8 @@ func executeRequest(
 	job dispatchJob,
 	traceCfg *traceHook,
 ) schema.ResultRow {
+	key, secrets := cfg.credentials(job.req.Caller)
+
 	// Keep the scheduled arrival even if building the request fails.
 	row := schema.ResultRow{
 		RunID:        cfg.RunID,
@@ -671,7 +710,7 @@ func executeRequest(
 		cfg.beforeRequestDo(job.req.ID)
 	}
 
-	httpReq, err := newChatRequest(ctx, endpointURL, cfg.APIKey, job.req.Payload)
+	httpReq, err := newChatRequest(ctx, endpointURL, key, job.req.Payload)
 	if err != nil {
 		if traceCfg != nil && traceCfg.sink != nil {
 			traceCfg.sink.Record(tracecapture.Record{
@@ -693,7 +732,7 @@ func executeRequest(
 	// Open an opt-in gateway trace subscription only after the POST is built.
 	ticket := ""
 	if traceCfg != nil && traceCfg.sink != nil && traceCfg.client != nil {
-		sess, errRec := tracecapture.Subscribe(ctx, traceCfg.client, traceCfg.baseURL, cfg.TraceToken, cfg.APIKey, cfg.RunID, job.req.ID)
+		sess, errRec := tracecapture.Subscribe(ctx, traceCfg.client, traceCfg.baseURL, cfg.TraceToken, key, cfg.RunID, job.req.ID)
 		if sess != nil {
 			ticket = sess.Ticket
 			httpReq.Header.Set(tracecapture.TicketHeader, ticket)
@@ -757,11 +796,12 @@ func executeRequest(
 	// Record safe response metadata before reading the body.
 	status := resp.StatusCode
 	row.HTTPStatus = &status
-	row.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey, cfg.TraceToken, ticket)
-	row.RetryAfter = sanitizeRetryAfter(resp.Header.Get("Retry-After"), cfg.APIKey, cfg.TraceToken, ticket)
+	secrets = append(secrets, ticket)
+	row.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), secrets...)
+	row.RetryAfter = sanitizeRetryAfter(resp.Header.Get("Retry-After"), secrets...)
 
 	if status != http.StatusOK {
-		row.ErrorCode = redactIfSecret(parse.ErrorCode(resp.Body, cfg.Limits.MaxErrorBodyBytes), cfg.APIKey, cfg.TraceToken, ticket)
+		row.ErrorCode = redactIfSecret(parse.ErrorCode(resp.Body, cfg.Limits.MaxErrorBodyBytes), secrets...)
 		row.EndNS = ptrInt64(floorEndNS(time.Since(t0).Nanoseconds(), actualStartNS, row))
 
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -800,8 +840,8 @@ func executeRequest(
 	row.ClientStatus = parsed.ClientStatus
 	row.ProtocolErrorKind = parsed.ProtocolErrorKind
 	row.TransportErrorKind = parsed.TransportErrorKind
-	row.ErrorCode = redactIfSecret(parsed.ErrorCode, cfg.APIKey, cfg.TraceToken, ticket)
-	row.FinishReason = redactIfSecret(parsed.FinishReason, cfg.APIKey, cfg.TraceToken, ticket)
+	row.ErrorCode = redactIfSecret(parsed.ErrorCode, secrets...)
+	row.FinishReason = redactIfSecret(parsed.FinishReason, secrets...)
 	row.SawDone = parsed.SawDone
 	row.SawNonemptyText = parsed.SawNonemptyText
 	row.SawTerminalError = parsed.SawTerminalError

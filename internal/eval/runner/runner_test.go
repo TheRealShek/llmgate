@@ -137,6 +137,15 @@ func TestWarmupTimeoutConfigAndEnforcement(t *testing.T) {
 	}
 }
 
+// TestCallerCredentials checks that even a different caller's key cannot enter result metadata.
+func TestCallerCredentials(t *testing.T) {
+	cfg := RunConfig{CallerKeys: map[string]string{"dev": "dev-key", "assistant": "assistant-key"}}
+	key, secrets := cfg.credentials("dev")
+	if key != "dev-key" || sanitizeRequestID("echo-assistant-key", secrets...) != "" {
+		t.Fatal("caller key selection or cross-caller redaction failed")
+	}
+}
+
 func TestRunRedactsEchoedAPIKeyMetadata(t *testing.T) {
 	const secretKey = "lg_echo_secret_12345"
 	var count atomic.Int64

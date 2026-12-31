@@ -154,6 +154,34 @@ func TestAcquirePrefersFreeSlotOverWaitingOnSmallerBackend(t *testing.T) {
 	}
 }
 
+func TestChooseBusyBackends(t *testing.T) {
+	r, _ := newTestRouter(t, 4)
+	larger, err := queue.New(queue.Options{Slots: 3, Capacity: 4, WaitTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.targets[1].Admission = larger
+
+	for _, tc := range []struct {
+		name       string
+		assigned   []int
+		next, want int
+	}{
+		{"shorter queue beats fewer assignments", []int{3, 4}, 0, 1},
+		{"equal queues favor fewer assignments before rotation", []int{2, 4}, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r.assigned = tc.assigned
+			r.next = tc.next
+
+			got, _, err := r.choose(t.Context(), true, "")
+			if err != nil || got != tc.want {
+				t.Fatalf("selected index %d, want %d, err=%v", got, tc.want, err)
+			}
+		})
+	}
+}
+
 // TestRoutingWaitCleanup checks cancellation, expiry, and successful handoff clear assignments on either backend.
 func TestRoutingWaitCleanup(t *testing.T) {
 	for _, target := range []string{"a", "b"} {

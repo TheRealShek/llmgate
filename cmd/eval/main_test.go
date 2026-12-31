@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/therealshek/llmgate/internal/eval/schema"
+	"github.com/therealshek/llmgate/internal/eval/tracecapture"
 )
 
 func TestRunGenerateRejectsIdenticalOutAndProjectionPaths(t *testing.T) {
@@ -102,5 +107,141 @@ func TestRunGenerateProjectionMatchesProjectWarmupDigest(t *testing.T) {
 	}
 	if genProj.ScheduleSHA256 != cmdProj.ScheduleSHA256 {
 		t.Fatalf("schedule_sha256 mismatch: generate=%s project=%s", genProj.ScheduleSHA256, cmdProj.ScheduleSHA256)
+	}
+}
+
+func TestRunEvalTraceRequiresEnvToken(t *testing.T) {
+	dir := t.TempDir()
+	schedPath := filepath.Join(dir, "schedule.json")
+	if err := runGenerate([]string{
+		"-profile", "sweep",
+		"-seed", "1",
+		"-rates", "1",
+		"-step-duration", "1s",
+		"-out", schedPath,
+	}); err != nil {
+		t.Fatalf("runGenerate: %v", err)
+	}
+
+	t.Setenv("GATEWAY_TRACE_TOKEN", "")
+	err := runEval(context.Background(), []string{
+		"-schedule", schedPath,
+		"-target", "http://127.0.0.1:8080",
+		"-out", filepath.Join(dir, "out"),
+		"-trace",
+	})
+	if err == nil || !strings.Contains(err.Error(), "GATEWAY_TRACE_TOKEN") {
+		t.Fatalf("expected GATEWAY_TRACE_TOKEN error, got %v", err)
+	}
+}
+
+func TestRunAnalyzeReadsRunDirAndFiltersRequest(t *testing.T) {
+	dir := t.TempDir()
+	resultsPath := filepath.Join(dir, "results.jsonl")
+	tracesPath := filepath.Join(dir, "traces.jsonl")
+	manifestPath := filepath.Join(dir, "manifest.json")
+
+	start := int64(1_000_000)
+	first := int64(21_000_000)
+	last := int64(121_000_000)
+	end := int64(125_000_000)
+	comp := int64(6)
+
+	rows := []schema.ResultRow{
+		{
+			RunID:            "r1",
+			ID:               "req-a",
+			Caller:           "dev",
+			IntervalID:       "iv-1",
+			Stream:           true,
+			ScheduledNS:      0,
+			ActualStartNS:    &start,
+			FirstTextNS:      &first,
+			LastTextNS:       &last,
+			EndNS:            &end,
+			ClientStatus:     schema.ClientStatusOK,
+			CompletionTokens: &comp,
+		},
+		{
+			RunID:         "r1",
+			ID:            "req-b",
+			Caller:        "dev",
+			IntervalID:    "iv-1",
+			Stream:        false,
+			ScheduledNS:   0,
+			ActualStartNS: &start,
+			EndNS:         &end,
+			ClientStatus:  schema.ClientStatusOK,
+		},
+	}
+	resultsSHA, err := schema.WriteJSONL(resultsPath, rows)
+	if err != nil {
+		t.Fatalf("WriteJSONL: %v", err)
+	}
+	if err := schema.WriteJSON(manifestPath, schema.Manifest{
+		RunID:         "r1",
+		ResultsSHA256: resultsSHA,
+	}); err != nil {
+		t.Fatalf("WriteJSON manifest: %v", err)
+	}
+
+	sink, err := tracecapture.NewSink(tracesPath)
+	if err != nil {
+		t.Fatalf("NewSink: %v", err)
+	}
+	sink.Record(tracecapture.Record{
+		RunID:  "r1",
+		ID:     "req-a",
+		Status: tracecapture.StatusComplete,
+		SawEnd: true,
+		Events: []tracecapture.Event{
+			{Stage: "request", Micros: 0},
+			{Stage: "attempt", Attempt: 1, Micros: 500},
+			{Stage: "wait", Micros: 1000},
+			{Stage: "slot", Backend: "gpu", Micros: 6000},
+			{Stage: "first", Micros: 16000},
+			{Stage: "result", Micros: 116000},
+		},
+	})
+	if err := sink.Finish(tracesPath); err != nil {
+		t.Fatalf("Finish traces: %v", err)
+	}
+
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = w
+	runErr := runAnalyze([]string{
+		"-run-dir", dir,
+		"-request-id", "req-a",
+	})
+	_ = w.Close()
+	os.Stdout = origStdout
+	var buf bytes.Buffer
+	_, _ = io.Copy(&buf, r)
+	_ = r.Close()
+
+	if runErr != nil {
+		t.Fatalf("runAnalyze failed: %v", runErr)
+	}
+	out := buf.String()
+	if strings.Contains(out, "req-b") {
+		t.Fatalf("expected req-b to be filtered out:\n%s", out)
+	}
+	for _, want := range []string{
+		"req-a  ok",
+		"first nonempty text    20.00ms",
+		"completion             124.00ms",
+		"decode speed           50.00 tok/s (est.)",
+		"gateway (ms from gateway start)",
+		"first sse event        16.00ms",
+		"queue wait             5.00ms",
+		"last stage             116.00ms",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, out)
+		}
 	}
 }

@@ -244,7 +244,11 @@ flowchart TD
 
 The scorer reports artifact integrity, generator validity and acceptance
 separately. Client results alone cannot establish queue depth, slot use or
-recovery. See the [evaluation contract](SPEC.md) and [baselines](BENCHMARKS.md).
+recovery. For single-request latency diagnosis, `cmd/eval run -trace` can opt
+into capturing sanitized `GET /v1/trace` stage events into `traces.jsonl`, and
+`cmd/eval analyze -run-dir DIR` prints client timings alongside separate queue
+wait and gateway stage durations offline. See the
+[evaluation contract](SPEC.md) and [baselines](BENCHMARKS.md).
 
 ## 6. Configuration
 

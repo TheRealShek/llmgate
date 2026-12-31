@@ -231,9 +231,96 @@ func TestExecuteRequestBufferedCompletionPastDrainCutoffBecomesTimeout(t *testin
 	}
 
 	// Set drainCutoffNS to 1ns while allowing the HTTP call to complete with a live context.
-	row := executeRequest(context.Background(), srv.Client(), srv.URL+chatCompletionsPath, cfg, time.Now().Add(-5*time.Millisecond), 1, job)
+	row := executeRequest(context.Background(), srv.Client(), srv.URL+chatCompletionsPath, cfg, time.Now().Add(-5*time.Millisecond), 1, job, nil)
 	if row.ClientStatus != schema.ClientStatusTimeout || row.TransportErrorKind != "deadline_exceeded" {
 		t.Fatalf("expected ok past drain cutoff converted to timeout, got %+v", row)
+	}
+}
+
+func TestRunWithTraceTokenAndSingleWorker(t *testing.T) {
+	const (
+		traceToken = "test-trace-token-0123456789abcdef"
+		ticket     = "one-use-ticket-for-single-worker"
+	)
+
+	ticketSeen := make(chan string, 1)
+	chatDone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/trace":
+			if r.Header.Get("Authorization") != "Bearer "+traceToken {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher := w.(http.Flusher)
+			_, _ = fmt.Fprintf(w, "data: {\"stage\":\"ready\",\"detail\":%q,\"us\":0}\n\n", ticket)
+			flusher.Flush()
+			<-chatDone
+			_, _ = fmt.Fprintf(w, "data: {\"stage\":\"request\",\"detail\":\"gw-req-1\",\"us\":10}\n\n")
+			_, _ = fmt.Fprintf(w, "data: {\"stage\":\"first\",\"us\":5000}\n\n")
+			_, _ = fmt.Fprintf(w, "data: {\"stage\":\"result\",\"detail\":\"completed\",\"value\":200,\"us\":10000}\n\n")
+			_, _ = fmt.Fprintf(w, "data: {\"stage\":\"end\",\"us\":10100}\n\n")
+			flusher.Flush()
+		case chatCompletionsPath:
+			got := r.Header.Get("X-Trace-Ticket")
+			ticketSeen <- got
+			// Echo ticket in X-Request-ID to verify runner redacts it from results.jsonl.
+			w.Header().Set("X-Request-ID", got)
+			writeSSEOK(w)
+			close(chatDone)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	outDir := t.TempDir()
+	sched := schema.Schedule{
+		SchemaVersion:      schema.ScheduleSchemaVersion,
+		ScoringRuleVersion: schema.ScoringRuleVersion,
+		ExperimentID:       "trace-single-worker",
+		Split:              "fixture",
+		MeasuredWindowMS:   500,
+		DrainTimeoutMS:     5000,
+		MaxStartDelayMS:    500,
+		Intervals:          []schema.Interval{{ID: "i1", StartMS: 0, EndMS: 500, TargetRPS: 1}},
+		Callers:            map[string]schema.CallerSLO{"dev": {TTFTDeadlineMS: 5000, E2EDeadlineMS: 5000}},
+		Requests: []schema.ScheduledRequest{{
+			ID: "r1", Caller: "dev", IntervalID: "i1", ArrivalMS: 0, Payload: []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true}`),
+		}},
+	}
+
+	_, err := Run(context.Background(), sched, "abc", RunConfig{
+		TargetURL:  srv.URL,
+		TraceToken: traceToken,
+		MaxWorkers: 1,
+		OutputDir:  outDir,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	if got := <-ticketSeen; got != ticket {
+		t.Fatalf("chat request X-Trace-Ticket = %q, want %q", got, ticket)
+	}
+
+	traceBytes, err := os.ReadFile(filepath.Join(outDir, "traces.jsonl"))
+	if err != nil {
+		t.Fatalf("read traces.jsonl: %v", err)
+	}
+	if strings.Contains(string(traceBytes), ticket) || strings.Contains(string(traceBytes), traceToken) {
+		t.Fatalf("secret or ticket leaked in traces.jsonl: %s", traceBytes)
+	}
+	if !strings.Contains(string(traceBytes), `"saw_end":true`) {
+		t.Fatalf("expected complete trace in traces.jsonl: %s", traceBytes)
+	}
+	resultsBytes, err := os.ReadFile(filepath.Join(outDir, "results.jsonl"))
+	if err != nil {
+		t.Fatalf("read results.jsonl: %v", err)
+	}
+	if strings.Contains(string(resultsBytes), ticket) || strings.Contains(string(resultsBytes), traceToken) {
+		t.Fatalf("secret or ticket leaked in results.jsonl: %s", resultsBytes)
 	}
 }
 

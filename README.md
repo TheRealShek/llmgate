@@ -68,6 +68,12 @@ go run ./cmd/eval project -schedule bench/schedules/two-caller-example.schedule.
 LLMGATE_API_KEY="$API_KEY" go run ./cmd/eval run -schedule bench/schedules/two-caller-example.schedule.json -target http://127.0.0.1:8080 -out bench/results/example-run -max-workers 8 -connection-policy new_connection
 go run ./cmd/eval score -projection bench/schedules/two-caller-example.projection.json -manifest bench/results/example-run/manifest.json -results bench/results/example-run/results.jsonl
 
+# Per-request latency diagnosis (single-request/low-rate only; trace subscribe/drain adds overhead)
+GATEWAY_TRACE_TOKEN="$TRACE_TOKEN" LLMGATE_API_KEY="$API_KEY" \
+  go run ./cmd/eval run -schedule "$SCHEDULE" -target http://127.0.0.1:8080 \
+  -out bench/results/diag-gateway -max-workers 1 -trace
+go run ./cmd/eval analyze -run-dir bench/results/diag-gateway -request-id "$REQ_ID"
+
 # Go tests (set LLMGATE_TEST_DATABASE_URL / LLMGATE_TEST_REDIS_URL for integration tests)
 go test ./... && go test -race ./... && go vet ./...
 ```

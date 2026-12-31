@@ -143,7 +143,9 @@ func TestRoutedChatFlow(t *testing.T) {
 
 			waitRoutedHealth(t, registry, true)
 
-			m := metrics.New(metrics.Options{Backends: queues, MaxScrapes: 2, ScrapeTimeout: time.Second})
+			m := metrics.New(metrics.Options{
+				Backends: queues, Health: registry, MaxScrapes: 2, ScrapeTimeout: time.Second,
+			})
 			handler := m.Observe(NewHandler(HandlerOptions{
 				Backends:       backends,
 				Health:         registry,
@@ -153,6 +155,8 @@ func TestRoutedChatFlow(t *testing.T) {
 				RequestLimits:  testRequestLimits(),
 				Limits:         ChatLimits{MaxBodyBytes: 4096, MaxTokens: 8},
 			}))
+			checkBackendHealth(t, handler, 1, 1)
+
 			readyInitial := httptest.NewRecorder()
 			handler.ServeHTTP(readyInitial, httptest.NewRequest(http.MethodGet, "/v1/readyz", nil))
 
@@ -248,11 +252,20 @@ func TestRoutedChatFlow(t *testing.T) {
 				}
 			}
 
-			for _, state := range health {
-				state.Store(false)
+			_, lost := registry.Availability("a")
+			health["a"].Store(false)
+
+			select {
+			case <-lost:
+			case <-time.After(2 * time.Second):
+				t.Fatal("backend a stayed healthy")
 			}
 
+			checkBackendHealth(t, handler, 0, 1)
+
+			health["b"].Store(false)
 			waitRoutedHealth(t, registry, false)
+			checkBackendHealth(t, handler, 0, 0)
 
 			unavailable := httptest.NewRecorder()
 			handler.ServeHTTP(unavailable, admissionRequest(ctx, stream))
@@ -267,7 +280,30 @@ func TestRoutedChatFlow(t *testing.T) {
 			if ready.Code != http.StatusServiceUnavailable {
 				t.Fatal("readiness disagrees with router")
 			}
+
+			health["a"].Store(true)
+			health["b"].Store(true)
+			waitRoutedHealth(t, registry, true)
+			checkBackendHealth(t, handler, 1, 1)
 		})
+	}
+}
+
+// checkBackendHealth verifies the same metrics endpoint tracks each backend independently.
+func checkBackendHealth(t *testing.T, handler http.Handler, a, b float64) {
+	t.Helper()
+
+	samples := scrapeAdmissionMetrics(t, handler)["gateway_backend_healthy"].GetMetric()
+	want := map[string]float64{"a": a, "b": b}
+	if len(samples) != len(want) {
+		t.Fatalf("expected two backend health gauges, got %v", samples)
+	}
+
+	for _, sample := range samples {
+		name := sample.GetLabel()[0].GetValue()
+		if value, ok := want[name]; !ok || sample.GetGauge().GetValue() != value {
+			t.Fatalf("unexpected backend health %v, want %v", sample, want)
+		}
 	}
 }
 

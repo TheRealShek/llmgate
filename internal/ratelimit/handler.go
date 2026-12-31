@@ -9,6 +9,7 @@ import (
 
 	"github.com/therealshek/llmgate/internal/api"
 	"github.com/therealshek/llmgate/internal/auth"
+	"github.com/therealshek/llmgate/internal/metrics"
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/trace"
 )
@@ -71,6 +72,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !decision.Allowed {
+		metrics.RateLimited(r.Context())
+
 		seconds := int64(decision.RetryAfter / time.Second)
 		if decision.RetryAfter%time.Second > 0 {
 			seconds++

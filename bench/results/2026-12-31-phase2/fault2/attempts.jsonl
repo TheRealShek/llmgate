@@ -1,0 +1,41 @@
+{"id": "req-000", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 20}]}
+{"id": "req-002", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 29}]}
+{"id": "req-004", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 32}]}
+{"id": "req-005", "attempts": [{"attempt": 2, "caller": "assistant", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 36}]}
+{"id": "req-003", "attempts": [{"attempt": 1, "caller": "developer", "backend": "cpu", "status": "failed", "http_status": 0, "sse_chunks": 0}, {"attempt": 2, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 20}]}
+{"id": "req-001", "attempts": [{"attempt": 1, "caller": "assistant", "backend": "cpu", "status": "failed", "http_status": 0, "sse_chunks": 0}, {"attempt": 2, "caller": "assistant", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 0}]}
+{"id": "req-006", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 20}]}
+{"id": "req-007", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 32}]}
+{"id": "req-008", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 29}]}
+{"id": "req-009", "attempts": [{"attempt": 1, "caller": "assistant", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 31}]}
+{"id": "req-011", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 29}]}
+{"id": "req-012", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 20}]}
+{"id": "req-013", "attempts": [{"attempt": 1, "caller": "assistant", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 35}]}
+{"id": "req-014", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 29}]}
+{"id": "req-015", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 20}]}
+{"id": "req-010", "attempts": [{"attempt": 1, "caller": "developer", "backend": "cpu", "status": "completed", "http_status": 200, "sse_chunks": 38}]}
+{"id": "req-017", "attempts": [{"attempt": 1, "caller": "assistant", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 25}]}
+{"id": "req-016", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 32}]}
+{"id": "req-018", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 20}]}
+{"id": "req-020", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 29}]}
+{"id": "req-021", "attempts": [{"attempt": 1, "caller": "assistant", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 36}]}
+{"id": "req-022", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 32}]}
+{"id": "req-029", "attempts": [{"attempt": 1, "caller": "assistant", "backend": "cpu", "status": "interrupted", "http_status": 200, "sse_chunks": 0}]}
+{"id": "req-030", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 20}]}
+{"id": "req-031", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 32}]}
+{"id": "req-032", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 29}]}
+{"id": "req-033", "attempts": [{"attempt": 1, "caller": "assistant", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 25}]}
+{"id": "req-034", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 32}]}
+{"id": "req-035", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 29}]}
+{"id": "req-038", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 29}]}
+{"id": "req-037", "attempts": [{"attempt": 1, "caller": "assistant", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 36}]}
+{"id": "req-039", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 20}]}
+{"id": "req-040", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 32}]}
+{"id": "req-041", "attempts": [{"attempt": 1, "caller": "assistant", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 35}]}
+{"id": "req-042", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 20}]}
+{"id": "req-036", "attempts": [{"attempt": 1, "caller": "developer", "backend": "cpu", "status": "failed", "http_status": 0, "sse_chunks": 0}, {"attempt": 2, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 20}]}
+{"id": "req-043", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 32}]}
+{"id": "req-044", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 29}]}
+{"id": "req-045", "attempts": [{"attempt": 1, "caller": "assistant", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 35}]}
+{"id": "req-046", "attempts": [{"attempt": 1, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 32}]}
+{"id": "req-047", "attempts": [{"attempt": 1, "caller": "developer", "backend": "cpu", "status": "failed", "http_status": 0, "sse_chunks": 0}, {"attempt": 2, "caller": "developer", "backend": "gpu", "status": "completed", "http_status": 200, "sse_chunks": 29}]}

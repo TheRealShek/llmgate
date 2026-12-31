@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/therealshek/llmgate/internal/auth"
+	"github.com/therealshek/llmgate/internal/metrics"
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/store"
 )
@@ -101,7 +102,20 @@ func TestLimiterResponses(t *testing.T) {
 			handler := requestlog.NewHandler(protected(NewLimiter(buckets, time.Second), next),
 				slog.New(slog.NewJSONHandler(&logs, nil)))
 			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, request("low"))
+			m := metrics.New(metrics.Options{MaxScrapes: 1, ScrapeTimeout: time.Second})
+			m.Observe(handler).ServeHTTP(w, request("low"))
+
+			scrape := httptest.NewRecorder()
+			m.ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/v1/metrics", nil))
+
+			want := "0"
+			if tt.status == http.StatusTooManyRequests {
+				want = "1"
+			}
+
+			if !strings.Contains(scrape.Body.String(), `gateway_rejected_total{reason="rate_limit"} `+want+"\n") {
+				t.Fatalf("want rate_limit count %s, got %s", want, scrape.Body.String())
+			}
 
 			if w.Code != tt.status || w.Header().Get("Retry-After") != tt.retryAfter {
 				t.Fatalf("status/retry = %d/%q", w.Code, w.Header().Get("Retry-After"))

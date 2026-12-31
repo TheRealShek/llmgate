@@ -2,7 +2,7 @@
 
 An OpenAI-compatible Go gateway for `llama.cpp`. It bounds waiting, enforces per-key request and token limits, and records best-effort usage per request.
 
-**Phase 2 is in progress.** Request routing, bounded FIFO queues, circuit breakers, failover, in-Redis reserve/settle quotas, and best-effort Postgres usage logging are implemented ([BENCHMARKS.md](docs/BENCHMARKS.md)). Sustainable open-loop capacity, overload recovery, and prefix/KV-aware routing remain unmeasured.
+**Phase 2 is complete for the tested local setup.** [Repeated GPU and mixed-backend runs](docs/BENCHMARKS.md#phase-2-overload-and-recovery) measured overload, failover and recovery. The next step is verifying prefix caching on one backend.
 
 > **Not production-ready.** Single-host, private deployment.
 

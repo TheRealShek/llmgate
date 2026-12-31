@@ -17,8 +17,11 @@ func TestParsePrometheusMetrics(t *testing.T) {
 	body := strings.Join([]string{
 		`# HELP gateway_active_streams Active streams`,
 		`# TYPE gateway_active_streams gauge`,
-		`gateway_active_streams 3`,
-		`gateway_queue_depth 5`,
+		`gateway_active_streams{backend="gpu"} 3`,
+		`gateway_queue_depth{backend="gpu"} 2`,
+		`gateway_queue_depth{backend="private"} 3`,
+		`gateway_backend_healthy{backend="gpu"} 0`,
+		`gateway_backend_healthy{backend="cpu"} 1`,
 		`gateway_requests_total{key_id="secret-key-1",backend="b0",status="200"} 12`,
 		`gateway_requests_total{key_id="secret-key-2",backend="b1",status="200"} 8`,
 		`gateway_requests_total{key_id="secret-key-1",backend="b0",status="429"} 2`,
@@ -27,10 +30,17 @@ func TestParsePrometheusMetrics(t *testing.T) {
 		`unrelated_metric{foo="bar"} 99`,
 	}, "\n")
 
-	snap, err := parsePrometheusMetrics([]byte(body))
+	snap, err := parsePrometheusMetrics([]byte(body), "gpu", "cpu")
 	if err != nil {
 		t.Fatalf("parsePrometheusMetrics failed: %v", err)
 	}
+	gpu, cpu := snap.Backends["gpu"], snap.Backends["cpu"]
+	if len(snap.Backends) != 2 || gpu.Healthy == nil || *gpu.Healthy != 0 ||
+		cpu.Healthy == nil || *cpu.Healthy != 1 || cpu.QueueDepth != nil ||
+		gpu.ActiveStreams == nil || *gpu.ActiveStreams != 3 || gpu.QueueDepth == nil || *gpu.QueueDepth != 2 {
+		t.Fatalf("unexpected per-backend gauges: %+v", snap.Backends)
+	}
+
 	if snap.ActiveStreams == nil || *snap.ActiveStreams != 3 {
 		t.Fatalf("active_streams = %v, want 3", snap.ActiveStreams)
 	}

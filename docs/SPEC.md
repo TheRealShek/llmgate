@@ -15,9 +15,9 @@ boundaries, bounded queueing, overload protection, token budgets, open-loop
 evaluation, prefix caching, prefix affinity, and KV-aware routing) without
 building enterprise billing or compliance plumbing.
 
-We're in [Phase 2](#phase-2-multiple-backends-and-overload-protection).
-The next step is to measure what happens when requests keep arriving even
-as replies slow down. The [roadmap](#six-phase-roadmap) tracks all six phases.
+[Phase 2](#phase-2-multiple-backends-and-overload-protection) is complete for
+the tested local configuration. Next, [Phase 3](#phase-3-verify-prefix-caching-on-one-backend)
+checks whether repeated prompts save prefill work. The [roadmap](#six-phase-roadmap) tracks all six phases.
 
 ## What we want to learn
 
@@ -250,14 +250,13 @@ The [current registry](../internal/metrics/metrics.go) exports:
 - `gateway_ttft_seconds{backend}` (histogram)
 - `gateway_request_duration_seconds{backend}` (histogram)
 - `gateway_active_streams{backend}`
+- `gateway_backend_healthy{backend}` (1 when probes confirm health, 0 otherwise)
 - `gateway_queue_depth{backend}`
 - `gateway_queue_wait_seconds{backend}` (histogram)
-- `gateway_rejected_total{reason}` (`queue_full`, `queue_timeout`, `no_backend`)
+- `gateway_rejected_total{reason}` (`rate_limit`, `queue_full`, `queue_timeout`, `no_backend`)
 
 Still planned:
 
-- **Phase 2:** add `rate_limit` to rejection reasons and export
-  `gateway_backend_healthy{backend}`.
 - **Phases 3-5:** `gateway_tokens_total{backend, kind}` (prompt/completion) and
   `gateway_prefix_route_total{result}` (`preferred`/`fallback`).
 
@@ -288,11 +287,13 @@ linked tests or report support the whole phase.
 - [x] Add an open-loop scheduled-arrival runner ([`cmd/eval`](../cmd/eval/main.go)
   and [`internal/eval`](../internal/eval/runner/runner.go)) and verify offline
   scoring rules.
-- [ ] Add `rate_limit` rejection reason and `gateway_backend_healthy{backend}`.
-- [ ] Run the simple capacity/overload sweep and one backend kill/hang/restore
+- [x] Count request rate rejections under `rate_limit`.
+- [x] Export `gateway_backend_healthy{backend}`.
+- [x] Run the simple capacity/overload sweep and one backend kill/hang/restore
   check under load via `cmd/eval`.
-- [ ] **Done** when repeated runs meet the overload and recovery checks with
-  no replay after commitment or leaked slots.
+- [x] **Done** for the [repeated local overload and recovery checks](BENCHMARKS.md#phase-2-overload-and-recovery).
+  Committed streams were never replayed and slots drained. See the report for
+  missed deadlines and the slower CPU cancellation case.
 
 ### Phase 3. Verify prefix caching on one backend
 

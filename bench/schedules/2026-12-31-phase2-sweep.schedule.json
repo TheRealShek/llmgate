@@ -1,0 +1,2624 @@
+{
+  "schedule_schema_version": 1,
+  "scoring_rule_version": 2,
+  "experiment_id": "phase2-sweep",
+  "split": "fixture",
+  "seed": 1,
+  "measured_window_ms": 48000,
+  "drain_timeout_ms": 12000,
+  "max_start_delay_ms": 25,
+  "intervals": [
+    {
+      "id": "baseline",
+      "target_rps": 1,
+      "start_ms": 0,
+      "end_ms": 12000
+    },
+    {
+      "id": "near",
+      "target_rps": 2,
+      "start_ms": 12000,
+      "end_ms": 24000
+    },
+    {
+      "id": "overload",
+      "target_rps": 8,
+      "start_ms": 24000,
+      "end_ms": 32000
+    },
+    {
+      "id": "recovery",
+      "target_rps": 1,
+      "start_ms": 32000,
+      "end_ms": 48000
+    }
+  ],
+  "callers": {
+    "developer": {
+      "ttft_deadline_ms": 1000,
+      "e2e_deadline_ms": 5000,
+      "min_on_time_rate": 0.9
+    },
+    "assistant": {
+      "ttft_deadline_ms": 2000,
+      "e2e_deadline_ms": 8000,
+      "min_on_time_rate": 0.9
+    }
+  },
+  "warmup": [
+    {
+      "id": "warmup-1",
+      "caller": "developer",
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Say ready in one short sentence."
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 64,
+        "temperature": 0
+      }
+    }
+  ],
+  "requests": [
+    {
+      "id": "req-000",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 0,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-001",
+      "caller": "assistant",
+      "interval_id": "baseline",
+      "arrival_ms": 1000,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: When is a retry unsafe?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-002",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 2000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-003",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 3000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-004",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 4000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-005",
+      "caller": "assistant",
+      "interval_id": "baseline",
+      "arrival_ms": 5000,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens on a client disconnect?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-006",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 6000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-007",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 7000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-008",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 8000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-009",
+      "caller": "assistant",
+      "interval_id": "baseline",
+      "arrival_ms": 9000,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens when all queues are full?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-010",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 10000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-011",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 11000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-012",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 12000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-013",
+      "caller": "assistant",
+      "interval_id": "near",
+      "arrival_ms": 12500,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read this alternative edition for developers:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What is a queue timeout?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-014",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 13000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-015",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 13500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-016",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 14000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-017",
+      "caller": "assistant",
+      "interval_id": "near",
+      "arrival_ms": 14500,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: When is a retry unsafe?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-018",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 15000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-019",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 15500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-020",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 16000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-021",
+      "caller": "assistant",
+      "interval_id": "near",
+      "arrival_ms": 16500,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens on a client disconnect?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-022",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 17000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-023",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 17500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-024",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 18000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-025",
+      "caller": "assistant",
+      "interval_id": "near",
+      "arrival_ms": 18500,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens when all queues are full?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-026",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 19000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-027",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 19500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-028",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 20000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-029",
+      "caller": "assistant",
+      "interval_id": "near",
+      "arrival_ms": 20500,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read this alternative edition for developers:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What is a queue timeout?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-030",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 21000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-031",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 21500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-032",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 22000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-033",
+      "caller": "assistant",
+      "interval_id": "near",
+      "arrival_ms": 22500,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: When is a retry unsafe?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-034",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 23000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-035",
+      "caller": "developer",
+      "interval_id": "near",
+      "arrival_ms": 23500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-036",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 24000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-037",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 24125,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens on a client disconnect?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-038",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 24250,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-039",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 24375,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-040",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 24500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-041",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 24625,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens when all queues are full?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-042",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 24750,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-043",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 24875,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-044",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 25000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-045",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 25125,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read this alternative edition for developers:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What is a queue timeout?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-046",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 25250,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-047",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 25375,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-048",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 25500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-049",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 25625,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: When is a retry unsafe?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-050",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 25750,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-051",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 25875,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-052",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 26000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-053",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 26125,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens on a client disconnect?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-054",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 26250,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-055",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 26375,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-056",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 26500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-057",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 26625,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens when all queues are full?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-058",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 26750,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-059",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 26875,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-060",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 27000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-061",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 27125,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read this alternative edition for developers:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What is a queue timeout?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-062",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 27250,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-063",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 27375,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-064",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 27500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-065",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 27625,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: When is a retry unsafe?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-066",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 27750,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-067",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 27875,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-068",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 28000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-069",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 28125,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens on a client disconnect?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-070",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 28250,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-071",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 28375,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-072",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 28500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-073",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 28625,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens when all queues are full?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-074",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 28750,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-075",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 28875,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-076",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 29000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-077",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 29125,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read this alternative edition for developers:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What is a queue timeout?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-078",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 29250,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-079",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 29375,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-080",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 29500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-081",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 29625,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: When is a retry unsafe?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-082",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 29750,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-083",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 29875,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-084",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 30000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-085",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 30125,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens on a client disconnect?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-086",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 30250,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-087",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 30375,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-088",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 30500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-089",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 30625,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens when all queues are full?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-090",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 30750,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-091",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 30875,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-092",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 31000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-093",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 31125,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read this alternative edition for developers:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What is a queue timeout?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-094",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 31250,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-095",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 31375,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-096",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 31500,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-097",
+      "caller": "assistant",
+      "interval_id": "overload",
+      "arrival_ms": 31625,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: When is a retry unsafe?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-098",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 31750,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-099",
+      "caller": "developer",
+      "interval_id": "overload",
+      "arrival_ms": 31875,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-100",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 32000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-101",
+      "caller": "assistant",
+      "interval_id": "recovery",
+      "arrival_ms": 33000,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens on a client disconnect?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-102",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 34000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-103",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 35000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-104",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 36000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-105",
+      "caller": "assistant",
+      "interval_id": "recovery",
+      "arrival_ms": 37000,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What happens when all queues are full?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-106",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 38000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-107",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 39000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-108",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 40000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-109",
+      "caller": "assistant",
+      "interval_id": "recovery",
+      "arrival_ms": 41000,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read this alternative edition for developers:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: What is a queue timeout?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-110",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 42000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a disconnected client release its inference slot?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-111",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 43000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-112",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 44000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-113",
+      "caller": "assistant",
+      "interval_id": "recovery",
+      "arrival_ms": 45000,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Reference manual for inference operators:\n\n\n| Interface | Boundary |\n| --- | --- |\n| `POST /v1/chat/completions` | API key. One JSON response or SSE stream. Validate body size, JSON, stream flag, and output limit before inference. |\n| `GET /v1/models`, `HEAD /v1/models` | API key and request rate limit. No chat generation retry. |\n| `GET /v1/healthz`, `GET /v1/readyz` | Public process liveness and backend health respectively. |\n| `GET /v1/metrics` | Prometheus scrape within the trusted environment. |\n| `llmgate key-create` (CLI) | Creates API keys directly in Postgres. |\n\nStore only key hashes for authentication. Keep credentials, prompts, and answer\nbodies out of telemetry and usage rows. Postgres owns keys and best-effort\nusage logs (unique `request_id` per attempt, `:attempt-2` on retry). Redis\nowns rate limits and daily token reservations (`reserve`/`settle`). Each\ngateway owns its own queues, assignments, circuit state, and active-request\ncancellation.\n\n### Follow one request\n\n1. The gateway verifies the API key (in-memory cache or Postgres) and checks\n   the request rate in Redis.\n2. For a valid chat request, it prefers a free slot, then the shortest\n   eligible queue. Ties favor fewer total assignments, then rotate. Requests\n   wait in FIFO order without consuming daily token quota.\n3. Once a slot opens, the server renders the messages and counts prompt tokens.\n   The gateway reserves the prompt plus available output cap against the key's\n   UTC day in Redis.\n4. The client receives one JSON response or SSE stream. When generation ends\n   or the client leaves, the gateway releases the slot, writes a best-effort\n   usage row to Postgres, and settles the Redis reservation.\n\nSuppose the prompt uses 800 tokens and you ask for up to 200 more. With zero\ngrace and 900 tokens left, [reserve.lua](../internal/quota/reserve.lua)\nreserves 900 and lowers the output cap to 100. If the answer uses 60 tokens,\nsettlement charges 860 and refunds 40. If the connection dies without usage,\nall 900 stay charged. A retry needs its own allowance.\n\n### What changes when something fails?\n\nChoosing a backend counts as a selection. Once the gateway sends headers\n(even informational), writes body bytes, or flushes, it has committed to that\nresponse and will not retry.\n\n| Event | Client outcome and invariant |\n| --- | --- |\nExplain in one short sentence: When is a retry unsafe?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 256,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-114",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 46000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. Why should a gateway bound its waiting queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "req-115",
+      "caller": "developer",
+      "interval_id": "recovery",
+      "arrival_ms": 47000,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "You are helping a developer understand a local language model inference gateway. Give just one short sentence with no example or extra explanation. What does a circuit breaker protect during inference?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    }
+  ]
+}

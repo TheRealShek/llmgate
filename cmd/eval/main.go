@@ -233,7 +233,15 @@ func runEval(ctx context.Context, args []string) error {
 	}
 
 	// Supply credentials only to the live runner.
-	opts.config.APIKey = os.Getenv(opts.apiKeyEnv)
+	if opts.callerKeysEnv != "" {
+		raw := os.Getenv(opts.callerKeysEnv)
+		if json.Unmarshal([]byte(raw), &opts.config.CallerKeys) != nil || len(opts.config.CallerKeys) == 0 {
+			return fmt.Errorf("-caller-keys-env requires a nonempty JSON object of caller credentials")
+		}
+	} else {
+		opts.config.APIKey = os.Getenv(opts.apiKeyEnv)
+	}
+
 	if opts.trace {
 		token := os.Getenv("GATEWAY_TRACE_TOKEN")
 		if token == "" {
@@ -252,10 +260,11 @@ func runEval(ctx context.Context, args []string) error {
 }
 
 type runOptions struct {
-	config       runner.RunConfig
-	schedulePath string
-	apiKeyEnv    string
-	trace        bool
+	config        runner.RunConfig
+	schedulePath  string
+	apiKeyEnv     string
+	callerKeysEnv string
+	trace         bool
 }
 
 // parseRunFlags keeps the credential variable name separate from the runner’s API key.
@@ -270,6 +279,8 @@ func parseRunFlags(args []string) (runOptions, error) {
 	fs.StringVar(&cfg.OutputDir, "out", "", "directory to write manifest.json and results.jsonl")
 	fs.StringVar(&opts.apiKeyEnv, "api-key-env", "LLMGATE_API_KEY",
 		"env var containing optional Bearer API key")
+	fs.StringVar(&opts.callerKeysEnv, "caller-keys-env", "",
+		"env var mapping every schedule caller to a distinct API key as JSON (overrides -api-key-env)")
 	fs.BoolVar(&opts.trace, "trace", false,
 		"capture sanitized traces.jsonl using GATEWAY_TRACE_TOKEN (single-request/low-rate diagnostics)")
 
@@ -297,6 +308,7 @@ func parseRunFlags(args []string) (runOptions, error) {
 	// Collect optional backend evidence alongside the client results.
 	fs.StringVar(&cfg.MetricsURL, "metrics-url", "",
 		"optional Prometheus /v1/metrics URL for evidence.jsonl sidecar sampling")
+	backendNames := fs.String("evidence-backends", "", "comma-separated backend names to retain in metrics evidence")
 	slotsURL := fs.String("slots-url", "",
 		"optional comma-separated llama.cpp /slots URLs for evidence.jsonl sidecar sampling")
 	fs.DurationVar(&cfg.EvidenceInterval, "evidence-interval", evidence.DefaultInterval,
@@ -308,6 +320,21 @@ func parseRunFlags(args []string) (runOptions, error) {
 
 	if opts.schedulePath == "" || cfg.TargetURL == "" || cfg.OutputDir == "" {
 		return runOptions{}, fmt.Errorf("run requires -schedule, -target, and -out")
+	}
+
+	if *backendNames != "" {
+		if cfg.MetricsURL == "" {
+			return runOptions{}, fmt.Errorf("-evidence-backends requires -metrics-url")
+		}
+
+		for name := range strings.SplitSeq(*backendNames, ",") {
+			name = strings.TrimSpace(name)
+			if name == "" || strings.ContainsAny(name, `"\`) || strings.ContainsAny(name, "\r\n") {
+				return runOptions{}, fmt.Errorf("invalid evidence backend name")
+			}
+
+			cfg.EvidenceBackends = append(cfg.EvidenceBackends, name)
+		}
 	}
 
 	cfg.SlotsURLs = evidence.ParseSlotsURLs(*slotsURL)

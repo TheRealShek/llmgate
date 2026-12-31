@@ -164,7 +164,10 @@ to an encoded HTTP error body.
 ### 4.4 Health and circuit breakers
 
 `/v1/healthz` checks the process. `/v1/readyz` reports whether any backend
-passes its health probes. It can return 200 while every
+passes its health probes. Each metrics scrape reads the same registry without
+sending new probes. `gateway_backend_healthy{backend}` starts at 0, rises to 1
+after the configured success threshold and returns to 0 after the failure
+threshold. Circuit state is independent. Readiness can return 200 while every
 [circuit](../internal/router/circuit.go) is open and chat returns 503.
 
 ```mermaid
@@ -193,6 +196,13 @@ An SSE event can contain only a role. Event counts are not token counts.
 [Usage observation](../internal/usage/observe.go) leaves unknown counts null.
 [Metrics](../internal/metrics/metrics.go) exclude scrapes from request totals
 and group authenticated keys under `other` by default.
+
+For the [two-caller evaluation](BENCHMARKS.md#phase-2-overload-and-recovery),
+`cmd/eval run -caller-keys-env` selects a distinct credential per schedule caller,
+including warm-up. Only the live runner reads credentials. The optional
+`-evidence-backends` list retains health, queue depth and active streams for
+named backends alongside aggregate metrics. Missing gauges stay absent.
+The offline scorer uses client results. Compare evidence separately.
 
 ### Local request tracing
 
@@ -306,12 +316,10 @@ the gateway also checks that daily tokens plus the current grace fit this range.
 - Counting responses are capped at 8 MiB. Usage observation is limited to 64 KiB per JSON body or SSE event.
 - Metrics allow two concurrent scrapes, each with a 2s deadline.
 
-## 7. Planned architecture (Phases 2-6)
+## 7. Planned architecture (Phases 3-6)
 
 These components are specified in [SPEC.md](SPEC.md) and not yet implemented:
 
-- **Phase 2 (remaining):** `gateway_rejected_total{reason="rate_limit"}`,
-  `gateway_backend_healthy{backend}`, and deployed overload/hang/recovery runs via `cmd/eval`.
 - **Phase 3:** verified prefix caching behavior on one pinned `llama.cpp`
   backend, including cache-hit `usage.prompt_tokens` checks.
 - **Phase 4:** pre-selection rendering and rendezvous-hash prefix affinity

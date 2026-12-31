@@ -89,11 +89,19 @@ func TestRoutedChatFlow(t *testing.T) {
 							return
 						}
 
-						payload := fmt.Sprintf(`{"backend":%q,"usage":{"prompt_tokens":%d,"completion_tokens":1}}`, name, prompt)
+						timings := ""
+						if name == "a" {
+							timings = `,"timings":{"prompt_n":1,"cache_n":2,"predicted_n":1,"prompt_ms":125,"predicted_ms":250}`
+						}
+
+						payload := fmt.Sprintf(
+							`{"backend":%q,"usage":{"prompt_tokens":%d,"completion_tokens":1}%s}`,
+							name, prompt, timings,
+						)
 
 						if stream {
 							w.Header().Set("Content-Type", "text/event-stream")
-							_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
+							_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", payload, payload)
 							w.(http.Flusher).Flush()
 						} else {
 							_, _ = io.WriteString(w, payload)
@@ -226,6 +234,24 @@ func TestRoutedChatFlow(t *testing.T) {
 			}
 
 			data := scrapeAdmissionMetrics(t, handler)
+			for family, expected := range map[string]map[string]float64{
+				"gateway_tokens_total":         {"a/prompt": 3, "a/completion": 1, "b/prompt": 5, "b/completion": 1},
+				"gateway_engine_tokens_total":  {"a/evaluated": 1, "a/cached": 2, "a/generated": 1},
+				"gateway_engine_seconds_total": {"a/prefill": 0.125, "a/decode": 0.25},
+				"gateway_engine_samples_total": {"a/observed": 1, "b/unavailable": 1},
+			} {
+				for _, sample := range data[family].GetMetric() {
+					key := sample.Label[0].GetValue() + "/" + sample.Label[1].GetValue()
+					if sample.GetCounter().GetValue() != expected[key] {
+						t.Errorf("%s %s = %v, want %v", family, key, sample.GetCounter().GetValue(), expected[key])
+					}
+					delete(expected, key)
+				}
+				if len(expected) != 0 {
+					t.Errorf("%s missing %v", family, expected)
+				}
+			}
+
 			for _, sample := range data["gateway_active_streams"].GetMetric() {
 				if sample.GetGauge().GetValue() != 0 {
 					t.Fatal("stream gauge leaked", sample)

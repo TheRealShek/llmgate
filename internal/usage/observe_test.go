@@ -166,3 +166,41 @@ func TestSmallSSELimits(t *testing.T) {
 		}
 	}
 }
+
+// TestEngineTimingsAreIndependent checks both ways metadata can arrive without its counterpart.
+func TestEngineTimingsAreIndependent(t *testing.T) {
+	const timings = `{"prompt_n":8,"cache_n":675,"predicted_n":14,"prompt_ms":13.5,"predicted_ms":85}`
+	const usage = `"usage":{"prompt_tokens":683,"completion_tokens":14}`
+
+	o := observer{streaming: true, maxBytes: 1024}
+	o.feed([]byte("data: "+`{"timings":`+timings+"}\n\n"), time.Now())
+	if o.engine == nil || o.engine.Cached != 675 || o.prompt != nil || o.completion != nil {
+		t.Fatalf("timings became usage or were lost: %+v", o)
+	}
+
+	o.feed([]byte("data: {"+usage+"}\n\ndata: [DONE]\n\n"), time.Now())
+	if o.engine == nil || o.engine.Evaluated != 8 || o.prompt == nil || *o.prompt != 683 {
+		t.Fatal("separate usage event lost engine work or full usage")
+	}
+
+	for _, invalidEvent := range []string{"not-json", strings.Repeat("x", 1025), `{"timings":{}}`} {
+		stream := observer{streaming: true, maxBytes: 1024}
+		stream.feed([]byte("data: "+`{"timings":`+timings+"}\n\ndata: "+invalidEvent+"\n\n"), time.Now())
+		if stream.engine != nil {
+			t.Fatal("unreadable final event retained stale timings")
+		}
+	}
+
+	for _, bad := range []string{
+		"null", "{}", `"invalid"`,
+		strings.Replace(timings, "675", "-1", 1),
+		strings.Replace(timings, "13.5", "1e999", 1),
+		strings.Replace(timings, "14", "null", 1),
+	} {
+		var invalid observer
+		invalid.inspectJSON([]byte("{" + usage + `,"timings":` + bad + "}"))
+		if invalid.engine != nil || invalid.prompt == nil || *invalid.prompt != 683 || invalid.failed || invalid.malformed {
+			t.Errorf("invalid timing affected usage: %s", bad)
+		}
+	}
+}

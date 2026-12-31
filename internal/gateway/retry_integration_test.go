@@ -546,8 +546,14 @@ func TestChatAfterCommit(t *testing.T) {
 					}
 				}
 
+				measured := scrapeAdmissionMetrics(t, routes)
+				for _, sample := range measured["gateway_engine_samples_total"].GetMetric() {
+					if sample.GetCounter().GetValue() != 0 {
+						t.Fatal("incomplete attempt counted as completed", sample)
+					}
+				}
+
 				if stream && mode == "headers" {
-					measured := scrapeAdmissionMetrics(t, routes)
 					for _, sample := range measured["gateway_ttft_seconds"].GetMetric() {
 						if sample.GetHistogram().GetSampleCount() != 0 {
 							t.Fatal("gateway error was counted as backend first data")

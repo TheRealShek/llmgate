@@ -133,6 +133,27 @@ func TestRoutingSelection(t *testing.T) {
 	assignment.Release()
 }
 
+func TestAcquirePrefersFreeSlotOverWaitingOnSmallerBackend(t *testing.T) {
+	r, _ := newTestRouter(t, 1)
+	larger, err := queue.New(queue.Options{Slots: 2, Capacity: 1, WaitTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.targets[1].Admission = larger
+
+	for _, want := range []string{"a", "b", "b"} {
+		name, assignment, err := r.Acquire(t.Context(), "", &QueueWaitBudget{})
+		if err != nil {
+			t.Fatalf("waiting on %q with capacity available on b: %v", name, err)
+		}
+		t.Cleanup(assignment.Release)
+
+		if name != want {
+			t.Fatalf("selected %q, want %q", name, want)
+		}
+	}
+}
+
 // TestRoutingWaitCleanup checks cancellation, expiry, and successful handoff clear assignments on either backend.
 func TestRoutingWaitCleanup(t *testing.T) {
 	for _, target := range []string{"a", "b"} {

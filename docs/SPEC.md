@@ -85,9 +85,9 @@ cancellation.
 
 1. The gateway verifies the API key (in-memory cache or Postgres) and checks
    the request rate in Redis.
-2. For a valid chat request, it chooses an available server with the fewest
-   active and waiting requests. If all slots are busy, the request waits in
-   FIFO order without consuming daily token quota.
+2. For a valid chat request, it prefers a free slot, then the shortest
+   eligible queue. Ties favor fewer total assignments, then rotate. Requests
+   wait in FIFO order without consuming daily token quota.
 3. Once a slot opens, the server renders the messages and counts prompt tokens.
    The gateway reserves the prompt plus available output cap against the key's
    UTC day in Redis.

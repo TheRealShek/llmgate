@@ -168,6 +168,7 @@ func (r *Router) choose(ctx context.Context, bounded bool, excluded string) (int
 	}
 
 	selected := -1
+	var bestPosition int
 
 	var unavailable <-chan struct{}
 
@@ -205,7 +206,16 @@ func (r *Router) choose(ctx context.Context, bounded bool, excluded string) (int
 		}
 
 		trace.Emit(ctx, candidate)
-		if selected < 0 || r.assigned[index] < r.assigned[selected] {
+		// Include assignments still on their way to the queue. Position zero
+		// means this request can start without waiting for a slot.
+		position := 0
+		if bounded && target.Admission != nil {
+			position = max(0, r.assigned[index]-target.Admission.Slots()+1)
+		}
+
+		if selected < 0 || position < bestPosition ||
+			(position == bestPosition && r.assigned[index] < r.assigned[selected]) {
+			bestPosition = position
 			selected = index
 			unavailable = lost
 		}

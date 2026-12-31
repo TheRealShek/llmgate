@@ -214,13 +214,14 @@ func TestAdmissionMeasurements(t *testing.T) {
 	}
 
 	rejections := data["gateway_rejected_total"].GetMetric()
-	if len(rejections) != 3 {
+	if len(rejections) != 4 {
 		t.Fatal("unexpected rejection labels", rejections)
 	}
 
 	for _, sample := range rejections {
 		want := float64(1)
-		if sample.GetLabel()[0].GetValue() == "no_backend" {
+		switch sample.GetLabel()[0].GetValue() {
+		case "no_backend", "rate_limit":
 			want = 0
 		}
 

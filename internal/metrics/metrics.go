@@ -23,6 +23,7 @@ type Options struct {
 	MaxScrapes    int
 	ScrapeTimeout time.Duration
 	Backends      map[string]*queue.Queue // Fixed names and optional local queue-depth sources.
+	Health        router.Health           // Cached probe state for the configured backends.
 }
 
 // Metrics owns one private registry. Startup shares it with the public handler.
@@ -79,20 +80,35 @@ func New(options Options) *Metrics {
 	}, []string{"backend"})
 	m.rejected = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "gateway_rejected_total",
-		Help: "Request rejections by routing or queue failure reason.",
+		Help: "Request rejections by rate limit, routing, or queue failure reason.",
 	}, []string{"reason"})
+	m.rejected.WithLabelValues("rate_limit")
 	m.rejected.WithLabelValues("queue_full")
 	m.rejected.WithLabelValues("queue_timeout")
 	m.rejected.WithLabelValues("no_backend")
 	m.registry.MustRegister(m.queueWait, m.rejected)
 
-	// Register queue observations only for configured backend names.
+	// Register health and queue observations only for configured backend names.
 	for name, admission := range options.Backends {
 		m.backends[name] = true
 		m.duration.WithLabelValues(name)
 		m.ttft.WithLabelValues(name)
 		m.active.WithLabelValues(name)
 		m.queueWait.WithLabelValues(name)
+
+		if health := options.Health; health != nil {
+			m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+				Name:        "gateway_backend_healthy",
+				Help:        "Backend health after probe thresholds (1 healthy, 0 otherwise).",
+				ConstLabels: prometheus.Labels{"backend": name},
+			}, func() float64 {
+				if healthy, _ := health.Availability(name); healthy {
+					return 1
+				}
+
+				return 0
+			}))
+		}
 
 		if admission != nil {
 			m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -220,6 +236,13 @@ func Admission(ctx context.Context, backend string, elapsed time.Duration, err e
 func SelectBackend(ctx context.Context, name string) {
 	if state, ok := ctx.Value(contextKey{}).(*request); ok && state.metrics.backends[name] {
 		state.backend = name
+	}
+}
+
+// RateLimited counts requests denied by the authenticated key's request limit.
+func RateLimited(ctx context.Context) {
+	if state, ok := ctx.Value(contextKey{}).(*request); ok {
+		state.metrics.rejected.WithLabelValues("rate_limit").Inc()
 	}
 }
 

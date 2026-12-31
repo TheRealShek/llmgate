@@ -116,6 +116,7 @@ func run(ctx context.Context) error {
 		MaxScrapes:    maxConcurrentScrapes,
 		ScrapeTimeout: metricsScrapeTimeout,
 		Backends:      admissions,
+		Health:        registry,
 	})
 
 	routes := gateway.NewHandler(gateway.HandlerOptions{

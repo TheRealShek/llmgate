@@ -9,3 +9,7 @@ deploy/.env.*
 # Visualizer dependencies and build output.
 /visualizer/node_modules/
 /visualizer/dist/
+
+# Local evaluation output and projections derived from frozen schedules.
+/bench/results/
+/bench/schedules/*.projection.json

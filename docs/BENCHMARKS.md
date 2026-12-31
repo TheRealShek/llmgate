@@ -2,19 +2,19 @@
 
 Historical single-slot baselines for `llmgate` running **GLM-Edge-4B-Chat Q6_K** on CUDA (`llama.cpp` `b11681`, RTX 3060 Laptop GPU, 6 GiB VRAM, `2048`-token context, `1` parallel slot). Dated historical runs, early CPU baselines, and full reproduction scripts live in [EXPERIMENTS.md](EXPERIMENTS.md).
 
-Raw machine-readable run artifacts live under `bench/results/`.
+Frozen schedules live in [bench/schedules](../bench/schedules/). Raw outputs stay local in `bench/results/`.
 
 ## Phase 2 overload and recovery
 
 On Dec 31, 2026, the GPU delivered **2 on-time replies/s** in both 24-second
 holds. At 8 arrivals/s the queue filled, rejected excess work and drained when
-traffic returned to 1/s. The [nine runs](../bench/results/2026-12-31-phase2/)
+traffic returned to 1/s. The nine runs
 support the local Phase 2 safety checks. These short windows do not establish
 maximum sustained capacity or a latency guarantee during failures.
 
 ### Capacity and overload
 
-The initial [two-caller example](../bench/results/2026-12-31-phase2/smoke/)
+The initial [two-caller example](../bench/schedules/two-caller-example.schedule.json)
 completed one request naturally. Three ended at the output cap. For the
 [holds](../bench/schedules/2026-12-31-phase2-hold.schedule.json) and
 [sweeps](../bench/schedules/2026-12-31-phase2-sweep.schedule.json) both callers
@@ -50,13 +50,13 @@ The GPU stayed online.
 
 | Run | CPU batch / microbatch | On time | GPU alternates completed | Interrupted streams | Queue full |
 | --- | --- | ---: | ---: | ---: | ---: |
-| [1](../bench/results/2026-12-31-phase2/fault1/) | Engine defaults | 32/48 | 5 | 2 | 0 |
-| [2](../bench/results/2026-12-31-phase2/fault2/) | Engine defaults | 21/48 | 5 | 1 | 7 |
-| [3](../bench/results/2026-12-31-phase2/fault3/) | 64 / 64 | 41/48 | 3 | 2 | 0 |
-| [4](../bench/results/2026-12-31-phase2/fault4/) | 64 / 64 | 39/48 | 3 | 2 | 0 |
+| 1 | Engine defaults | 32/48 | 5 | 2 | 0 |
+| 2 | Engine defaults | 21/48 | 5 | 1 | 7 |
+| 3 | 64 / 64 | 41/48 | 3 | 2 | 0 |
+| 4 | 64 / 64 | 39/48 | 3 | 2 | 0 |
 
 Run 2 had a slow cancellation. The gateway drained, but the CPU circuit
-reopened and one engine slot remained busy. The [engine log](../bench/results/2026-12-31-phase2/fault2/engine.log)
+reopened and one engine slot remained busy. The engine log
 shows 26.71s between cancellation and release. A later check found zero busy
 slots. Runs 3 and 4 used smaller CPU batches with the same frozen schedule.
 The CPU circuit opened and closed twice per run.
@@ -90,35 +90,31 @@ one failure to open the circuit, 2s cooldown, 2s counting timeout and 3s
 stream idle and upstream header timeouts. Use gpu alone for capacity, then
 cpu followed by gpu for faults. Set LG_KEYS privately to a JSON object mapping
 developer and assistant to distinct API keys. Keep credentials outside files
-in the checkout. For faults add the CPU slots URL after a comma.
+in the checkout. For faults use `-evidence-backends gpu,cpu` and append the CPU slots URL after a comma.
 
 ```sh
 name=2026-12-31-phase2-sweep
-base=bench/results/2026-12-31-phase2
-out=bench/results/$(date +%F)-sweep-replay
+out=bench/results/$(date +%F-%H%M%S)-sweep-replay
+go run ./cmd/eval project -schedule "bench/schedules/$name.schedule.json" -out "$out/projection.json"
 go run ./cmd/eval run -schedule "bench/schedules/$name.schedule.json" \
   -target http://127.0.0.1:19840 -caller-keys-env LG_KEYS -max-workers 24 \
-  -metrics-url http://127.0.0.1:19840/v1/metrics -evidence-backends gpu,cpu \
+  -metrics-url http://127.0.0.1:19840/v1/metrics -evidence-backends gpu \
   -slots-url http://127.0.0.1:19843/slots -evidence-interval 100ms -out "$out"
-go run ./cmd/eval score -projection "$base/$name.projection.json" \
+go run ./cmd/eval score -projection "$out/projection.json" \
   -manifest "$out/manifest.json" -results "$out/results.jsonl"
 ```
 
 All nine runs passed integrity and generator checks. Offline scoring uses only
-client results and reports `insufficient_evidence` for the holds. For the safety
-checks, inspect `evidence.jsonl` (100ms target, gaps during failed polls),
-`drain*.json` (separate post-run snapshots where available), `faults.json`
-(action times), `events.jsonl` (selected gateway events) and `attempts.jsonl`
-(usage rows joined to schedule IDs, with key IDs replaced by caller names).
-A move before generation can have only an attempt 2 usage row. Sampling can
-miss short spikes. The [retry integration tests](../internal/gateway/retry_integration_test.go)
+client results and reports `insufficient_evidence` for the holds. The safety
+checks also used sampled queue depths, engine slot occupancy, post-run
+snapshots, gateway events and Postgres usage rows matched by request ID.
+Sampling can miss short spikes. The [retry integration tests](../internal/gateway/retry_integration_test.go)
 also exercise the commitment boundary directly.
 
 ## Queued backend-death check (Phase 2, Oct 29, 2026)
 
 Killed a disposable CPU `llama.cpp` process with JSON and SSE requests queued behind an active stream. Both queued requests migrated to the healthy GPU backend; the committed CPU stream ended with a terminal error and no `[DONE]`. With the GPU disconnected from the test network, a second CPU kill returned `503` for queued work.
 
-- **Artifacts:** [after-fix](../bench/results/2026-10-29-queued-kill-after-fix.json) · [before-fix](../bench/results/2026-10-29-queued-kill-before-fix.json)
 - **What it fixed:** Releasing a dead backend's active slot could grant a waiter before `/health` noticed the outage. Prompt-counting transport/read failures and HTTP 5xx now select one alternate backend before quota reservation within the shared two-selection limit.
 - **Accounting:** Migrated requests recorded only GPU `:attempt-2` usage rows; interrupted/canceled generation retained allowance when usage was unknown; Redis matched known usage plus retained allowances.
 
@@ -133,7 +129,6 @@ Completed 20 measured SSE requests with two concurrent clients (after two exclud
 | Median client response time through `[DONE]` | 589.58 ms | 5660.94 ms |
 
 - **Batch window:** `11.323 s` (`1.766` req/s, `56.522` completion tokens/s), `0` rejections/failures.
-- **Artifacts:** [raw results](../bench/results/2026-10-29-concurrent-gpu-cpu.json) · [metadata](../bench/results/2026-10-29-concurrent-gpu-cpu.metadata.json)
 
 ## Final authenticated single-stream baseline (Phase 1, Oct 25, 2026)
 
@@ -148,7 +143,6 @@ Completed 20 measured SSE requests with two concurrent clients (after two exclud
 | Median backend decode speed | 57.24 tokens/s | 57.44 tokens/s |
 | Completion tokens per stream | 99 | 99 |
 
-- **Artifacts:** [raw results](../bench/results/2026-10-25-durable-accounting-gpu.json) · [metadata](../bench/results/2026-10-25-durable-accounting-gpu.metadata.json) · [14 fault/durability checks](../bench/results/2026-10-25-phase1-final-verification.json)
 - **Overhead:** `+16.53 ms` median first-content latency over direct inference (prompt counting, Redis admission + disk sync, proxying, and loopback vs bridge-IP transport).
 
 ## Key takeaways

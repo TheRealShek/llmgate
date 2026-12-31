@@ -327,4 +327,4 @@ These components are specified in [SPEC.md](SPEC.md) and not yet implemented:
 - **Phase 5:** engine cache signals or bounded expiring prefix prediction index
   with wait-plus-prefill cost estimation.
 - **Phase 6:** reproducible three-policy comparison on matching replicas (or
-  documented local hardware limitation) with published raw results.
+  documented local hardware limitation) with reproducible schedules and a Markdown summary.

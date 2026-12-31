@@ -179,9 +179,10 @@ drain time.
    rejections, and backlog drain when arrivals drop back down.
 3. **Fault check:** Kill, hang, and restore a backend under load. Confirm
    exclusion, alternate success, recovery trial, and no leaked slots.
-4. **Save outputs:** Store `manifest.json` and `results.jsonl` under
-   `bench/results/` without credentials or request bodies so reports can be
-   re-scored offline with `cmd/eval score`.
+4. **Save outputs locally.** Keep projections, manifests, results and evidence
+   under a dated, ignored `bench/results/` directory. Exclude credentials and
+   request bodies. Use `cmd/eval score` for offline scoring. Commit the frozen
+   schedule and summarize the setup, findings and limitations in Markdown.
 
 ## Prefix caching and routing
 
@@ -326,8 +327,8 @@ linked tests or report support the whole phase.
 
 - [ ] Run the three-policy comparison on matching replicas with `cmd/eval` and
   repeat a fault check with the candidate policy enabled.
-- [ ] Publish the comparison table, raw `bench/results/` outputs, key
-  tradeoffs, and limitations in `README.md` / `BENCHMARKS.md`.
+- [ ] Publish the comparison table, reproduction steps, key tradeoffs
+  and limitations in `README.md` / `BENCHMARKS.md`.
 - [ ] **Done** when another developer can reproduce the comparison and explain
   which policy to run for each workload.
 

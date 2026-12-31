@@ -2,6 +2,95 @@
 
 Summaries of exploratory and historical runs for `llmgate`, plus reproduction commands. Current verified baselines live in [BENCHMARKS.md](BENCHMARKS.md).
 
+## Dec 31, 2026. Two Qwen replicas on one RTX 3060
+
+Two copies of the GLM baseline exceed 6 GiB. To test gateway placement
+without changing engines, we loaded the smaller
+[Qwen2.5-1.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/blob/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf)
+in two independent `llama.cpp` processes. The model SHA-256 was
+`6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e`.
+
+With another application using 1,839 MiB, the laptop had 3,975 MiB free
+before startup. Each server offloaded 29/29 layers and used 1,190 MiB
+at readiness, including a 56 MiB KV buffer. The lowest free memory sampled
+every 250 ms was 1,580 MiB. The two queues and KV caches were independent,
+but the servers shared GPU compute and memory bandwidth.
+
+The [two-caller fixture](../bench/schedules/two-caller-example.schedule.json)
+used a single test key. The warmup went to A. The four measured requests
+alternated B, A, B, A and all returned HTTP 200. Three hit their output cap.
+Next, all three [prefix requests](../bench/schedules/2026-12-31-prefix-cache.schedule.json)
+went to A and finished with `stop`. The first slot was already warm.
+
+| Request | Evaluated | Cached | Postgres prompt tokens | First text |
+| --- | ---: | ---: | ---: | ---: |
+| Warehouse, bin 12 | 659 | 24 | 683 | 113 ms |
+| Warehouse, bin 35 | 8 | 675 | 683 | 23 ms |
+| Weather control | 660 | 24 | 684 | 112 ms |
+
+The control also preferred A but reused only 24 tokens. The gateway counted
+three preferences and five fallbacks including warmup. Both runs peaked at
+one active client request, so GPU contention and sustained capacity remain
+untested. Compare overlapping requests against one server with two slots
+before drawing conclusions about throughput.
+
+### Reproduce the Qwen check
+
+Start from [two-backend Compose](../deploy/docker-compose.two-backends.yml)
+with a temporary override. Mount the same GGUF on both services via
+`LLMGATE_MODEL_PATH`, grant **both** services `gpus: all` and replace both
+commands with the following arguments on the pinned `b11681` image.
+
+```text
+--model /models/model.gguf --alias qwen2.5-1.5b-instruct --host 0.0.0.0 --port 8080
+--ctx-size 2048 --parallel 1 --threads 3 --device CUDA0 --n-gpu-layers all
+--cache-prompt --cache-ram 0 --cache-reuse 0 -lv 4
+```
+
+Set `GATEWAY_BACKENDS` to
+`[{"name":"a","url":"http://backend-gpu:8080"},{"name":"b","url":"http://backend-cpu:8080"}]`
+and `GATEWAY_ROUTING_POLICY=prefix_affinity`. Use fresh Postgres and Redis,
+one gateway slot per server, a 1s health interval and one success to recover.
+Export `LLMGATE_API_KEY` for a test key (60 RPM, 100,000 tokens/day) and
+`GATEWAY_URL` for the loopback gateway. Change only the model field in local
+copies of the frozen inputs. Run from the repository root with a fresh output path.
+
+```sh
+out=bench/results/2026-12-31-qwen-experiment/replay
+mkdir -p "$out"
+for s in two-caller-example 2026-12-31-prefix-cache; do
+  jq '(.warmup[],.requests[]) |= (.payload.model="qwen2.5-1.5b-instruct")' \
+    "bench/schedules/$s.schedule.json" > "$out/$s.json"
+  go run ./cmd/eval run -schedule "$out/$s.json" -target "$GATEWAY_URL" \
+    -out "$out/$s" -policy prefix_affinity
+done
+```
+
+## Dec 31, 2026. Prefix reuse on a single GLM backend
+
+Start a fresh pinned `b11681` GLM-Edge-4B-Chat Q6_K backend with the Compose
+model alias, 20 GPU layers, six threads, a 2,048-token context and one slot.
+Set `--cache-prompt --cache-ram 0 --cache-reuse 0`. Point `BACKEND_URL` at
+its loopback endpoint. Run the [three requests](../bench/schedules/2026-12-31-prefix-cache.schedule.json)
+without a warmup or a gateway key.
+
+```sh
+env -u LLMGATE_API_KEY go run ./cmd/eval run \
+  -schedule bench/schedules/2026-12-31-prefix-cache.schedule.json \
+  -target "$BACKEND_URL" -max-workers 1 \
+  -out bench/results/2026-12-31-prefix-cache-experiment
+```
+
+| Prompt | Evaluated | Cached | Reported prompt tokens | First text |
+| --- | ---: | ---: | ---: | ---: |
+| Warehouse, bin 12 | 659 | 0 | 659 | 605 ms |
+| Warehouse, bin 35 | 5 | 654 | 659 | 118 ms |
+| Weather control | 709 | 2 | 711 | 605 ms |
+
+The second question changed just the bin number. The server reported all
+659 prompt tokens for accounting even though it only evaluated five.
+This single run does not establish behavior after restart or eviction.
+
 ## Dec 31, 2026. Admission and routing under load
 
 The capacity experiment

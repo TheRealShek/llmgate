@@ -46,7 +46,9 @@ remaining work.
 One GPU process used [3,692 MiB in the local test](EXPERIMENTS.md#oct-16-2026--local-cpu-vs-gpu-feasibility-check).
 Two copies exceed the laptop's 6 GiB of VRAM. For a symmetric routing
 comparison, run two matching CPU processes (same threads, model, quantization,
-context, slots, and cache settings) and check memory first.
+context, slots, and cache settings) and check memory first. For a GPU
+placement check, [two smaller Qwen replicas](EXPERIMENTS.md#dec-31-2026-two-qwen-replicas-on-one-rtx-3060)
+fit together. They share one GPU, so measure contention separately.
 
 ### Reference workload
 
@@ -209,19 +211,16 @@ resolve that before comparing routing policies.
 | Policy | Information used | What can go wrong |
 | --- | --- | --- |
 | Least-loaded (implemented) | Active + waiting requests per eligible backend | An idle replica may re-prefill the entire manual. |
-| Prefix affinity (planned) | Hash of a prompt prefix + backend name | Evicted cache or every caller queuing on one backend. |
+| Prefix affinity (opt-in) | Hash of a prompt prefix + backend name | Evicted cache or every caller queuing on one backend. |
 | KV-aware routing (planned) | Estimated reusable tokens + current queue wait | Stale cache hints can send work to the wrong server. |
 
-Today [prompt counting](../internal/quota/counter.go) runs on the selected
-backend. For prefix affinity and KV-aware routing, extract a simple prefix
-before selection (e.g., raw message prefix or a lightweight helper) with a
-short deadline and fall back to least-loaded on timeout. Keep authoritative
-counting on the chosen backend.
-
-For **prefix affinity**, use rendezvous hashing over the prefix and each
-eligible backend name. Fall back to least-loaded when the preferred backend's
-queue exceeds a threshold. Check that unique prompts sharing only a system
-template still spread across replicas.
+The default is `least_loaded`. Set `GATEWAY_ROUTING_POLICY=prefix_affinity`
+to hash the optional system text and the first 512 bytes of user text.
+[Prefix extraction](ARCHITECTURE.md#42-choose-a-backend) falls back to load
+on short, unsupported or late input. Rendezvous hashing selects a preferred
+eligible backend. Use it if the request can start or wait first in line.
+Otherwise use least-loaded. [Prompt counting](../internal/quota/counter.go)
+always runs on the selected backend.
 
 For **KV-aware routing**, compare estimated `queue_wait + uncached_prefill`
 across eligible backends so an idle cold backend wins when a warm backend's
@@ -255,11 +254,11 @@ The [current registry](../internal/metrics/metrics.go) exports:
 - `gateway_queue_depth{backend}`
 - `gateway_queue_wait_seconds{backend}` (histogram)
 - `gateway_rejected_total{reason}` (`rate_limit`, `queue_full`, `queue_timeout`, `no_backend`)
+- `gateway_prefix_route_total{result}` (`preferred`/`fallback`)
 
 Still planned:
 
-- **Phases 3-5:** `gateway_tokens_total{backend, kind}` (prompt/completion) and
-  `gateway_prefix_route_total{result}` (`preferred`/`fallback`).
+- **Phases 3-5:** `gateway_tokens_total{backend, kind}` (prompt/completion).
 
 ## Six-phase roadmap
 
@@ -298,19 +297,22 @@ linked tests or report support the whole phase.
 
 ### Phase 3. Verify prefix caching on one backend
 
-- [ ] Configure the pinned engine and add cold, repeated, and early-diverging
-  cases to `cmd/eval`. Record evaluated prompt tokens and unknown usage.
+- [x] Run the [cold, repeated and early-diverging cases](EXPERIMENTS.md#dec-31-2026-prefix-reuse-on-a-single-glm-backend)
+  with `cmd/eval`. Record evaluated tokens separately from usage, which stays
+  unknown when absent.
 - [ ] Test restart, competing prompts, and multiple slots. Confirm quota
   treatment stays correct when caching is enabled.
 - [ ] **Done** when engine evidence shows where reuse occurs or rules it out.
 
 ### Phase 4. Route by prefix affinity
 
-- [ ] Extract a bounded pre-selection prefix with timeout fallback to
+- [x] Extract a bounded pre-selection prefix with timeout fallback to
   least-loaded.
-- [ ] Implement rendezvous selection and queue-depth fallback. Count
-  preferences and fallbacks. Ensure retries exclude the failed backend and
-  unique prompts sharing only a template spread across replicas.
+- [x] Implement and test rendezvous selection and queue-depth fallback in
+  the [router](../internal/router/router.go), including retry exclusion.
+- [x] Pass the prefix through gateway attempts and count preferences and
+  fallbacks. Verify unique prompts sharing only a template spread across
+  replicas.
 - [ ] **Done** when repeated prefixes select a stable eligible backend,
   overload triggers fallback, and Phase 2 safety checks still pass.
 

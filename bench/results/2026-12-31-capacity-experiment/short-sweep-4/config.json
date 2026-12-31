@@ -1,0 +1,40 @@
+{
+  "reroutes": {
+    "prompt_count": 3
+  },
+  "image": "sha256:53bec65a6120e8ab8cb76af725c3b05a7f098b5308c96e5d9f8dad98f1f1f639",
+  "args": [
+    "--model",
+    "/models/model.gguf",
+    "--alias",
+    "glm-edge-4b-chat",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "8080",
+    "--ctx-size",
+    "2048",
+    "--parallel",
+    "4",
+    "--threads",
+    "6",
+    "--device",
+    "CUDA0",
+    "--n-gpu-layers",
+    "all",
+    "--no-cache-prompt",
+    "--verbosity",
+    "4"
+  ],
+  "backend": [
+    "0.00.540.918 I load_tensors: offloaded 41/41 layers to GPU",
+    "0.00.913.069 I llama_kv_cache:      CUDA0 KV buffer size =   240.00 MiB",
+    "0.00.915.463 I resolve_fused_ops: Flash Attention enabled",
+    "0.00.925.416 I sched_reserve:      CUDA0 compute buffer size =    72.51 MiB",
+    "0.00.925.419 I sched_reserve:  CUDA_Host compute buffer size =    24.52 MiB",
+    "0.00.987.413 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 512, kv_unified = 'false'"
+  ],
+  "initial_free_mib_and_temp_c": "287, 69.81",
+  "gateway_slots": 4,
+  "schedule": "bench/schedules/2026-12-31-short-sweep.schedule.json"
+}

@@ -1,0 +1,185 @@
+{
+  "backend": "llama.cpp b11681 CUDA, GLM-Edge-4B-Chat Q6_K, RTX 3060 Laptop GPU, one slot, no prompt caching",
+  "schedule": "bench/schedules/2026-12-31-single-gpu-experiment.schedule.json",
+  "method": "Direct streaming, 4 fixture prompts every 4s per run, one excluded warmup. Medians across measured streams including length-capped answers. First text from actual start. Decode rate from llama.cpp predicted_per_second. GPU CSV local time Asia/Kolkata, 100 ms polling, whole device. Active samples exclude first 200 ms of each request, aligned approximately using manifest finish minus last end offset.",
+  "evaluator": "First five runs used working tree cmd/eval with tracing disabled. Final two runs and integrity checks used e6c2e6895273459183ac5d9fb2e6f93d84d6894a.",
+  "runs": {
+    "auto-1": {
+      "streams": 4,
+      "length_capped": 3,
+      "median_decode_tps": 57.979,
+      "median_first_text_ms": 33.527,
+      "median_128_token_e2e_ms": 2222.46,
+      "score": [
+        "Integrity: pass",
+        "Generator validity: valid",
+        "Acceptance: fail (caller \"developer\" on_time_rate=0.0000 below target=0.9000)"
+      ],
+      "active_medians": {
+        "memory_mhz": 6001.0,
+        "sm_mhz": 1162.0,
+        "watts": 69.32,
+        "gpu_util_pct": 98.0,
+        "memory_util_pct": 89.0,
+        "temperature_c": 65.0,
+        "device_used_mib": 5547.0
+      }
+    },
+    "off": {
+      "streams": 4,
+      "length_capped": 3,
+      "median_decode_tps": 54.618,
+      "median_first_text_ms": 206.053,
+      "median_128_token_e2e_ms": 2546.115,
+      "score": [
+        "Integrity: pass",
+        "Generator validity: valid",
+        "Acceptance: fail (caller \"developer\" on_time_rate=0.0000 below target=0.9000)"
+      ],
+      "active_medians": {
+        "memory_mhz": 6001.0,
+        "sm_mhz": 1177.0,
+        "watts": 66.64,
+        "gpu_util_pct": 98.0,
+        "memory_util_pct": 83.0,
+        "temperature_c": 68.94,
+        "device_used_mib": 5623.0
+      }
+    },
+    "auto-2": {
+      "streams": 4,
+      "length_capped": 3,
+      "median_decode_tps": 56.896,
+      "median_first_text_ms": 32.603,
+      "median_128_token_e2e_ms": 2259.875,
+      "score": [
+        "Integrity: pass",
+        "Generator validity: valid",
+        "Acceptance: fail (caller \"developer\" on_time_rate=0.0000 below target=0.9000)"
+      ],
+      "active_medians": {
+        "memory_mhz": 6001.0,
+        "sm_mhz": 1140.0,
+        "watts": 66.47,
+        "gpu_util_pct": 98.0,
+        "memory_util_pct": 88.0,
+        "temperature_c": 72.0,
+        "device_used_mib": 5547.0
+      }
+    },
+    "ub128": {
+      "streams": 4,
+      "length_capped": 3,
+      "median_decode_tps": 60.815,
+      "median_first_text_ms": 37.036,
+      "median_128_token_e2e_ms": 2130.581,
+      "score": [
+        "Integrity: pass",
+        "Generator validity: valid",
+        "Acceptance: fail (caller \"developer\" on_time_rate=0.0000 below target=0.9000)"
+      ],
+      "active_medians": {
+        "memory_mhz": 6001.0,
+        "sm_mhz": 1245.0,
+        "watts": 77.77,
+        "gpu_util_pct": 98.0,
+        "memory_util_pct": 92.0,
+        "temperature_c": 72.66,
+        "device_used_mib": 5491.0
+      }
+    },
+    "kv8": {
+      "streams": 4,
+      "length_capped": 3,
+      "median_decode_tps": 58.597,
+      "median_first_text_ms": 33.116,
+      "median_128_token_e2e_ms": 2215.507,
+      "score": [
+        "Integrity: pass",
+        "Generator validity: valid",
+        "Acceptance: fail (caller \"developer\" on_time_rate=0.0000 below target=0.9000)"
+      ],
+      "active_medians": {
+        "memory_mhz": 6001.0,
+        "sm_mhz": 1237.0,
+        "watts": 71.35,
+        "gpu_util_pct": 98.0,
+        "memory_util_pct": 90.0,
+        "temperature_c": 73.56,
+        "device_used_mib": 5437.0
+      }
+    },
+    "ub128-2": {
+      "streams": 4,
+      "length_capped": 3,
+      "median_decode_tps": 59.831,
+      "median_first_text_ms": 32.871,
+      "median_128_token_e2e_ms": 2148.47,
+      "score": [
+        "Integrity: pass",
+        "Generator validity: valid",
+        "Acceptance: fail (caller \"developer\" on_time_rate=0.0000 below target=0.9000)"
+      ],
+      "active_medians": {
+        "memory_mhz": 6001.0,
+        "sm_mhz": 1192.0,
+        "watts": 68.92,
+        "gpu_util_pct": 98.0,
+        "memory_util_pct": 91.0,
+        "temperature_c": 70.84,
+        "device_used_mib": 5491.0
+      }
+    },
+    "auto-3": {
+      "streams": 4,
+      "length_capped": 3,
+      "median_decode_tps": 56.941,
+      "median_first_text_ms": 32.892,
+      "median_128_token_e2e_ms": 2252.507,
+      "score": [
+        "Integrity: pass",
+        "Generator validity: valid",
+        "Acceptance: fail (caller \"developer\" on_time_rate=0.0000 below target=0.9000)"
+      ],
+      "active_medians": {
+        "memory_mhz": 6001.0,
+        "sm_mhz": 1147.0,
+        "watts": 70.73,
+        "gpu_util_pct": 98.0,
+        "memory_util_pct": 88.0,
+        "temperature_c": 72.94,
+        "device_used_mib": 5547.0
+      }
+    }
+  },
+  "pooled": {
+    "auto": {
+      "streams": 12,
+      "length_capped": 9,
+      "median_decode_tps": 57.606,
+      "median_first_text_ms": 33.168,
+      "median_128_token_e2e_ms": 2225.786
+    },
+    "off": {
+      "streams": 4,
+      "length_capped": 3,
+      "median_decode_tps": 54.618,
+      "median_first_text_ms": 206.053,
+      "median_128_token_e2e_ms": 2546.115
+    },
+    "ub128": {
+      "streams": 8,
+      "length_capped": 6,
+      "median_decode_tps": 60.133,
+      "median_first_text_ms": 35.667,
+      "median_128_token_e2e_ms": 2145.576
+    },
+    "kv8": {
+      "streams": 4,
+      "length_capped": 3,
+      "median_decode_tps": 58.597,
+      "median_first_text_ms": 33.116,
+      "median_128_token_e2e_ms": 2215.507
+    }
+  }
+}

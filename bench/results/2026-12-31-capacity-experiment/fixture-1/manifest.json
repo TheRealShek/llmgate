@@ -1,0 +1,50 @@
+{
+  "result_schema_version": 2,
+  "scoring_rule_version": 2,
+  "run_id": "dnynd1asz2jj-fc418fbd",
+  "experiment_id": "two-caller-example",
+  "policy": "slots-1",
+  "split": "fixture",
+  "seed": 1,
+  "schedule_sha256": "8083023bbc6d64bfaa748314bcc57078bc954d96f3a3721444a6a88f703212e9",
+  "warmup_sha256": "7aaf5624366452cddd76c1c4bb5615cf2cd94071bedeaa0b82cc809cfbfb3279",
+  "warmup_count": 1,
+  "warmup_completed": true,
+  "warmup_results": [
+    {
+      "id": "warmup-1",
+      "caller": "developer",
+      "stream": true,
+      "request_id": "RD4LTOG7MBA2F2TC4X43R6FRG7",
+      "http_status": 200,
+      "e2e_ms": 342.133568,
+      "prompt_tokens": 12,
+      "completion_tokens": 3,
+      "timings": {
+        "prompt_n": 12,
+        "cache_n": 0,
+        "predicted_n": 3,
+        "prompt_ms": 234.653,
+        "predicted_ms": 39.797,
+        "predicted_per_second": 50.255044350076645
+      },
+      "client_status": "ok"
+    }
+  ],
+  "target_url": "http://127.0.0.1:19836",
+  "connection_policy": "new_connection",
+  "max_workers": 16,
+  "measured_window_ms": 4000,
+  "drain_timeout_ms": 5000,
+  "max_start_delay_ms": 25,
+  "cold_warm_state": "one warmup, prompt caching disabled",
+  "model_revision": "GLM-Edge-4B-Chat Q6_K",
+  "code_revision": "e6c2e68",
+  "started_at_utc": "2026-12-31T04:52:19.689775215Z",
+  "finished_at_utc": "2026-12-31T04:52:27.461000373Z",
+  "peak_active_workers": 3,
+  "forced_termination": false,
+  "scheduled_count": 4,
+  "result_count": 4,
+  "results_sha256": "6822b99ade28229da872b81a98a2c72dcd863ef86d70dc9b51135190fbdc7683"
+}

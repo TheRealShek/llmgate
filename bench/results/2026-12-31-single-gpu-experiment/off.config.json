@@ -1,0 +1,37 @@
+{
+  "image": "sha256:53bec65a6120e8ab8cb76af725c3b05a7f098b5308c96e5d9f8dad98f1f1f639",
+  "args": [
+    "--model",
+    "/models/model.gguf",
+    "--alias",
+    "glm-edge-4b-chat",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "8080",
+    "--ctx-size",
+    "2048",
+    "--parallel",
+    "1",
+    "--threads",
+    "6",
+    "--device",
+    "CUDA0",
+    "--n-gpu-layers",
+    "all",
+    "--no-cache-prompt",
+    "--flash-attn",
+    "off",
+    "--verbosity",
+    "4"
+  ],
+  "backend": [
+    "0.00.465.925 I load_tensors: offloaded 41/41 layers to GPU",
+    "0.00.465.928 I load_tensors:   CPU_Mapped model buffer size =   142.43 MiB",
+    "0.00.465.929 I load_tensors:        CUDA0 model buffer size =  3244.16 MiB",
+    "0.00.832.615 I llama_context: flash_attn            = disabled",
+    "0.00.834.857 I llama_kv_cache:      CUDA0 KV buffer size =   240.00 MiB",
+    "0.00.847.930 I sched_reserve:      CUDA0 compute buffer size =   133.01 MiB",
+    "0.00.847.932 I sched_reserve:  CUDA_Host compute buffer size =    31.01 MiB"
+  ]
+}

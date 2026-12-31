@@ -2,6 +2,55 @@
 
 Summaries of exploratory and historical runs for `llmgate`, plus reproduction commands. Current verified baselines live in [BENCHMARKS.md](BENCHMARKS.md).
 
+## Dec 31, 2026. First wait estimates
+
+On the [two Qwen replicas](#reproduce-the-qwen-check), the two first waiters
+on A averaged **693 ms** from acquisition start to grant. The mean prediction
+was **552 ms** and mean absolute error was **141 ms**. Both pairs went to A
+while B was idle. Predictions had no effect on placement. This small run
+checks measurement wiring. Two waits cannot establish predictive accuracy.
+
+Use a fresh dual Qwen stack and the environment from the linked setup.
+First replay the two-caller fixture with only the model changed. Then change
+the openings and arrival times to force two pairs onto one replica. Keep
+the same processes so the estimator retains the initial mixed workload.
+
+```sh
+out=bench/results/2026-12-31-wait-estimate/replay
+mkdir -p "$out"
+for s in two-caller-example paired; do
+  jq --arg mode "$s" '
+    (.warmup[],.requests[]) |= (.payload.model="qwen2.5-1.5b-instruct")
+    | if $mode=="paired" then
+        .requests[1].arrival_ms=100 | .requests[3].arrival_ms=2100
+        | (.warmup[],.requests[]) |= (
+            .payload.max_tokens=128 |
+            .payload.messages[0].content=(("Warehouse inventory record. " * 22) +
+              "List 100 numbered items in a warehouse with a short description of each."))
+      else . end
+  ' bench/schedules/two-caller-example.schedule.json > "$out/$s.json"
+  curl -fsS "$GATEWAY_URL/v1/metrics" > "$out/$s-before.prom"
+  go run ./cmd/eval run -schedule "$out/$s.json" -target "$GATEWAY_URL" \
+    -out "$out/$s" -policy prefix_affinity
+  curl -fsS "$GATEWAY_URL/v1/metrics" > "$out/$s-after.prom"
+done
+```
+
+Compare the deltas of `gateway_wait_estimate_seconds_sum` and
+`gateway_wait_estimate_seconds_count` by kind. No estimates were unavailable.
+All four paired replies reached the output cap and reused 133 of 134 prompt
+tokens. This workload measures waiting, not answer quality or goodput.
+
+### Check missing overlap history
+
+On a fresh stack, repeat the loop above with a new output path. For the
+paired schedule use arrivals of 0, 40, 100 and 3000 ms. Remove the repeated
+warehouse prefix from just the second request, leaving the list instruction.
+The first two streams ran on A and B with 1,531 ms of overlapping text.
+The third request queued on A. Only solo history was available, so A
+reported one unavailable estimate and no predicted wait. This verifies
+the fallback, not the accuracy of a prediction trained on overlapping work.
+
 ## Dec 31, 2026. Shared GPU contention
 
 **Two replicas fit in memory, but they compete for compute.** The same

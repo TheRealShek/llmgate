@@ -47,6 +47,9 @@ type Assignment struct {
 	releaseSlot func()
 	recorded    bool
 	released    bool
+	firstWaiter bool
+	predicted   time.Duration
+	succeeded   bool
 }
 
 // RecordOutcome updates the circuit only while this assignment still owns its generation.
@@ -68,6 +71,7 @@ func (a *Assignment) RecordOutcome(outcome InferenceOutcome) {
 	}
 
 	if outcome == InferenceSucceeded {
+		a.succeeded = true
 		if c.trial {
 			c.generation++
 
@@ -119,6 +123,14 @@ func (a *Assignment) Release() {
 	}
 
 	if a.releaseSlot != nil {
+		work := &r.work[a.index]
+		if !work.started.IsZero() {
+			if a.succeeded && a.generation == c.generation {
+				work.finish(time.Now())
+			}
+			work.started = time.Time{}
+		}
+
 		a.releaseSlot()
 	}
 

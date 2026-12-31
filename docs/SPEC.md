@@ -259,6 +259,8 @@ The [current registry](../internal/metrics/metrics.go) exports:
 - `gateway_engine_tokens_total{backend,kind}` (evaluated/cached/generated)
 - `gateway_engine_seconds_total{backend,phase}` (prefill/decode)
 - `gateway_engine_samples_total{backend,result}` (observed/unavailable)
+- `gateway_wait_estimate_seconds{backend,kind}` (predicted/observed/absolute_error)
+- `gateway_wait_estimate_unavailable_total{backend}` (first grants without history)
 
 ## Six-phase roadmap
 
@@ -319,6 +321,8 @@ linked tests or report support the whole phase.
 ### Phase 5. Route by expected KV reuse and load
 
 - [x] Compare completed engine timings with usage and [measure shared GPU contention](EXPERIMENTS.md#dec-31-2026-shared-gpu-contention).
+- [x] [Measure first-wait estimates](EXPERIMENTS.md#dec-31-2026-first-wait-estimates)
+  on single-slot backends alongside live routing.
 - [ ] Verify pre-selection engine signals or build the bounded, expiring prefix prediction
   index (key/model/template scoped, cleared on restart/unhealthy).
 - [ ] Implement and calibrate the `queue_wait + uncached_prefill` estimate.

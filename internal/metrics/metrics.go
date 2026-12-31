@@ -40,6 +40,8 @@ type Metrics struct {
 	engineTokens  *prometheus.CounterVec
 	engineSeconds *prometheus.CounterVec
 	engineSamples *prometheus.CounterVec
+	waitEstimate  *prometheus.HistogramVec
+	waitUnknown   *prometheus.CounterVec
 	scrape        http.Handler
 	scrapeTimeout time.Duration
 	mu            sync.Mutex
@@ -78,10 +80,11 @@ func New(options Options) *Metrics {
 		Help: "Admitted streaming inference attempts currently proxying, including prefill.",
 	}, []string{"backend"})
 	m.registry.MustRegister(m.requests, m.duration, m.ttft, m.active)
+	waitBuckets := []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30}
 	m.queueWait = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "gateway_queue_wait_seconds",
 		Help:    "Time spent acquiring inference capacity, including immediate, rejected, and canceled attempts.",
-		Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30},
+		Buckets: waitBuckets,
 	}, []string{"backend"})
 	m.rejected = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "gateway_rejected_total",
@@ -118,6 +121,17 @@ func New(options Options) *Metrics {
 	}, []string{"backend", "result"})
 	m.registry.MustRegister(m.tokens, m.engineTokens, m.engineSeconds, m.engineSamples)
 
+	m.waitEstimate = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "gateway_wait_estimate_seconds",
+		Help:    "Predicted, observed and absolute error seconds for first waiters granted a slot with a prediction.",
+		Buckets: waitBuckets,
+	}, []string{"backend", "kind"})
+	m.waitUnknown = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gateway_wait_estimate_unavailable_total",
+		Help: "First waiters granted a slot without comparable history.",
+	}, []string{"backend"})
+	m.registry.MustRegister(m.waitEstimate, m.waitUnknown)
+
 	// Register health and queue observations only for configured backend names.
 	for name, admission := range options.Backends {
 		m.backends[name] = true
@@ -125,6 +139,10 @@ func New(options Options) *Metrics {
 		m.ttft.WithLabelValues(name)
 		m.active.WithLabelValues(name)
 		m.queueWait.WithLabelValues(name)
+		m.waitUnknown.WithLabelValues(name)
+		for _, kind := range []string{"predicted", "observed", "absolute_error"} {
+			m.waitEstimate.WithLabelValues(name, kind)
+		}
 		m.tokens.WithLabelValues(name, "prompt")
 		m.tokens.WithLabelValues(name, "completion")
 		m.engineTokens.WithLabelValues(name, "evaluated")
@@ -293,6 +311,24 @@ func PrefixRoute(ctx context.Context, preferred bool) {
 
 		state.metrics.prefixRoute.WithLabelValues(result).Inc()
 	}
+}
+
+// FirstWait compares the pre-admission estimate with the time to a successful grant.
+func FirstWait(ctx context.Context, backend string, predicted, actual time.Duration) {
+	state, ok := ctx.Value(contextKey{}).(*request)
+	if !ok || !state.metrics.backends[backend] {
+		return
+	}
+
+	if predicted == 0 {
+		state.metrics.waitUnknown.WithLabelValues(backend).Inc()
+		return
+	}
+
+	estimates := state.metrics.waitEstimate
+	estimates.WithLabelValues(backend, "predicted").Observe(predicted.Seconds())
+	estimates.WithLabelValues(backend, "observed").Observe(actual.Seconds())
+	estimates.WithLabelValues(backend, "absolute_error").Observe((predicted - actual).Abs().Seconds())
 }
 
 // Admission records one completed capacity acquisition before quota preparation.

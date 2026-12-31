@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/therealshek/llmgate/internal/auth"
+	"github.com/therealshek/llmgate/internal/metrics"
 	"github.com/therealshek/llmgate/internal/requestlog"
 	"github.com/therealshek/llmgate/internal/store"
 	"github.com/therealshek/llmgate/internal/trace"
@@ -164,6 +165,11 @@ func (o *Observation) Finish(ctx context.Context, returned bool) store.Usage {
 	}
 
 	return record
+}
+
+// EngineSample returns the final optional engine report after Finish has classified the response.
+func (o *Observation) EngineSample() *metrics.EngineSample {
+	return o.writer.observer.engine
 }
 
 // Write records the final outcome best-effort, independently of client cancellation.

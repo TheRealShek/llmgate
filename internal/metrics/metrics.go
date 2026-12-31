@@ -36,6 +36,10 @@ type Metrics struct {
 	queueWait     *prometheus.HistogramVec
 	rejected      *prometheus.CounterVec
 	prefixRoute   *prometheus.CounterVec
+	tokens        *prometheus.CounterVec
+	engineTokens  *prometheus.CounterVec
+	engineSeconds *prometheus.CounterVec
+	engineSamples *prometheus.CounterVec
 	scrape        http.Handler
 	scrapeTimeout time.Duration
 	mu            sync.Mutex
@@ -95,6 +99,25 @@ func New(options Options) *Metrics {
 	m.prefixRoute.WithLabelValues("fallback")
 	m.registry.MustRegister(m.queueWait, m.rejected, m.prefixRoute)
 
+	// Keep full reported usage separate from work the engine actually performed.
+	m.tokens = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gateway_tokens_total",
+		Help: "API usage tokens reported by completed attempts with valid usage.",
+	}, []string{"backend", "kind"})
+	m.engineTokens = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gateway_engine_tokens_total",
+		Help: "Evaluated, cached and generated tokens from complete engine timing samples.",
+	}, []string{"backend", "kind"})
+	m.engineSeconds = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gateway_engine_seconds_total",
+		Help: "Sum of per-request engine phase durations in seconds, including overlapping work.",
+	}, []string{"backend", "phase"})
+	m.engineSamples = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gateway_engine_samples_total",
+		Help: "Completed attempts with or without a usable engine timing sample.",
+	}, []string{"backend", "result"})
+	m.registry.MustRegister(m.tokens, m.engineTokens, m.engineSeconds, m.engineSamples)
+
 	// Register health and queue observations only for configured backend names.
 	for name, admission := range options.Backends {
 		m.backends[name] = true
@@ -102,6 +125,15 @@ func New(options Options) *Metrics {
 		m.ttft.WithLabelValues(name)
 		m.active.WithLabelValues(name)
 		m.queueWait.WithLabelValues(name)
+		m.tokens.WithLabelValues(name, "prompt")
+		m.tokens.WithLabelValues(name, "completion")
+		m.engineTokens.WithLabelValues(name, "evaluated")
+		m.engineTokens.WithLabelValues(name, "cached")
+		m.engineTokens.WithLabelValues(name, "generated")
+		m.engineSeconds.WithLabelValues(name, "prefill")
+		m.engineSeconds.WithLabelValues(name, "decode")
+		m.engineSamples.WithLabelValues(name, "observed")
+		m.engineSamples.WithLabelValues(name, "unavailable")
 
 		if health := options.Health; health != nil {
 			m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -214,6 +246,41 @@ func Authenticate(ctx context.Context, id int64) {
 	if state, ok := ctx.Value(contextKey{}).(*request); ok {
 		state.keyID = id
 	}
+}
+
+// EngineSample contains one validated engine report, independent of API usage.
+type EngineSample struct {
+	Evaluated int64
+	Cached    int64
+	Generated int64
+	PrefillMS float64
+	DecodeMS  float64
+}
+
+// CompletedInference records each completed attempt once, after the final SSE event or JSON body.
+func CompletedInference(ctx context.Context, backend string, prompt, completion *int64, sample *EngineSample) {
+	state, ok := ctx.Value(contextKey{}).(*request)
+	if !ok || !state.metrics.backends[backend] {
+		return
+	}
+
+	m := state.metrics
+	if prompt != nil && completion != nil {
+		m.tokens.WithLabelValues(backend, "prompt").Add(float64(*prompt))
+		m.tokens.WithLabelValues(backend, "completion").Add(float64(*completion))
+	}
+
+	if sample == nil {
+		m.engineSamples.WithLabelValues(backend, "unavailable").Inc()
+		return
+	}
+
+	m.engineSamples.WithLabelValues(backend, "observed").Inc()
+	m.engineTokens.WithLabelValues(backend, "evaluated").Add(float64(sample.Evaluated))
+	m.engineTokens.WithLabelValues(backend, "cached").Add(float64(sample.Cached))
+	m.engineTokens.WithLabelValues(backend, "generated").Add(float64(sample.Generated))
+	m.engineSeconds.WithLabelValues(backend, "prefill").Add(sample.PrefillMS / 1000)
+	m.engineSeconds.WithLabelValues(backend, "decode").Add(sample.DecodeMS / 1000)
 }
 
 // PrefixRoute records a backend choice, not an engine cache hit.

@@ -329,6 +329,10 @@ func (h *chatHandler) attempt(
 		})
 		release()
 
+		if record.Status == store.UsageCompleted {
+			metrics.CompletedInference(finishCtx, name, record.PromptTokens, record.CompletionTokens, observation.EngineSample())
+		}
+
 		// Classify first, then stop the completed attempt independently of the client.
 		// Cancellation does not acknowledge that remote GPU work has already stopped.
 		cancelRequest()

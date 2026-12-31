@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/therealshek/llmgate/internal/metrics"
 )
 
 // responseWriter observes only bytes accepted by the client-facing writer.
@@ -82,6 +84,7 @@ type observer struct {
 	first      func(time.Time)
 	prompt     *int64
 	completion *int64
+	engine     *metrics.EngineSample
 }
 
 // feed buffers bounded JSON or assembles SSE lines across arbitrary writes.
@@ -210,15 +213,16 @@ func (o *observer) finishEvent(at time.Time) {
 	if !o.eventFull && len(o.data) <= o.maxBytes {
 		o.inspectJSON(o.data)
 	} else {
-		o.prompt, o.completion = nil, nil
+		o.prompt, o.completion, o.engine = nil, nil, nil
 	}
 }
 
-// inspectJSON extracts backend errors and usage without retaining response text.
+// inspectJSON extracts errors, usage and optional engine timings without retaining response text.
 func (o *observer) inspectJSON(body []byte) {
 	var response *struct {
-		Usage json.RawMessage `json:"usage"`
-		Error json.RawMessage `json:"error"`
+		Usage   json.RawMessage `json:"usage"`
+		Error   json.RawMessage `json:"error"`
+		Timings json.RawMessage `json:"timings"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil || response == nil {
 		// SSE data fields may contain plain text. A JSON completion must be an object.
@@ -226,12 +230,17 @@ func (o *observer) inspectJSON(body []byte) {
 			o.malformed = true
 		}
 
-		o.prompt, o.completion = nil, nil
+		o.prompt, o.completion, o.engine = nil, nil, nil
 		return
 	}
 
 	if len(response.Error) != 0 && !bytes.Equal(bytes.TrimSpace(response.Error), []byte("null")) {
 		o.failed = true
+	}
+
+	// Timings may arrive separately from usage. Keep only the latest explicit report.
+	if len(response.Timings) != 0 {
+		o.engine = parseEngineSample(response.Timings)
 	}
 
 	if len(response.Usage) == 0 {
@@ -251,4 +260,31 @@ func (o *observer) inspectJSON(body []byte) {
 	}
 
 	o.prompt, o.completion = counts.Prompt, counts.Completion
+}
+
+// parseEngineSample accepts only complete snapshots so time and token totals cover the same work.
+func parseEngineSample(raw json.RawMessage) *metrics.EngineSample {
+	var t struct {
+		Evaluated *int64   `json:"prompt_n"`
+		Cached    *int64   `json:"cache_n"`
+		Generated *int64   `json:"predicted_n"`
+		PrefillMS *float64 `json:"prompt_ms"`
+		DecodeMS  *float64 `json:"predicted_ms"`
+	}
+	if err := json.Unmarshal(raw, &t); err != nil ||
+		t.Evaluated == nil || *t.Evaluated < 0 ||
+		t.Cached == nil || *t.Cached < 0 ||
+		t.Generated == nil || *t.Generated < 0 ||
+		t.PrefillMS == nil || *t.PrefillMS < 0 ||
+		t.DecodeMS == nil || *t.DecodeMS < 0 {
+		return nil
+	}
+
+	return &metrics.EngineSample{
+		Evaluated: *t.Evaluated,
+		Cached:    *t.Cached,
+		Generated: *t.Generated,
+		PrefillMS: *t.PrefillMS,
+		DecodeMS:  *t.DecodeMS,
+	}
 }

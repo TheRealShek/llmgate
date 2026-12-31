@@ -2,6 +2,66 @@
 
 Summaries of exploratory and historical runs for `llmgate`, plus reproduction commands. Current verified baselines live in [BENCHMARKS.md](BENCHMARKS.md).
 
+## Dec 31, 2026. Shared GPU contention
+
+**Two replicas fit in memory, but they compete for compute.** The same
+128-token replies took about twice as long to decode when both replicas
+generated at once. A free slot on B can slow a request already running on A.
+A future scheduler should distinguish idle and overlapping decode measurements
+when estimating remaining work on this laptop.
+
+We ran three fresh [dual Qwen stacks](#dec-31-2026-two-qwen-replicas-on-one-rtx-3060).
+Each ran the [two-caller fixture](../bench/schedules/two-caller-example.schedule.json)
+once with the original spacing, then once with simultaneous pairs. Both used
+one warmup and four measured requests. The short inputs all fell back to
+least-loaded selection. We did not compare routing policies.
+
+| Measurement | Spaced | Paired |
+| --- | ---: | ---: |
+| Arrival times (ms) | 0, 1000, 2000, 3000 | 0, 0, 2000, 2000 |
+| Peak simultaneous client requests | 1 | 2 |
+| Median engine decode per matched reply | 767 ms | 1,599 ms |
+| Matched decode range | 759–774 ms | 1,594–1,606 ms |
+| Median overlap of matched text streams | 0 ms | 1,590 ms |
+
+The matched replies are `dev-002` and `dev-003`, six samples per column.
+Both emitted 128 tokens in every run. We measured `timings.predicted_ms`
+and the intersection of their first-to-last text intervals, clamped at zero.
+The other pair had unequal output lengths. All 24 measured requests returned
+200, but 18 ended at the output limit. These are timing samples, not 24
+on-time answers. Order was fixed and cache state carried over between the
+two schedules. The result does not estimate capacity on independent GPUs.
+
+Across the six runs, aggregate Prometheus counter deltas matched `cmd/eval`
+usage, engine token counts and phase times for all 30 replies including
+warmups. No timing sample was unavailable. Raw outputs stay local.
+
+### Repeat the comparison
+
+Use the [Qwen setup](#reproduce-the-qwen-check) with a new project and output
+path for each repetition. After readiness, use this loop instead of the
+prefix check. Keep the same server processes for both runs in each pair.
+
+```sh
+out=bench/results/2026-12-31-qwen-contention/replay-1
+mkdir -p "$out"
+for s in two-caller-example paired; do
+  jq --arg mode "$s" '
+    (.warmup[],.requests[]) |= (.payload.model="qwen2.5-1.5b-instruct")
+    | if $mode=="paired" then .requests[1].arrival_ms=0 | .requests[3].arrival_ms=2000 else . end
+  ' bench/schedules/two-caller-example.schedule.json > "$out/$s.json"
+  curl -fsS "$GATEWAY_URL/v1/metrics" > "$out/$s-before.prom"
+  go run ./cmd/eval run -schedule "$out/$s.json" -target "$GATEWAY_URL" \
+    -out "$out/$s" -policy prefix_affinity
+  curl -fsS "$GATEWAY_URL/v1/metrics" > "$out/$s-after.prom"
+done
+```
+
+Compare the before/after differences summed across backends with
+`results.jsonl` plus `warmup_results` in `manifest.json`. Convert engine
+milliseconds to seconds. Check for other traffic and allow the last handler
+to finalize before concluding a scrape missed a sample.
+
 ## Dec 31, 2026. Two Qwen replicas on one RTX 3060
 
 Two copies of the GLM baseline exceed 6 GiB. To test gateway placement

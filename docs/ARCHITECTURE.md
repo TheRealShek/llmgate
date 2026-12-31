@@ -247,6 +247,26 @@ An SSE event can contain only a role. Event counts are not token counts.
 [Metrics](../internal/metrics/metrics.go) exclude scrapes from request totals
 and group authenticated keys under `other` by default.
 
+After slot release, each completed chat attempt contributes at most one
+sample to the [engine counters](SPEC.md#metrics-to-export). API `usage`
+supplies the full prompt and completion totals. Only those explicit counts
+can be used for quota settlement. Missing usage contributes neither count.
+
+For JSON and SSE the observer reads the latest explicit `timings` object.
+A complete sample needs nonnegative `prompt_n`, `cache_n`, `predicted_n`,
+`prompt_ms` and `predicted_ms`. A separate usage event preserves the sample.
+Invalid or oversized events clear it. A completed reply without usable timings
+increments `unavailable`. Failed, interrupted or canceled attempts contribute
+nothing to these counters. Hitting the output cap still counts as completed
+when the protocol finishes normally.
+
+For example, a 683-token prompt can add 675 cached and eight evaluated
+tokens. Engine seconds sum per-request durations and can overlap. Dividing
+generated tokens by decode seconds over the same window describes observed
+decode speed per unit of request time. Use wall-clock time for aggregate
+throughput. These metrics describe past responses and do not confirm what
+remains in a slot for the next request.
+
 For the [two-caller evaluation](BENCHMARKS.md#phase-2-overload-and-recovery),
 `cmd/eval run -caller-keys-env` selects a distinct credential per schedule caller,
 including warm-up. Only the live runner reads credentials. The optional

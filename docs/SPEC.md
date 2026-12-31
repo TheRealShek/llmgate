@@ -255,10 +255,10 @@ The [current registry](../internal/metrics/metrics.go) exports:
 - `gateway_queue_wait_seconds{backend}` (histogram)
 - `gateway_rejected_total{reason}` (`rate_limit`, `queue_full`, `queue_timeout`, `no_backend`)
 - `gateway_prefix_route_total{result}` (`preferred`/`fallback`)
-
-Still planned:
-
-- **Phases 3-5:** `gateway_tokens_total{backend, kind}` (prompt/completion).
+- `gateway_tokens_total{backend,kind}` (reported prompt/completion usage)
+- `gateway_engine_tokens_total{backend,kind}` (evaluated/cached/generated)
+- `gateway_engine_seconds_total{backend,phase}` (prefill/decode)
+- `gateway_engine_samples_total{backend,result}` (observed/unavailable)
 
 ## Six-phase roadmap
 
@@ -318,7 +318,8 @@ linked tests or report support the whole phase.
 
 ### Phase 5. Route by expected KV reuse and load
 
-- [ ] Verify engine signals or build the bounded, expiring prefix prediction
+- [x] Compare completed engine timings with usage and [measure shared GPU contention](EXPERIMENTS.md#dec-31-2026-shared-gpu-contention).
+- [ ] Verify pre-selection engine signals or build the bounded, expiring prefix prediction
   index (key/model/template scoped, cleared on restart/unhealthy).
 - [ ] Implement and calibrate the `queue_wait + uncached_prefill` estimate.
   Record predicted overlap separately from confirmed reuse and measure overhead.

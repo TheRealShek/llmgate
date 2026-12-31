@@ -122,6 +122,7 @@ func TestLoadConfig(t *testing.T) {
 // TestConfigOverrides uses distinct deadlines to catch settings wired to the wrong operation.
 func TestConfigOverrides(t *testing.T) {
 	env := map[string]string{
+		"GATEWAY_ROUTING_POLICY":       "prefix_affinity",
 		"GATEWAY_DATABASE_URL":         "postgres://localhost/db",
 		"GATEWAY_DATABASE_MAX_CONNS":   "3",
 		"GATEWAY_REDIS_URL":            "redis://localhost:6380/1",
@@ -142,6 +143,10 @@ func TestConfigOverrides(t *testing.T) {
 	cfg, err := loadConfig(func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if !cfg.inference.prefixAffinity {
+		t.Fatal("prefix affinity override lost")
 	}
 
 	if cfg.postgres.maxConnections != 3 || cfg.redis.url != env["GATEWAY_REDIS_URL"] ||
@@ -166,6 +171,7 @@ func TestConfigOverrides(t *testing.T) {
 
 func TestInvalidConfig(t *testing.T) {
 	for _, tt := range []struct{ key, value string }{
+		{"GATEWAY_ROUTING_POLICY", "private-value"},
 		{"GATEWAY_DATABASE_URL", ""},
 		{"GATEWAY_DATABASE_MAX_CONNS", "0"},
 		{"GATEWAY_DATABASE_MAX_CONNS", "2147483648"},

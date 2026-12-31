@@ -76,22 +76,72 @@ cache entry expires. Requests already running continue.
 
 ### 4.2 Choose a backend
 
-For chat, the [router](../internal/router/router.go) prefers a free slot, then
+By default, the [router](../internal/router/router.go) prefers a free slot, then
 the shortest FIFO queue. It breaks ties by fewest total assignments, then
 rotates equal choices. It counts assignments under the selection lock, including
 requests that have yet to enter the queue. Model listing skips slot admission.
 
+#### Phase 4. What counts as the same prefix?
+
+Set `GATEWAY_ROUTING_POLICY=prefix_affinity` to enable the following path.
+[Chat validation](../internal/gateway/chat.go) decodes an optional initial
+system message and the first user message. Both must have text content.
+The routing key is SHA-256 of the system text (empty if absent) followed by
+exactly the first 512 **bytes** of decoded user text. This fixed byte boundary
+can split a word or UTF-8 character. It never changes what the model receives.
+
 ```mermaid
 flowchart TD
-    Start["Skip unhealthy, excluded, open or full targets"] --> Pick["Free slot or shortest queue"]
-    Pick --> Wait["Join the FIFO queue"]
-    Wait -->|Slot granted| Check{"Still eligible?"}
-    Check -->|Yes| Count["Render and tokenize on this server"]
-    Check -.->|No| Release["Release and exclude this backend"]
-    Wait -.->|Health lost or circuit opened| Release
-    Release -.->|If another selection remains| Start
-    Wait -.->|Deadline expires| Timeout["503 queue_timeout"]
+    A["Warehouse manual + bin 12?"] --> K["Same system text and first 512 user bytes"]
+    B["Warehouse manual + bin 35?"] --> K
+    K --> D["Same SHA-256 digest"]
+    D --> RA["Hash digest + name a"]
+    D --> RB["Hash digest + name b"]
+    RA --> W["Highest score wins preference"]
+    RB --> W
 ```
+
+The example assumes the manual fills at least 512 bytes before the questions
+differ. A changed byte inside the opening changes the digest, but two different
+digests can still prefer the same backend. The engine compares tokens from the
+full rendered prompt and can reuse more or less than the gateway hashed.
+
+The decoder reads at most 64 KiB from the start of `messages`. If the opening
+messages do not fit, the first user text is short, the format is unsupported,
+or the result arrives after 5 ms, the gateway uses least-loaded routing.
+The deadline is checked around local decoding, without a worker or network call.
+A retry reuses the digest and excludes the failed backend.
+
+#### Phase 4. What if the preferred backend is busy?
+
+```mermaid
+flowchart TD
+    Start["Filter unhealthy, excluded, open or full targets"] --> Has{"Digest available?"}
+    Has -->|Yes| Rank["Score eligible names"]
+    Rank --> Fit{"Free slot or first in line?"}
+    Fit -->|Yes| Pick["Use preferred backend"]
+    Fit -->|No| Load["Use least-loaded backend"]
+    Has -->|No| Load
+    Pick --> Wait["Acquire a slot in FIFO order"]
+    Load --> Wait
+    Wait -->|Granted| Count["Count tokens and run the full prompt"]
+    Wait -->|Deadline| Timeout["503 queue timeout"]
+    Wait -->|Health lost| Retry["Exclude failed backend"]
+    Retry -.->|Attempt left| Start
+```
+
+The router estimates queue position from assignments, including requests
+still entering the queue. With one slot on A, one running and none waiting,
+the next matching request waits on A. If one is already waiting, the next
+request uses least-loaded routing and goes to B if B is idle. A long-running
+request can still make A slower. Phase 5 will consider estimated wait time.
+
+`gateway_prefix_route_total{result}` counts each backend selection under
+affinity, including retries and selections that later time out. `preferred`
+means the highest-scoring eligible backend passed the position check.
+`fallback` means the load rule chose, even if it selected the same backend.
+Neither label measures cache hits. With no eligible backend, normal overload
+or availability errors apply and no selection is counted.
 
 The second queue inherits only the remaining wait time. Cancellation or expiry
 wins a race with a slot grant. A backend that fails and recovers while a
@@ -295,6 +345,7 @@ the gateway also checks that daily tokens plus the current grace fit this range.
 | `GATEWAY_UPSTREAM_HEADER_TIMEOUT` | `30s` | Upstream response-header wait |
 | `GATEWAY_STREAM_IDLE_TIMEOUT` | `30s` | Upstream stream read gap, each downstream write or flush, and terminal SSE delivery |
 | `GATEWAY_READINESS_TIMEOUT` | `2s` | Health probe deadline |
+| `GATEWAY_ROUTING_POLICY` | `least_loaded` | Chat selection policy, optionally `prefix_affinity` |
 | `GATEWAY_BACKEND_SLOTS` | `1` | Local active slots per backend (match `--parallel`) |
 | `GATEWAY_BACKEND_QUEUE_CAPACITY` | `4` | Max waiting chat requests per backend |
 | `GATEWAY_BACKEND_QUEUE_TIMEOUT` | `5s` | Cumulative queue wait budget (returns `503`) |
@@ -320,10 +371,7 @@ the gateway also checks that daily tokens plus the current grace fit this range.
 
 These components are specified in [SPEC.md](SPEC.md) and not yet implemented:
 
-- **Phase 3:** verified prefix caching behavior on one pinned `llama.cpp`
-  backend, including cache-hit `usage.prompt_tokens` checks.
-- **Phase 4:** pre-selection rendering and rendezvous-hash prefix affinity
-  routing with queue-depth fallback (`gateway_prefix_route_total`).
+- **Phase 3 (remaining):** restart, competing prompts and multiple slots.
 - **Phase 5:** engine cache signals or bounded expiring prefix prediction index
   with wait-plus-prefill cost estimation.
 - **Phase 6:** reproducible three-policy comparison on matching replicas (or

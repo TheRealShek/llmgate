@@ -3,6 +3,8 @@ package router
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"slices"
 	"sync"
@@ -72,12 +74,18 @@ func (r *Router) Select() (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	index, _, err := r.choose(context.Background(), false, "")
+	index, _, err := r.choose(context.Background(), false, "", nil)
 	if err != nil {
 		return "", err
 	}
 
 	return r.targets[index].Name, nil
+}
+
+// Prefix carries a request-owned digest and the most recent selection outcome.
+type Prefix struct {
+	Digest    [sha256.Size]byte
+	Preferred bool
 }
 
 // Acquire assigns a request before waiting on its queue, so concurrent selections
@@ -86,6 +94,14 @@ func (r *Router) Select() (string, error) {
 // report inference outcomes before release. Budget must be non-nil and owned by
 // this request, so a different backend only receives the remaining acquisition time.
 func (r *Router) Acquire(ctx context.Context, excluded string, budget *QueueWaitBudget) (string, *Assignment, error) {
+	return r.AcquireWithPrefix(ctx, excluded, budget, nil)
+}
+
+// AcquireWithPrefix follows Acquire's contract and updates prefix.Preferred
+// when a backend is selected. A nil prefix selects by load alone.
+func (r *Router) AcquireWithPrefix(
+	ctx context.Context, excluded string, budget *QueueWaitBudget, prefix *Prefix,
+) (string, *Assignment, error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
@@ -95,7 +111,7 @@ func (r *Router) Acquire(ctx context.Context, excluded string, budget *QueueWait
 	// Count the assignment under the selection lock so concurrent callers see it.
 	r.mu.Lock()
 
-	index, unavailable, err := r.choose(ctx, true, excluded)
+	index, unavailable, err := r.choose(ctx, true, excluded, prefix)
 	if err != nil {
 		r.mu.Unlock()
 		return "", nil, err
@@ -161,8 +177,23 @@ func (r *Router) Acquire(ctx context.Context, excluded string, budget *QueueWait
 	return r.targets[index].Name, assignment, nil
 }
 
-// choose runs under the router lock and rotates the starting point for ties.
-func (r *Router) choose(ctx context.Context, bounded bool, excluded string) (int, <-chan struct{}, error) {
+// Allow a preferred request to be first in line, but avoid building a backlog.
+const maxPreferredPosition = 1
+
+// rendezvousScore pairs a fixed-size prefix digest with a stable backend name.
+func rendezvousScore(prefix [sha256.Size]byte, name string) uint64 {
+	h := sha256.New()
+	h.Write(prefix[:])
+	h.Write([]byte(name))
+
+	var sum [sha256.Size]byte
+	return binary.BigEndian.Uint64(h.Sum(sum[:0]))
+}
+
+// choose runs under the router lock. A nil prefix keeps least-loaded routing.
+func (r *Router) choose(
+	ctx context.Context, bounded bool, excluded string, prefix *Prefix,
+) (int, <-chan struct{}, error) {
 	if r.health == nil {
 		return -1, nil, ErrNoBackend
 	}
@@ -171,6 +202,11 @@ func (r *Router) choose(ctx context.Context, bounded bool, excluded string) (int
 	var bestPosition int
 
 	var unavailable <-chan struct{}
+
+	preferred := -1
+	var bestScore uint64
+	var preferredPosition int
+	var preferredLost <-chan struct{}
 
 	healthy := false
 
@@ -213,6 +249,18 @@ func (r *Router) choose(ctx context.Context, bounded bool, excluded string) (int
 			position = max(0, r.assigned[index]-target.Admission.Slots()+1)
 		}
 
+		// Rank all eligible targets before applying the queue threshold.
+		if prefix != nil && bounded {
+			score := rendezvousScore(prefix.Digest, target.Name)
+			if preferred < 0 || score > bestScore ||
+				(score == bestScore && target.Name < r.targets[preferred].Name) {
+				preferred = index
+				bestScore = score
+				preferredPosition = position
+				preferredLost = lost
+			}
+		}
+
 		if selected < 0 || position < bestPosition ||
 			(position == bestPosition && r.assigned[index] < r.assigned[selected]) {
 			bestPosition = position
@@ -228,6 +276,14 @@ func (r *Router) choose(ctx context.Context, bounded bool, excluded string) (int
 		}
 
 		return -1, nil, ErrNoBackend
+	}
+
+	if prefix != nil {
+		prefix.Preferred = preferred >= 0 && preferredPosition <= maxPreferredPosition
+	}
+	if prefix != nil && prefix.Preferred {
+		selected = preferred
+		unavailable = preferredLost
 	}
 
 	r.next = (selected + 1) % len(r.targets)

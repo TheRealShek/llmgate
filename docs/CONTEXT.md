@@ -14,7 +14,7 @@ Clients share one or more local `llama.cpp` backends through `llmgate`. The gate
 
 **KV cache** stores computed attention keys and values for processed prompt tokens so repeated prefixes do not have to be re-prefilled.
 
-**Prefix affinity** *(Planned, Phase 4)* routes requests sharing a prompt prefix to the backend most likely to still hold its KV cache.
+**Prefix affinity** *(Opt-in, Phase 4)* gives matching openings a stable backend preference while limiting queue buildup. Only the engine can confirm a cache hit.
 
 **TTFT (time to first token)** measures latency from request start to first streamed response token. Client scripts (`bench/single_stream.py`) stop at the first nonempty `delta.content`; the gateway's internal TTFT metric stops at the first complete nonterminal SSE data event (which may be role-only).
 

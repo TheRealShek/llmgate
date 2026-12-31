@@ -1,0 +1,94 @@
+{
+  "schedule_schema_version": 1,
+  "scoring_rule_version": 2,
+  "experiment_id": "prefix-cache",
+  "split": "tuning",
+  "seed": 1,
+  "measured_window_ms": 24000,
+  "drain_timeout_ms": 10000,
+  "max_start_delay_ms": 25,
+  "intervals": [
+    {
+      "id": "baseline",
+      "start_ms": 0,
+      "end_ms": 24000,
+      "target_rps": 0.125
+    }
+  ],
+  "callers": {
+    "developer": {
+      "ttft_deadline_ms": 8000,
+      "e2e_deadline_ms": 8000,
+      "min_on_time_rate": 0.9
+    }
+  },
+  "warmup": [],
+  "requests": [
+    {
+      "id": "cold",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 0,
+      "workload": "cold",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Warehouse inventory.\nBin 1 holds 14 boxes of spare parts.\nBin 2 holds 15 boxes of spare parts.\nBin 3 holds 16 boxes of spare parts.\nBin 4 holds 17 boxes of spare parts.\nBin 5 holds 18 boxes of spare parts.\nBin 6 holds 19 boxes of spare parts.\nBin 7 holds 20 boxes of spare parts.\nBin 8 holds 21 boxes of spare parts.\nBin 9 holds 22 boxes of spare parts.\nBin 10 holds 23 boxes of spare parts.\nBin 11 holds 24 boxes of spare parts.\nBin 12 holds 25 boxes of spare parts.\nBin 13 holds 26 boxes of spare parts.\nBin 14 holds 27 boxes of spare parts.\nBin 15 holds 28 boxes of spare parts.\nBin 16 holds 29 boxes of spare parts.\nBin 17 holds 30 boxes of spare parts.\nBin 18 holds 31 boxes of spare parts.\nBin 19 holds 32 boxes of spare parts.\nBin 20 holds 33 boxes of spare parts.\nBin 21 holds 34 boxes of spare parts.\nBin 22 holds 35 boxes of spare parts.\nBin 23 holds 36 boxes of spare parts.\nBin 24 holds 37 boxes of spare parts.\nBin 25 holds 38 boxes of spare parts.\nBin 26 holds 39 boxes of spare parts.\nBin 27 holds 40 boxes of spare parts.\nBin 28 holds 41 boxes of spare parts.\nBin 29 holds 42 boxes of spare parts.\nBin 30 holds 43 boxes of spare parts.\nBin 31 holds 44 boxes of spare parts.\nBin 32 holds 45 boxes of spare parts.\nBin 33 holds 46 boxes of spare parts.\nBin 34 holds 47 boxes of spare parts.\nBin 35 holds 48 boxes of spare parts.\nBin 36 holds 49 boxes of spare parts.\nBin 37 holds 50 boxes of spare parts.\nBin 38 holds 51 boxes of spare parts.\nBin 39 holds 52 boxes of spare parts.\nBin 40 holds 53 boxes of spare parts.\nBin 41 holds 54 boxes of spare parts.\nBin 42 holds 55 boxes of spare parts.\nBin 43 holds 56 boxes of spare parts.\nBin 44 holds 57 boxes of spare parts.\nBin 45 holds 58 boxes of spare parts.\nBin 46 holds 59 boxes of spare parts.\nBin 47 holds 60 boxes of spare parts.\nBin 48 holds 61 boxes of spare parts.\nBin 49 holds 62 boxes of spare parts.\nBin 50 holds 63 boxes of spare parts.\nHow many boxes are in bin 12?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 16,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "repeat",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 8000,
+      "workload": "repeat",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Warehouse inventory.\nBin 1 holds 14 boxes of spare parts.\nBin 2 holds 15 boxes of spare parts.\nBin 3 holds 16 boxes of spare parts.\nBin 4 holds 17 boxes of spare parts.\nBin 5 holds 18 boxes of spare parts.\nBin 6 holds 19 boxes of spare parts.\nBin 7 holds 20 boxes of spare parts.\nBin 8 holds 21 boxes of spare parts.\nBin 9 holds 22 boxes of spare parts.\nBin 10 holds 23 boxes of spare parts.\nBin 11 holds 24 boxes of spare parts.\nBin 12 holds 25 boxes of spare parts.\nBin 13 holds 26 boxes of spare parts.\nBin 14 holds 27 boxes of spare parts.\nBin 15 holds 28 boxes of spare parts.\nBin 16 holds 29 boxes of spare parts.\nBin 17 holds 30 boxes of spare parts.\nBin 18 holds 31 boxes of spare parts.\nBin 19 holds 32 boxes of spare parts.\nBin 20 holds 33 boxes of spare parts.\nBin 21 holds 34 boxes of spare parts.\nBin 22 holds 35 boxes of spare parts.\nBin 23 holds 36 boxes of spare parts.\nBin 24 holds 37 boxes of spare parts.\nBin 25 holds 38 boxes of spare parts.\nBin 26 holds 39 boxes of spare parts.\nBin 27 holds 40 boxes of spare parts.\nBin 28 holds 41 boxes of spare parts.\nBin 29 holds 42 boxes of spare parts.\nBin 30 holds 43 boxes of spare parts.\nBin 31 holds 44 boxes of spare parts.\nBin 32 holds 45 boxes of spare parts.\nBin 33 holds 46 boxes of spare parts.\nBin 34 holds 47 boxes of spare parts.\nBin 35 holds 48 boxes of spare parts.\nBin 36 holds 49 boxes of spare parts.\nBin 37 holds 50 boxes of spare parts.\nBin 38 holds 51 boxes of spare parts.\nBin 39 holds 52 boxes of spare parts.\nBin 40 holds 53 boxes of spare parts.\nBin 41 holds 54 boxes of spare parts.\nBin 42 holds 55 boxes of spare parts.\nBin 43 holds 56 boxes of spare parts.\nBin 44 holds 57 boxes of spare parts.\nBin 45 holds 58 boxes of spare parts.\nBin 46 holds 59 boxes of spare parts.\nBin 47 holds 60 boxes of spare parts.\nBin 48 holds 61 boxes of spare parts.\nBin 49 holds 62 boxes of spare parts.\nBin 50 holds 63 boxes of spare parts.\nHow many boxes are in bin 35?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 16,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "control",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 16000,
+      "workload": "control",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Mountain weather.\nPeak 1 had 18 days of heavy snow.\nPeak 2 had 19 days of heavy snow.\nPeak 3 had 20 days of heavy snow.\nPeak 4 had 21 days of heavy snow.\nPeak 5 had 22 days of heavy snow.\nPeak 6 had 23 days of heavy snow.\nPeak 7 had 24 days of heavy snow.\nPeak 8 had 25 days of heavy snow.\nPeak 9 had 26 days of heavy snow.\nPeak 10 had 27 days of heavy snow.\nPeak 11 had 28 days of heavy snow.\nPeak 12 had 29 days of heavy snow.\nPeak 13 had 30 days of heavy snow.\nPeak 14 had 31 days of heavy snow.\nPeak 15 had 32 days of heavy snow.\nPeak 16 had 33 days of heavy snow.\nPeak 17 had 34 days of heavy snow.\nPeak 18 had 35 days of heavy snow.\nPeak 19 had 36 days of heavy snow.\nPeak 20 had 37 days of heavy snow.\nPeak 21 had 38 days of heavy snow.\nPeak 22 had 39 days of heavy snow.\nPeak 23 had 40 days of heavy snow.\nPeak 24 had 41 days of heavy snow.\nPeak 25 had 42 days of heavy snow.\nPeak 26 had 43 days of heavy snow.\nPeak 27 had 44 days of heavy snow.\nPeak 28 had 45 days of heavy snow.\nPeak 29 had 46 days of heavy snow.\nPeak 30 had 47 days of heavy snow.\nPeak 31 had 48 days of heavy snow.\nPeak 32 had 49 days of heavy snow.\nPeak 33 had 50 days of heavy snow.\nPeak 34 had 51 days of heavy snow.\nPeak 35 had 52 days of heavy snow.\nPeak 36 had 53 days of heavy snow.\nPeak 37 had 54 days of heavy snow.\nPeak 38 had 55 days of heavy snow.\nPeak 39 had 56 days of heavy snow.\nPeak 40 had 57 days of heavy snow.\nPeak 41 had 58 days of heavy snow.\nPeak 42 had 59 days of heavy snow.\nPeak 43 had 60 days of heavy snow.\nPeak 44 had 61 days of heavy snow.\nPeak 45 had 62 days of heavy snow.\nPeak 46 had 63 days of heavy snow.\nPeak 47 had 64 days of heavy snow.\nPeak 48 had 65 days of heavy snow.\nPeak 49 had 66 days of heavy snow.\nPeak 50 had 67 days of heavy snow.\nHow many snowy days did peak 35 have?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 16,
+        "temperature": 0
+      }
+    }
+  ]
+}

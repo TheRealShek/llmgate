@@ -111,6 +111,29 @@ snapshots, gateway events and Postgres usage rows matched by request ID.
 Sampling can miss short spikes. The [retry integration tests](../internal/gateway/retry_integration_test.go)
 also exercise the commitment boundary directly.
 
+## Prefix routing smoke test (Dec 31, 2026)
+
+This experiment used an isolated authenticated gateway with `prefix_affinity`,
+Redis, Postgres and two CPU replicas of pinned `b11681` (three threads and one
+slot each). The Compose names remained `backend-gpu` and `backend-cpu`.
+Neither used CUDA. The [two-caller fixture](../bench/schedules/two-caller-example.schedule.json)
+had two client timeouts and two queue timeouts. It did not establish capacity.
+
+Next, we sent the three [prefix payloads](../bench/schedules/2026-12-31-prefix-cache.schedule.json)
+sequentially through the gateway, waiting for each stream to finish. All
+three returned 200 on `backend-gpu`. Its slot was already warm from the fixture.
+
+| Request | Evaluated | Cached | Postgres prompt tokens |
+| --- | ---: | ---: | ---: |
+| Warehouse, bin 12 | 657 | 2 | 659 |
+| Warehouse, bin 35 | 5 | 654 | 659 |
+| Unrelated control | 709 | 2 | 711 |
+
+The three selections counted as preferred. The four short requests and
+one warmup counted as fallbacks. The control shows why a preferred route
+alone cannot confirm reuse. This is a functional check, not a comparison
+against least-loaded routing.
+
 ## Queued backend-death check (Phase 2, Oct 29, 2026)
 
 Killed a disposable CPU `llama.cpp` process with JSON and SSE requests queued behind an active stream. Both queued requests migrated to the healthy GPU backend; the committed CPU stream ended with a terminal error and no `[DONE]`. With the GPU disconnected from the test network, a second CPU kill returned `503` for queued work.

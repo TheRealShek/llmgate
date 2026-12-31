@@ -11,6 +11,7 @@ const upstreamConnectTimeout = 5 * time.Second
 // inferenceConfig separates backend targets, proxy deadlines, health, and admission defaults.
 type inferenceConfig struct {
 	targets               []backendConfig
+	prefixAffinity        bool
 	responseHeaderTimeout time.Duration
 	jsonResponseTimeout   time.Duration // Per JSON attempt, including reading the response body.
 	streamIdleTimeout     time.Duration // Upstream read gaps and terminal SSE error delivery.
@@ -58,6 +59,14 @@ func loadInferenceConfig(getenv func(string) string) (inferenceConfig, error) {
 	}
 
 	var err error
+
+	switch getenv("GATEWAY_ROUTING_POLICY") {
+	case "", "least_loaded":
+	case "prefix_affinity":
+		cfg.prefixAffinity = true
+	default:
+		return inferenceConfig{}, fmt.Errorf("validate GATEWAY_ROUTING_POLICY: requires least_loaded or prefix_affinity")
+	}
 
 	// Apply queue defaults to targets that omit their own limits.
 	cfg.admission.queueWaitTimeout, err = envDuration(getenv, "GATEWAY_BACKEND_QUEUE_TIMEOUT", cfg.admission.queueWaitTimeout)

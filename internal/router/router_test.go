@@ -2,7 +2,9 @@ package router
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -174,7 +176,7 @@ func TestChooseBusyBackends(t *testing.T) {
 			r.assigned = tc.assigned
 			r.next = tc.next
 
-			got, _, err := r.choose(t.Context(), true, "")
+			got, _, err := r.choose(t.Context(), true, "", nil)
 			if err != nil || got != tc.want {
 				t.Fatalf("selected index %d, want %d, err=%v", got, tc.want, err)
 			}
@@ -437,4 +439,84 @@ func TestRoutingWaitBudget(t *testing.T) {
 			t.Fatal("budget failure leaked router assignments")
 		}
 	})
+}
+
+// TestPrefixSelection checks that affinity preserves admission and health signals.
+func TestPrefixSelection(t *testing.T) {
+	prefix := Prefix{Digest: sha256.Sum256([]byte("manual"))}
+
+	for _, tc := range []struct {
+		name                      string
+		assigned                  int
+		excluded                  string
+		unhealthy, open, fallback bool
+		want                      string
+	}{
+		{name: "idle despite rotation", want: "a"},
+		{name: "first waiter", assigned: 1, want: "a"},
+		{name: "backlog", fallback: true, assigned: 2, want: "b"},
+		{name: "full", assigned: 3, want: "b"},
+		{name: "retry", excluded: "a", want: "b"},
+		{name: "unhealthy", unhealthy: true, want: "b"},
+		{name: "open circuit", open: true, want: "b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, health := newTestRouter(t, 2)
+			r.assigned[0] = tc.assigned
+			r.next = 1
+			if tc.unhealthy {
+				health.set("a", false)
+			}
+			if tc.open {
+				r.circuits[0].openedUntil = time.Now().Add(time.Hour)
+			}
+
+			for range 2 {
+				index, lost, err := r.choose(t.Context(), true, tc.excluded, &prefix)
+				if err != nil || r.targets[index].Name != tc.want {
+					t.Fatalf("index = %d, err = %v, want %s", index, err, tc.want)
+				}
+
+				if prefix.Preferred == tc.fallback {
+					t.Fatalf("preferred = %v, want %v", prefix.Preferred, !tc.fallback)
+				}
+
+				_, wantLost := health.Availability(tc.want)
+				if lost != wantLost {
+					t.Fatalf("wrong health signal for %s", tc.want)
+				}
+			}
+		})
+	}
+}
+
+// TestPrefixOrderIndependence checks that names determine placement across replicas.
+func TestPrefixOrderIndependence(t *testing.T) {
+	r, _ := newTestRouter(t, 1)
+	reversed, _ := newTestRouter(t, 1)
+	reversed.targets[0], reversed.targets[1] = reversed.targets[1], reversed.targets[0]
+
+	seen := make(map[string]bool)
+	for i := range 64 {
+		prefix := Prefix{Digest: sha256.Sum256(fmt.Appendf(nil, "manual %d", i))}
+		a, _, err := r.choose(t.Context(), true, "", &prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		b, _, err := reversed.choose(t.Context(), true, "", &prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		name := r.targets[a].Name
+		if name != reversed.targets[b].Name {
+			t.Fatalf("prefix %d changed backend after reordering", i)
+		}
+		seen[name] = true
+	}
+
+	if len(seen) != 2 {
+		t.Fatalf("distinct prefixes only selected %v", seen)
+	}
 }

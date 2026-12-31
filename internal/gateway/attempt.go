@@ -24,6 +24,7 @@ import (
 )
 
 type attemptOptions struct {
+	prefix     *router.Prefix
 	number     int
 	excluded   string
 	started    time.Time
@@ -47,10 +48,16 @@ func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byt
 
 	var waitBudget router.QueueWaitBudget
 
+	// Both attempts use the same digest, even if the first backend fails.
+	var prefix *router.Prefix
+	if h.prefixAffinity {
+		prefix = chatPrefix(chat.fields["messages"], time.Now().Add(prefixTimeout))
+	}
+
 	// Reuse the queue wait budget across both selections.
 	for number := 1; number <= h.maxAttempts; number++ {
 		trace.Emit(r.Context(), trace.Event{Stage: "attempt", Value: int64(number), Backend: excluded})
-		options := attemptOptions{number: number, excluded: excluded, waitBudget: &waitBudget}
+		options := attemptOptions{number: number, excluded: excluded, waitBudget: &waitBudget, prefix: prefix}
 		if number > 1 {
 			options.started = time.Now()
 		}
@@ -130,7 +137,13 @@ func (h *chatHandler) attempt(
 	// Include queue time in admission metrics even when no slot is granted.
 	waitStarted := time.Now()
 
-	name, assignment, err := h.routing.Acquire(r.Context(), options.excluded, options.waitBudget)
+	name, assignment, err := h.routing.AcquireWithPrefix(
+		r.Context(), options.excluded, options.waitBudget, options.prefix,
+	)
+	if h.prefixAffinity && name != "" {
+		metrics.PrefixRoute(r.Context(), options.prefix != nil && options.prefix.Preferred)
+	}
+
 	metrics.Admission(r.Context(), name, time.Since(waitStarted), err)
 
 	if err != nil {

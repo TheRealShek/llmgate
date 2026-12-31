@@ -11,11 +11,13 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/therealshek/llmgate/internal/eval/analyze"
 	"github.com/therealshek/llmgate/internal/eval/evidence"
 	"github.com/therealshek/llmgate/internal/eval/generate"
 	"github.com/therealshek/llmgate/internal/eval/runner"
 	"github.com/therealshek/llmgate/internal/eval/schema"
 	"github.com/therealshek/llmgate/internal/eval/score"
+	"github.com/therealshek/llmgate/internal/eval/tracecapture"
 )
 
 // main cancels the active command on shutdown and reports its final error.
@@ -37,7 +39,7 @@ func main() {
 // run dispatches one evaluation command with its own flags.
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: eval <generate|project|run|score> [flags]")
+		return fmt.Errorf("usage: eval <generate|project|run|score|analyze> [flags]")
 	}
 
 	switch args[0] {
@@ -49,8 +51,10 @@ func run(ctx context.Context, args []string) error {
 		return runEval(ctx, args[1:])
 	case "score":
 		return runScore(args[1:])
+	case "analyze":
+		return runAnalyze(args[1:])
 	default:
-		return fmt.Errorf("unknown subcommand %q (expected generate, project, run, or score)", args[0])
+		return fmt.Errorf("unknown subcommand %q (expected generate, project, run, score, or analyze)", args[0])
 	}
 }
 
@@ -228,8 +232,15 @@ func runEval(ctx context.Context, args []string) error {
 		return err
 	}
 
-	// Supply the key only to the live runner.
+	// Supply credentials only to the live runner.
 	opts.config.APIKey = os.Getenv(opts.apiKeyEnv)
+	if opts.trace {
+		token := os.Getenv("GATEWAY_TRACE_TOKEN")
+		if token == "" {
+			return fmt.Errorf("-trace requires GATEWAY_TRACE_TOKEN to be set")
+		}
+		opts.config.TraceToken = token
+	}
 	result, err := runner.Run(ctx, schedule, sha, opts.config)
 	if err != nil {
 		return err
@@ -244,6 +255,7 @@ type runOptions struct {
 	config       runner.RunConfig
 	schedulePath string
 	apiKeyEnv    string
+	trace        bool
 }
 
 // parseRunFlags keeps the credential variable name separate from the runner’s API key.
@@ -258,6 +270,8 @@ func parseRunFlags(args []string) (runOptions, error) {
 	fs.StringVar(&cfg.OutputDir, "out", "", "directory to write manifest.json and results.jsonl")
 	fs.StringVar(&opts.apiKeyEnv, "api-key-env", "LLMGATE_API_KEY",
 		"env var containing optional Bearer API key")
+	fs.BoolVar(&opts.trace, "trace", false,
+		"capture sanitized traces.jsonl using GATEWAY_TRACE_TOKEN (single-request/low-rate diagnostics)")
 
 	// Bound concurrency and warm-up time before the first measured arrival.
 	fs.StringVar(&cfg.ConnectionPolicy, "connection-policy", schema.ConnectionPolicyNewConnection,
@@ -370,6 +384,58 @@ func runScore(args []string) error {
 	if report.Integrity.Status != score.VerdictPass {
 		return fmt.Errorf("%w: %s", score.ErrIntegrityFailed, strings.Join(report.Integrity.Reasons, "; "))
 	}
+	return nil
+}
+
+// runAnalyze prints offline per-request timing breakdowns from a saved run directory to stdout.
+func runAnalyze(args []string) error {
+	fs := flag.NewFlagSet("analyze", flag.ContinueOnError)
+	runDir := fs.String("run-dir", "", "run output directory containing manifest.json, results.jsonl, and optional traces.jsonl")
+	requestID := fs.String("request-id", "", "optional single request ID to inspect")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *runDir == "" {
+		return fmt.Errorf("analyze requires -run-dir")
+	}
+
+	rows, resultsSHA, err := schema.LoadResults(filepath.Join(*runDir, "results.jsonl"))
+	if err != nil {
+		return err
+	}
+
+	opts := analyze.Options{
+		ResultsSHA256: resultsSHA,
+		RequestID:     *requestID,
+	}
+	manifestPath := filepath.Join(*runDir, "manifest.json")
+	if _, err := os.Stat(manifestPath); err == nil {
+		m, err := schema.LoadManifest(manifestPath)
+		if err != nil {
+			return err
+		}
+		opts.Manifest = &m
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat manifest %s: %w", manifestPath, err)
+	}
+
+	tracesPath := filepath.Join(*runDir, "traces.jsonl")
+	if _, err := os.Stat(tracesPath); err == nil {
+		traces, err := tracecapture.Load(tracesPath)
+		if err != nil {
+			return err
+		}
+		opts.Traces = traces
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat traces %s: %w", tracesPath, err)
+	}
+
+	entries, err := analyze.Build(rows, opts)
+	if err != nil {
+		return err
+	}
+	fmt.Print(analyze.FormatText(entries))
 	return nil
 }
 

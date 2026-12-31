@@ -28,6 +28,7 @@ import (
 	"github.com/therealshek/llmgate/internal/eval/evidence"
 	"github.com/therealshek/llmgate/internal/eval/parse"
 	"github.com/therealshek/llmgate/internal/eval/schema"
+	"github.com/therealshek/llmgate/internal/eval/tracecapture"
 )
 
 const (
@@ -47,6 +48,7 @@ var startEvidence = evidence.Start
 type RunConfig struct {
 	TargetURL        string
 	APIKey           string
+	TraceToken       string
 	ConnectionPolicy string
 	MaxWorkers       int
 	WarmupTimeout    time.Duration
@@ -110,6 +112,9 @@ func (c *RunConfig) NormalizeAndValidate() (*url.URL, error) {
 	if c.APIKey != "" && c.APIKey != strings.TrimSpace(c.APIKey) {
 		return nil, fmt.Errorf("%w: api_key must not have leading or trailing whitespace", ErrInvalidConfig)
 	}
+	if c.TraceToken != "" && c.TraceToken != strings.TrimSpace(c.TraceToken) {
+		return nil, fmt.Errorf("%w: trace_token must not have leading or trailing whitespace", ErrInvalidConfig)
+	}
 	if c.RunID == "" {
 		c.RunID = newRunID()
 	}
@@ -159,6 +164,22 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
+	}
+
+	// Keep opt-in trace subscriptions off the chat connection pool so max-workers=1 cannot deadlock.
+	var traceClient *http.Client
+	if cfg.OutputDir != "" && cfg.TraceToken != "" {
+		traceTransport, err := newEvalTransport(ctx, baseURL, schema.ConnectionPolicyNewConnection, cfg.MaxWorkers)
+		if err != nil {
+			return RunResult{}, err
+		}
+		defer traceTransport.CloseIdleConnections()
+		traceClient = &http.Client{
+			Transport: traceTransport,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 
 	startedAtUTC := time.Now().UTC()
@@ -214,6 +235,23 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	}
 	defer sink.abort()
 
+	var traceSink *tracecapture.Sink
+	tracesPath := ""
+	var traceCfg *traceHook
+	if cfg.OutputDir != "" && cfg.TraceToken != "" {
+		tracesPath = filepath.Join(cfg.OutputDir, "traces.jsonl")
+		traceSink, err = tracecapture.NewSink(tracesPath)
+		if err != nil {
+			return RunResult{Manifest: manifest}, err
+		}
+		defer traceSink.Abort()
+		traceCfg = &traceHook{
+			client:  traceClient,
+			baseURL: baseURL,
+			sink:    traceSink,
+		}
+	}
+
 	var activeWorkers atomic.Int64
 	var peakWorkers atomic.Int64
 	var t0 time.Time
@@ -240,7 +278,7 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 				cur := activeWorkers.Add(1)
 				updateMax(&peakWorkers, cur)
 
-				row := executeRequest(runCtx, client, endpointURL, cfg, t0, drainCutoffNS, job)
+				row := executeRequest(runCtx, client, endpointURL, cfg, t0, drainCutoffNS, job, traceCfg)
 				sink.record(job.index, row)
 				activeWorkers.Add(-1)
 			}
@@ -361,6 +399,16 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 		samplerErr = sampler.Close()
 	}
 
+	var traceErr error
+	if traceSink != nil {
+		traceErr = traceSink.Finish(tracesPath)
+	} else if cfg.OutputDir != "" {
+		// Remove any stale sidecar before publishing new results so old traces cannot survive a failed cleanup.
+		if err := os.Remove(filepath.Join(cfg.OutputDir, "traces.jsonl")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return RunResult{Manifest: manifest, Rows: sink.rows}, errors.Join(samplerErr, fmt.Errorf("remove stale traces.jsonl: %w", err))
+		}
+	}
+
 	manifest.FinishedAtUTC = time.Now().UTC().Format(time.RFC3339Nano)
 	manifest.PeakActiveWorkers = int(peakWorkers.Load())
 	manifest.ForcedTermination = ctx.Err() != nil
@@ -371,18 +419,18 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	}
 	resultCount, resultsSHA, err := sink.finish(resultsPath)
 	if err != nil {
-		return RunResult{Manifest: manifest, Rows: sink.rows}, errors.Join(samplerErr, err)
+		return RunResult{Manifest: manifest, Rows: sink.rows}, errors.Join(samplerErr, traceErr, err)
 	}
 	manifest.ResultCount = resultCount
 	manifest.ResultsSHA256 = resultsSHA
 
 	if cfg.OutputDir != "" {
 		if err := schema.WriteJSON(filepath.Join(cfg.OutputDir, "manifest.json"), manifest); err != nil {
-			return RunResult{Manifest: manifest}, errors.Join(samplerErr, err)
+			return RunResult{Manifest: manifest}, errors.Join(samplerErr, traceErr, err)
 		}
 	}
-	if samplerErr != nil {
-		return RunResult{Manifest: manifest, Rows: sink.rows}, samplerErr
+	if err := errors.Join(samplerErr, traceErr); err != nil {
+		return RunResult{Manifest: manifest, Rows: sink.rows}, err
 	}
 
 	return RunResult{Manifest: manifest, Rows: sink.rows}, nil
@@ -554,7 +602,7 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 		// Parse the response body when HTTP 200 and capture compact metadata.
 		status := resp.StatusCode
 		res.HTTPStatus = &status
-		res.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey)
+		res.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey, cfg.TraceToken)
 
 		var parsed parse.Response
 		if resp.StatusCode == http.StatusOK {
@@ -588,8 +636,23 @@ func runWarmup(ctx context.Context, client *http.Client, endpointURL string, cfg
 	return results, nil
 }
 
+type traceHook struct {
+	client  *http.Client
+	baseURL *url.URL
+	sink    *tracecapture.Sink
+}
+
 // executeRequest sends one POST without automatic replay and captures exact monotonic offsets.
-func executeRequest(ctx context.Context, client *http.Client, endpointURL string, cfg RunConfig, t0 time.Time, drainCutoffNS int64, job dispatchJob) schema.ResultRow {
+func executeRequest(
+	ctx context.Context,
+	client *http.Client,
+	endpointURL string,
+	cfg RunConfig,
+	t0 time.Time,
+	drainCutoffNS int64,
+	job dispatchJob,
+	traceCfg *traceHook,
+) schema.ResultRow {
 	// Keep the scheduled arrival even if building the request fails.
 	row := schema.ResultRow{
 		RunID:        cfg.RunID,
@@ -610,6 +673,14 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 
 	httpReq, err := newChatRequest(ctx, endpointURL, cfg.APIKey, job.req.Payload)
 	if err != nil {
+		if traceCfg != nil && traceCfg.sink != nil {
+			traceCfg.sink.Record(tracecapture.Record{
+				RunID:     cfg.RunID,
+				ID:        job.req.ID,
+				Status:    tracecapture.StatusUnavailable,
+				ErrorKind: "build_request_error",
+			})
+		}
 		endNS := time.Since(t0).Nanoseconds()
 		row.ActualStartNS = ptrInt64(endNS)
 		row.StartLagNS = ptrInt64(endNS - job.scheduledNS)
@@ -617,6 +688,19 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 		row.ClientStatus = schema.ClientStatusTransportError
 		row.TransportErrorKind = "build_request_error"
 		return row
+	}
+
+	// Open an opt-in gateway trace subscription only after the POST is built.
+	ticket := ""
+	if traceCfg != nil && traceCfg.sink != nil && traceCfg.client != nil {
+		sess, errRec := tracecapture.Subscribe(ctx, traceCfg.client, traceCfg.baseURL, cfg.TraceToken, cfg.APIKey, cfg.RunID, job.req.ID)
+		if sess != nil {
+			ticket = sess.Ticket
+			httpReq.Header.Set(tracecapture.TicketHeader, ticket)
+			defer func() { traceCfg.sink.Record(sess.Wait()) }()
+		} else {
+			traceCfg.sink.Record(errRec)
+		}
 	}
 
 	// Measure worker delay separately from connection and response time.
@@ -673,11 +757,11 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 	// Record safe response metadata before reading the body.
 	status := resp.StatusCode
 	row.HTTPStatus = &status
-	row.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey)
-	row.RetryAfter = sanitizeRetryAfter(resp.Header.Get("Retry-After"), cfg.APIKey)
+	row.RequestID = sanitizeRequestID(resp.Header.Get("X-Request-ID"), cfg.APIKey, cfg.TraceToken, ticket)
+	row.RetryAfter = sanitizeRetryAfter(resp.Header.Get("Retry-After"), cfg.APIKey, cfg.TraceToken, ticket)
 
 	if status != http.StatusOK {
-		row.ErrorCode = redactIfSecret(parse.ErrorCode(resp.Body, cfg.Limits.MaxErrorBodyBytes), cfg.APIKey)
+		row.ErrorCode = redactIfSecret(parse.ErrorCode(resp.Body, cfg.Limits.MaxErrorBodyBytes), cfg.APIKey, cfg.TraceToken, ticket)
 		row.EndNS = ptrInt64(floorEndNS(time.Since(t0).Nanoseconds(), actualStartNS, row))
 
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -716,8 +800,8 @@ func executeRequest(ctx context.Context, client *http.Client, endpointURL string
 	row.ClientStatus = parsed.ClientStatus
 	row.ProtocolErrorKind = parsed.ProtocolErrorKind
 	row.TransportErrorKind = parsed.TransportErrorKind
-	row.ErrorCode = redactIfSecret(parsed.ErrorCode, cfg.APIKey)
-	row.FinishReason = redactIfSecret(parsed.FinishReason, cfg.APIKey)
+	row.ErrorCode = redactIfSecret(parsed.ErrorCode, cfg.APIKey, cfg.TraceToken, ticket)
+	row.FinishReason = redactIfSecret(parsed.FinishReason, cfg.APIKey, cfg.TraceToken, ticket)
 	row.SawDone = parsed.SawDone
 	row.SawNonemptyText = parsed.SawNonemptyText
 	row.SawTerminalError = parsed.SawTerminalError
@@ -800,26 +884,30 @@ func classifyTransportErr(ctx context.Context, err error) string {
 	return "transport_error"
 }
 
-// redactIfSecret drops a value that contains the configured API key.
-func redactIfSecret(value, apiKey string) string {
+// redactIfSecret drops a value that contains any configured secret.
+func redactIfSecret(value string, secrets ...string) string {
 	if value == "" {
 		return ""
 	}
-	if apiKey != "" && strings.Contains(value, apiKey) {
-		return ""
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(value, secret) {
+			return ""
+		}
 	}
 
 	return value
 }
 
 // sanitizeRequestID keeps only short, safe identifiers for the result file.
-func sanitizeRequestID(value, apiKey string) string {
+func sanitizeRequestID(value string, secrets ...string) string {
 	value = strings.TrimSpace(value)
 	if value == "" || len(value) > 128 {
 		return ""
 	}
-	if apiKey != "" && strings.Contains(value, apiKey) {
-		return ""
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(value, secret) {
+			return ""
+		}
 	}
 	for _, r := range value {
 		isLower := r >= 'a' && r <= 'z'
@@ -834,13 +922,15 @@ func sanitizeRequestID(value, apiKey string) string {
 }
 
 // sanitizeRetryAfter accepts a delay or HTTP date without retaining arbitrary header text.
-func sanitizeRetryAfter(value, apiKey string) string {
+func sanitizeRetryAfter(value string, secrets ...string) string {
 	value = strings.TrimSpace(value)
 	if value == "" || len(value) > 64 {
 		return ""
 	}
-	if apiKey != "" && strings.Contains(value, apiKey) {
-		return ""
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(value, secret) {
+			return ""
+		}
 	}
 	if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= 0 {
 		return value

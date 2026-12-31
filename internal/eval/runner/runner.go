@@ -403,9 +403,9 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	if traceSink != nil {
 		traceErr = traceSink.Finish(tracesPath)
 	} else if cfg.OutputDir != "" {
-		// Remove any stale sidecar from an earlier -trace run in the same directory.
+		// Remove any stale sidecar before publishing new results so old traces cannot survive a failed cleanup.
 		if err := os.Remove(filepath.Join(cfg.OutputDir, "traces.jsonl")); err != nil && !errors.Is(err, os.ErrNotExist) {
-			traceErr = fmt.Errorf("remove stale traces.jsonl: %w", err)
+			return RunResult{Manifest: manifest, Rows: sink.rows}, errors.Join(samplerErr, fmt.Errorf("remove stale traces.jsonl: %w", err))
 		}
 	}
 

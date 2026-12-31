@@ -38,6 +38,18 @@ idle connections). The fixed runs used 4d2b457. No generation was replayed.
 The regression tests exercise connection loss and selection across differently
 sized queues. The GPU runs use one backend and cannot measure routing gains.
 
+The temporary probe printed these five lines for short-sweep_probe.
+They are transcribed from the run output. The saved client results record
+the HTTP errors but cannot distinguish these transport failures.
+
+```text
+PROBE apply-template reused=true err=http: server closed idle connection
+PROBE apply-template reused=true err=EOF
+PROBE apply-template reused=true err=EOF
+PROBE apply-template reused=true err=EOF
+PROBE apply-template reused=true err=http: server closed idle connection
+```
+
 ### Reproduce the eight-slot runs
 
 Use the image and arguments in [hold4-8/config.json](../bench/results/2026-12-31-capacity-experiment/hold4-8/config.json)

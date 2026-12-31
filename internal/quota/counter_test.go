@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -50,6 +51,41 @@ func TestCounter(t *testing.T) {
 	got, err := counter.Count(t.Context(), []byte(chatBody))
 	if err != nil || got != 3 || calls != 2 {
 		t.Fatal(got, calls, err)
+	}
+}
+
+func TestCounterReplaysReadOnlyPostOnClosedReusedConnection(t *testing.T) {
+	var attempts atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, sent := r.Header["Idempotency-Key"]; sent {
+			t.Error("local replay marker sent upstream")
+		}
+
+		if r.URL.Path == "/apply-template" {
+			_, _ = io.WriteString(w, `{"prompt":"hello"}`)
+			return
+		}
+
+		if attempts.Add(1) == 1 {
+			_, _ = io.Copy(io.Discard, r.Body)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+
+		_, _ = io.WriteString(w, `{"tokens":[1]}`)
+	}))
+	t.Cleanup(backend.Close)
+
+	target, _ := url.Parse(backend.URL)
+	counter := NewCounter(target, backend.Client().Transport, 1024)
+	got, err := counter.Count(t.Context(), []byte(chatBody))
+	if err != nil || got != 1 || attempts.Load() != 2 {
+		t.Fatalf("count=%d attempts=%d err=%v", got, attempts.Load(), err)
 	}
 }
 

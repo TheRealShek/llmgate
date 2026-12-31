@@ -134,7 +134,7 @@ The router estimates queue position from assignments, including requests
 still entering the queue. With one slot on A, one running and none waiting,
 the next matching request waits on A. If one is already waiting, the next
 request uses least-loaded routing and goes to B if B is idle. A long-running
-request can still make A slower. Phase 5 will consider estimated wait time.
+request can still make A slower. The Phase 5 estimate below only measures that risk.
 
 `gateway_prefix_route_total{result}` counts each backend selection under
 affinity, including retries and selections that later time out. `preferred`
@@ -146,6 +146,31 @@ or availability errors apply and no selection is counted.
 The second queue inherits only the remaining wait time. Cancellation or expiry
 wins a race with a slot grant. A backend that fails and recovers while a
 request waits still invalidates that assignment.
+
+#### Phase 5. Predict the first wait without changing selection
+
+After selection, if a single-slot backend has exactly one assignment,
+the [router](../internal/router/work.go) estimates how long that assignment
+will keep the slot. The estimate cannot change routing or the wait budget.
+
+Each backend keeps the last 32 successful slot holds in process memory.
+A hold starts at grant and includes preparation, inference and delivery
+through slot release. This measures the time that blocks the next request,
+which can exceed the engine durations. Ignore samples older than a minute
+or from a previous health or circuit generation. Keep overlapping and solo
+holds separate. Overlap means another single-slot backend in this process
+held a slot at some point during this hold. It does not prove shared GPU use.
+
+Average the remaining time across matching holds longer than the current
+elapsed time. With past holds of 200 and 800 ms, only the second could
+still be running after 300 ms. The estimate is 500 ms. A 400 ms actual
+wait contributes 100 ms absolute error.
+
+Only successful grants enter calibration. Missing history, a pending grant
+or an active request that outlasts all comparable holds counts as unavailable.
+Use changes in histogram sums divided by changes in counts for mean errors.
+Canceled and timed-out waits are absent, so this sample can understate
+overload. Multiple slots and deeper queues are outside this estimate.
 
 ### 4.3 Reserve tokens and forward
 

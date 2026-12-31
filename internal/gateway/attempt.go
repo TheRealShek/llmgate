@@ -140,14 +140,19 @@ func (h *chatHandler) attempt(
 	name, assignment, err := h.routing.AcquireWithPrefix(
 		r.Context(), options.excluded, options.waitBudget, options.prefix,
 	)
+	elapsed := time.Since(waitStarted)
 	if h.prefixAffinity && name != "" {
 		metrics.PrefixRoute(r.Context(), options.prefix != nil && options.prefix.Preferred)
 	}
 
-	metrics.Admission(r.Context(), name, time.Since(waitStarted), err)
+	metrics.Admission(r.Context(), name, elapsed, err)
 
 	if err != nil {
 		return attemptResult{backend: name, admissionErr: err}
+	}
+
+	if predicted, first := assignment.FirstWaitEstimate(); first {
+		metrics.FirstWait(r.Context(), name, predicted, elapsed)
 	}
 
 	trace.Emit(r.Context(), trace.Event{Stage: "slot", Backend: name})

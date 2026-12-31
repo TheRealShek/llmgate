@@ -39,6 +39,7 @@ type Router struct {
 	targets        []Target
 	health         Health
 	assigned       []int
+	work           []slotWork
 	next           int
 	circuits       []circuitState
 	circuitOptions CircuitOptions
@@ -64,6 +65,7 @@ func New(targets []Target, health Health, options CircuitOptions) *Router {
 		targets:        slices.Clone(targets),
 		health:         health,
 		assigned:       make([]int, len(targets)),
+		work:           make([]slotWork, len(targets)),
 		circuits:       circuits,
 		circuitOptions: options,
 	}
@@ -118,9 +120,16 @@ func (r *Router) AcquireWithPrefix(
 	}
 
 	trace.Emit(ctx, trace.Event{Stage: "select", Backend: r.targets[index].Name, Value: int64(r.assigned[index])})
-	r.assigned[index]++
 
+	admission := r.targets[index].Admission
 	assignment := &Assignment{router: r, index: index, generation: r.circuits[index].generation}
+
+	// Forecast only the first waiter. Never use a prediction to change admission.
+	if r.assigned[index] == 1 && admission != nil && admission.Slots() == 1 {
+		assignment.firstWaiter = true
+		assignment.predicted = r.work[index].remaining(time.Now(), unavailable, assignment.generation)
+	}
+	r.assigned[index]++
 
 	interrupted := r.circuits[index].interrupted
 	if !r.circuits[index].openedUntil.IsZero() {
@@ -128,7 +137,6 @@ func (r *Router) AcquireWithPrefix(
 	}
 	r.mu.Unlock()
 
-	admission := r.targets[index].Admission
 	if admission == nil {
 		assignment.Release()
 		return r.targets[index].Name, nil, queue.ErrUnavailable
@@ -166,6 +174,10 @@ func (r *Router) AcquireWithPrefix(
 	case <-unavailable:
 		stale = true
 	default:
+	}
+
+	if !stale && admission.Slots() == 1 {
+		r.startWork(index, unavailable)
 	}
 	r.mu.Unlock()
 

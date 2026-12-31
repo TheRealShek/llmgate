@@ -445,6 +445,10 @@ func TestPrefixQueueFallback(t *testing.T) {
 		}
 
 		checkPrefixMetrics(t, h, 2, 1)
+		unknown := scrapeAdmissionMetrics(t, h)["gateway_wait_estimate_unavailable_total"].GetMetric()
+		if len(unknown) != 2 || unknown[0].GetCounter().GetValue()+unknown[1].GetCounter().GetValue() != 1 {
+			t.Fatal("first waiter should have no history", unknown)
+		}
 	})
 }
 
@@ -462,4 +466,60 @@ func checkPrefixMetrics(t *testing.T, handler http.Handler, preferred, fallback 
 			t.Fatalf("unexpected prefix counter %v, want %v", sample, want)
 		}
 	}
+}
+
+// TestWaitEstimate checks a shadow prediction against a real queue grant using virtual time.
+func TestWaitEstimate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := integrationQueue(t, queue.Options{Slots: 1, Capacity: 1, WaitTimeout: time.Second})
+		m := metrics.New(metrics.Options{
+			Backends: map[string]*queue.Queue{"primary": q}, MaxScrapes: 1, ScrapeTimeout: time.Second,
+		})
+
+		durations := []time.Duration{200 * time.Millisecond, 800 * time.Millisecond, 700 * time.Millisecond, 0}
+		serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			duration := durations[0]
+			durations = durations[1:]
+			time.Sleep(duration)
+			_, _ = io.WriteString(w, `{"usage":{"prompt_tokens":3,"completion_tokens":2}}`)
+		})
+
+		h := m.Observe(NewHandler(HandlerOptions{
+			Backends: []Backend{{
+				Name: "primary", Admission: q, NonStreaming: serve,
+				Quota: testTokenQuota(), Usage: testUsageRecorder(),
+			}},
+			Health:         testBackendHealth{},
+			Metrics:        m,
+			Authentication: testAuthenticator(),
+			RequestLimits:  testRequestLimits(),
+			Limits:         ChatLimits{MaxBodyBytes: 2048, MaxTokens: 8},
+		}))
+		send := func() {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, admissionRequest(t.Context(), false))
+			if w.Code != http.StatusOK {
+				t.Error(w.Code)
+			}
+		}
+
+		send()
+		send()
+		go send()
+		synctest.Wait()
+		time.Sleep(300 * time.Millisecond)
+		send()
+		synctest.Wait()
+
+		samples := scrapeAdmissionMetrics(t, h)["gateway_wait_estimate_seconds"].GetMetric()
+		if len(samples) != 3 {
+			t.Fatal("missing estimate histograms")
+		}
+		for _, sample := range samples {
+			want := map[string]float64{"predicted": 0.5, "observed": 0.4, "absolute_error": 0.1}[sample.Label[1].GetValue()]
+			if sample.GetHistogram().GetSampleCount() != 1 || sample.GetHistogram().GetSampleSum() != want {
+				t.Fatalf("unexpected wait estimate %v, want %v", sample, want)
+			}
+		}
+	})
 }

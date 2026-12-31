@@ -1,0 +1,46 @@
+{
+  "result_schema_version": 2,
+  "scoring_rule_version": 2,
+  "run_id": "dnyppvi8cio0-2039aaea",
+  "experiment_id": "two-caller-example",
+  "split": "fixture",
+  "seed": 1,
+  "schedule_sha256": "8083023bbc6d64bfaa748314bcc57078bc954d96f3a3721444a6a88f703212e9",
+  "warmup_sha256": "7aaf5624366452cddd76c1c4bb5615cf2cd94071bedeaa0b82cc809cfbfb3279",
+  "warmup_count": 1,
+  "warmup_completed": true,
+  "warmup_results": [
+    {
+      "id": "warmup-1",
+      "caller": "developer",
+      "stream": true,
+      "request_id": "MKKDUCKZBHZ5UBGGRVZCWHI3UW",
+      "http_status": 200,
+      "e2e_ms": 97.291787,
+      "prompt_tokens": 12,
+      "completion_tokens": 3,
+      "timings": {
+        "prompt_n": 12,
+        "cache_n": 0,
+        "predicted_n": 3,
+        "prompt_ms": 54.509,
+        "predicted_ms": 36.762,
+        "predicted_per_second": 54.404004134704316
+      },
+      "client_status": "ok"
+    }
+  ],
+  "target_url": "http://127.0.0.1:19840",
+  "connection_policy": "new_connection",
+  "max_workers": 24,
+  "measured_window_ms": 4000,
+  "drain_timeout_ms": 5000,
+  "max_start_delay_ms": 25,
+  "started_at_utc": "2026-12-31T06:43:08.032122197Z",
+  "finished_at_utc": "2026-12-31T06:43:13.339106715Z",
+  "peak_active_workers": 3,
+  "forced_termination": false,
+  "scheduled_count": 4,
+  "result_count": 4,
+  "results_sha256": "8c23b16aba028fd96accc330bca457cda19d13b9040c1b35c04a81d72734f661"
+}

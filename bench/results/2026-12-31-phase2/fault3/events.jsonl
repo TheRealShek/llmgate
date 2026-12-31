@@ -1,0 +1,11 @@
+{"time": "2026-12-31T15:08:21.656565116+05:30", "msg": "backend circuit opened", "backend": "cpu"}
+{"time": "2026-12-31T15:08:21.656597455+05:30", "msg": "rerouting chat before inference", "backend": "cpu", "phase": "queue", "attempt": 2, "id": "req-005"}
+{"time": "2026-12-31T15:08:21.658764631+05:30", "msg": "attempting chat failover", "backend": "cpu", "attempt": 2, "id": "req-003"}
+{"time": "2026-12-31T15:08:21.662312361+05:30", "msg": "attempting chat failover", "backend": "cpu", "attempt": 2, "id": "req-001"}
+{"time": "2026-12-31T15:08:21.705477456+05:30", "msg": "backend health changed", "backend": "cpu", "healthy": false}
+{"time": "2026-12-31T15:08:24.505920459+05:30", "msg": "backend health changed", "backend": "cpu", "healthy": true}
+{"time": "2026-12-31T15:08:27.766012428+05:30", "msg": "backend circuit closed", "backend": "cpu"}
+{"time": "2026-12-31T15:08:32.29280017+05:30", "msg": "backend circuit opened", "backend": "cpu"}
+{"time": "2026-12-31T15:08:34.005480397+05:30", "msg": "backend health changed", "backend": "cpu", "healthy": false}
+{"time": "2026-12-31T15:08:38.134663623+05:30", "msg": "backend health changed", "backend": "cpu", "healthy": true}
+{"time": "2026-12-31T15:08:41.964070075+05:30", "msg": "backend circuit closed", "backend": "cpu"}

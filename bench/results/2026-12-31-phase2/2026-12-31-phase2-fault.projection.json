@@ -1,0 +1,419 @@
+{
+  "projection_schema_version": 1,
+  "scoring_rule_version": 2,
+  "schedule_sha256": "620852daa7f3027921f3eabd18265974ecc317365db3aca680d900466add82f2",
+  "experiment_id": "phase2-fault",
+  "split": "fixture",
+  "seed": 1,
+  "measured_window_ms": 24000,
+  "drain_timeout_ms": 12000,
+  "max_start_delay_ms": 25,
+  "intervals": [
+    {
+      "id": "load",
+      "start_ms": 0,
+      "end_ms": 24000,
+      "target_rps": 2
+    }
+  ],
+  "callers": {
+    "assistant": {
+      "ttft_deadline_ms": 2000,
+      "e2e_deadline_ms": 8000,
+      "min_on_time_rate": 0.9
+    },
+    "developer": {
+      "ttft_deadline_ms": 1000,
+      "e2e_deadline_ms": 5000,
+      "min_on_time_rate": 0.9
+    }
+  },
+  "warmup_count": 1,
+  "warmup_sha256": "7aaf5624366452cddd76c1c4bb5615cf2cd94071bedeaa0b82cc809cfbfb3279",
+  "requests": [
+    {
+      "id": "req-000",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 0,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-001",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 50,
+      "workload": "manual-summary",
+      "stream": false
+    },
+    {
+      "id": "req-002",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 100,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-003",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 150,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-004",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 200,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-005",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 250,
+      "workload": "manual-summary",
+      "stream": true
+    },
+    {
+      "id": "req-006",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 3000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-007",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 3500,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-008",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 4000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-009",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 4500,
+      "workload": "manual-summary",
+      "stream": true
+    },
+    {
+      "id": "req-010",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 5000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-011",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 5500,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-012",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 6000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-013",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 6500,
+      "workload": "manual-summary",
+      "stream": true
+    },
+    {
+      "id": "req-014",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 7000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-015",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 7500,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-016",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 8000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-017",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 8500,
+      "workload": "manual-summary",
+      "stream": true
+    },
+    {
+      "id": "req-018",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 9000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-019",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 9500,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-020",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 10000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-021",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 10500,
+      "workload": "manual-summary",
+      "stream": true
+    },
+    {
+      "id": "req-022",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 11000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-023",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 11500,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-024",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 12000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-025",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 12050,
+      "workload": "manual-summary",
+      "stream": false
+    },
+    {
+      "id": "req-026",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 12100,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-027",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 12150,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-028",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 12200,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-029",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 12250,
+      "workload": "manual-summary",
+      "stream": true
+    },
+    {
+      "id": "req-030",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 15000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-031",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 15500,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-032",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 16000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-033",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 16500,
+      "workload": "manual-summary",
+      "stream": true
+    },
+    {
+      "id": "req-034",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 17000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-035",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 17500,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-036",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 18000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-037",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 18500,
+      "workload": "manual-summary",
+      "stream": true
+    },
+    {
+      "id": "req-038",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 19000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-039",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 19500,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-040",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 20000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-041",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 20500,
+      "workload": "manual-summary",
+      "stream": true
+    },
+    {
+      "id": "req-042",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 21000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-043",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 21500,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-044",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 22000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-045",
+      "caller": "assistant",
+      "interval_id": "load",
+      "arrival_ms": 22500,
+      "workload": "manual-summary",
+      "stream": true
+    },
+    {
+      "id": "req-046",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 23000,
+      "workload": "short-qa",
+      "stream": true
+    },
+    {
+      "id": "req-047",
+      "caller": "developer",
+      "interval_id": "load",
+      "arrival_ms": 23500,
+      "workload": "short-qa",
+      "stream": true
+    }
+  ]
+}

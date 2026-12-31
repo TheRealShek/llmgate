@@ -1,0 +1,16 @@
+{
+  "gpu": {
+    "backend_healthy": 1,
+    "queue_depth": 0,
+    "active_streams": 0,
+    "busy": 0,
+    "slots": 2
+  },
+  "cpu": {
+    "backend_healthy": 1,
+    "queue_depth": 0,
+    "active_streams": 0,
+    "busy": 0,
+    "slots": 2
+  }
+}

@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/therealshek/llmgate/internal/backend"
@@ -146,7 +148,7 @@ func TestRoutedChatFlow(t *testing.T) {
 			m := metrics.New(metrics.Options{
 				Backends: queues, Health: registry, MaxScrapes: 2, ScrapeTimeout: time.Second,
 			})
-			handler := m.Observe(NewHandler(HandlerOptions{
+			options := HandlerOptions{
 				Backends:       backends,
 				Health:         registry,
 				Readiness:      backend.NewReadinessHandler(registry),
@@ -154,7 +156,8 @@ func TestRoutedChatFlow(t *testing.T) {
 				Authentication: testAuthenticator(),
 				RequestLimits:  testRequestLimits(),
 				Limits:         ChatLimits{MaxBodyBytes: 4096, MaxTokens: 8},
-			}))
+			}
+			handler := m.Observe(NewHandler(options))
 			checkBackendHealth(t, handler, 1, 1)
 
 			readyInitial := httptest.NewRecorder()
@@ -252,6 +255,28 @@ func TestRoutedChatFlow(t *testing.T) {
 				}
 			}
 
+			checkPrefixMetrics(t, handler, 0, 0)
+
+			options.PrefixAffinity = true
+			affinity := m.Observe(NewHandler(options))
+			for _, tc := range []struct{ letter, suffix, want string }{
+				{"a", "bin 12", "a"},
+				{"a", "bin 35", "a"},
+				{"b", "bin 35", "b"},
+			} {
+				w := httptest.NewRecorder()
+				affinity.ServeHTTP(w, prefixRequest(ctx, stream, tc.letter, tc.suffix))
+				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"backend":"`+tc.want+`"`) {
+					t.Fatal(w.Code, w.Body.String())
+				}
+
+				if got, final := <-entered, <-finals; got != tc.want || final.Backend != tc.want || final.Status != store.UsageCompleted {
+					t.Fatal("affinity crossed backends")
+				}
+			}
+
+			checkPrefixMetrics(t, affinity, 3, 0)
+
 			_, lost := registry.Availability("a")
 			health["a"].Store(false)
 
@@ -330,6 +355,85 @@ func waitRoutedHealth(t *testing.T, registry *backend.Registry, want bool) {
 		case <-deadline.C:
 			t.Fatal("backend health did not converge")
 		case <-ticker.C:
+		}
+	}
+}
+
+func prefixRequest(ctx context.Context, stream bool, letter, suffix string) *http.Request {
+	body := fmt.Sprintf(`{"messages":[{"role":"system","content":"shared"},{"role":"user","content":%q}],"stream":%t}`, strings.Repeat(letter, 512)+suffix, stream)
+	r := authenticatedRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
+	r.Header.Set("Content-Type", "application/json")
+
+	return r
+}
+
+// TestPrefixQueueFallback holds A busy through the gateway so the router sees both assignments.
+func TestPrefixQueueFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var targets []Backend
+		queues := map[string]*queue.Queue{}
+		allow := make(chan struct{})
+		for _, name := range []string{"a", "b"} {
+			queues[name] = integrationQueue(t, queue.Options{Slots: 1, Capacity: 2, WaitTimeout: time.Second})
+			serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if name == "a" {
+					<-allow
+				}
+				_, _ = fmt.Fprintf(w, `{"backend":%q}`, name)
+			})
+			targets = append(targets, Backend{Name: name, Admission: queues[name], NonStreaming: serve, Quota: testTokenQuota(), Usage: testUsageRecorder()})
+		}
+
+		m := metrics.New(metrics.Options{Backends: queues, MaxScrapes: 1, ScrapeTimeout: time.Second})
+		h := m.Observe(NewHandler(HandlerOptions{
+			Backends: targets, PrefixAffinity: true, Metrics: m,
+			Health:         &failoverState{healthy: map[string]bool{"a": true, "b": true}},
+			Authentication: testAuthenticator(), RequestLimits: testRequestLimits(),
+			Limits: ChatLimits{MaxBodyBytes: 2048, MaxTokens: 8},
+		}))
+
+		send := func() string {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, prefixRequest(t.Context(), false, "a", "question"))
+			return w.Body.String()
+		}
+
+		done := make(chan string, 2)
+		for range 2 {
+			go func() { done <- send() }()
+			synctest.Wait()
+		}
+
+		if got := queues["a"].State(); got != (queue.State{Active: 1, Waiting: 1}) {
+			t.Error("expected first waiter on A", got)
+		}
+
+		if got := send(); got != `{"backend":"b"}` {
+			t.Error("expected overflow on B", got)
+		}
+		close(allow)
+		for range 2 {
+			if got := <-done; got != `{"backend":"a"}` {
+				t.Error("expected A", got)
+			}
+		}
+
+		checkPrefixMetrics(t, h, 2, 1)
+	})
+}
+
+func checkPrefixMetrics(t *testing.T, handler http.Handler, preferred, fallback float64) {
+	t.Helper()
+
+	samples := scrapeAdmissionMetrics(t, handler)["gateway_prefix_route_total"].GetMetric()
+	if len(samples) != 2 {
+		t.Fatalf("got %d prefix route series, want 2", len(samples))
+	}
+
+	for _, sample := range samples {
+		want := map[string]float64{"preferred": preferred, "fallback": fallback}[sample.Label[0].GetValue()]
+		if sample.GetCounter().GetValue() != want {
+			t.Fatalf("unexpected prefix counter %v, want %v", sample, want)
 		}
 	}
 }

@@ -35,6 +35,7 @@ type Metrics struct {
 	active        *prometheus.GaugeVec
 	queueWait     *prometheus.HistogramVec
 	rejected      *prometheus.CounterVec
+	prefixRoute   *prometheus.CounterVec
 	scrape        http.Handler
 	scrapeTimeout time.Duration
 	mu            sync.Mutex
@@ -86,7 +87,13 @@ func New(options Options) *Metrics {
 	m.rejected.WithLabelValues("queue_full")
 	m.rejected.WithLabelValues("queue_timeout")
 	m.rejected.WithLabelValues("no_backend")
-	m.registry.MustRegister(m.queueWait, m.rejected)
+	m.prefixRoute = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gateway_prefix_route_total",
+		Help: "Backend selections under prefix affinity, including retries.",
+	}, []string{"result"})
+	m.prefixRoute.WithLabelValues("preferred")
+	m.prefixRoute.WithLabelValues("fallback")
+	m.registry.MustRegister(m.queueWait, m.rejected, m.prefixRoute)
 
 	// Register health and queue observations only for configured backend names.
 	for name, admission := range options.Backends {
@@ -206,6 +213,18 @@ func (m *Metrics) Observe(next http.Handler) http.Handler {
 func Authenticate(ctx context.Context, id int64) {
 	if state, ok := ctx.Value(contextKey{}).(*request); ok {
 		state.keyID = id
+	}
+}
+
+// PrefixRoute records a backend choice, not an engine cache hit.
+func PrefixRoute(ctx context.Context, preferred bool) {
+	if state, ok := ctx.Value(contextKey{}).(*request); ok {
+		result := "fallback"
+		if preferred {
+			result = "preferred"
+		}
+
+		state.metrics.prefixRoute.WithLabelValues(result).Inc()
 	}
 }
 

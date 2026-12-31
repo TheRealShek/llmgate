@@ -858,3 +858,40 @@ func TestChatAccountingLifecycle(t *testing.T) {
 		})
 	}
 }
+
+// TestChatPrefix checks the digest boundary and fallback without changing chat validation.
+func TestChatPrefix(t *testing.T) {
+	deadline := time.Now().Add(time.Minute)
+	messages := func(content string) []byte {
+		return []byte(fmt.Sprintf(`[{"role":"system","content":"shared"},{"role":"user","content":%q}]`, content))
+	}
+	text := strings.Repeat("x", 512)
+	base := chatPrefix(messages(text), deadline)
+	repeated := chatPrefix(messages(text+"new question"), deadline)
+	if base == nil || repeated == nil || base.Digest != repeated.Digest {
+		t.Fatal("suffix changed placement")
+	}
+
+	userOnly := chatPrefix([]byte(`[{"role":"user","content":"`+text+`"}]`), deadline)
+	if userOnly == nil || userOnly.Digest == base.Digest {
+		t.Fatal("user-only prefix must work and differ from the system-prefixed request")
+	}
+
+	different := chatPrefix(messages("y"+text[1:]), deadline)
+	if different == nil || different.Digest == base.Digest {
+		t.Fatal("common system text masked different users")
+	}
+
+	for _, input := range [][]byte{
+		messages(text[:511]), messages(strings.Repeat("x", maxPrefixScanBytes)),
+		[]byte(`[{"role":"user","content":[{"text":"` + text + `"}]}]`),
+		[]byte(`[{"role":"system","content":"` + text + `"}]`),
+	} {
+		if chatPrefix(input, deadline) != nil {
+			t.Fatal("expected least-loaded fallback")
+		}
+	}
+	if chatPrefix(messages(text), time.Time{}) != nil {
+		t.Fatal("expired deadline accepted")
+	}
+}

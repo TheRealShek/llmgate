@@ -49,6 +49,7 @@ type Backend struct {
 // HandlerOptions names the dependencies and limits used by the gateway routes.
 // Backend names must be nonempty and unique, validated by startup.
 type HandlerOptions struct {
+	PrefixAffinity bool
 	Backends       []Backend
 	CircuitBreaker router.CircuitOptions
 	Health         router.Health
@@ -83,6 +84,7 @@ func NewHandler(options HandlerOptions) http.Handler {
 	})
 	if configured {
 		chat = &chatHandler{
+			prefixAffinity:     options.PrefixAffinity,
 			backends:           backends,
 			routing:            routing,
 			maxBodyBytes:       options.Limits.MaxBodyBytes,

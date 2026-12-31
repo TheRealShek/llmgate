@@ -120,6 +120,7 @@ func run(ctx context.Context) error {
 	})
 
 	routes := gateway.NewHandler(gateway.HandlerOptions{
+		PrefixAffinity: cfg.inference.prefixAffinity,
 		CircuitBreaker: router.CircuitOptions{
 			FailureThreshold: cfg.inference.circuitBreaker.failureThreshold,
 			Cooldown:         cfg.inference.circuitBreaker.cooldown,

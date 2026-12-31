@@ -176,6 +176,12 @@ func (*brokenResponse) Close() error { return nil }
 func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http.Handler, *failoverState) {
 	t.Helper()
 
+	return failoverGatewayWithAffinity(t, mode, attempts, targetCount, false)
+}
+
+func failoverGatewayWithAffinity(t *testing.T, mode string, attempts, targetCount int, affinity bool) (http.Handler, *failoverState) {
+	t.Helper()
+
 	state := &failoverState{mode: mode, queues: make(map[string]*queue.Queue),
 		healthy: make(map[string]bool), unavailable: make(map[string]chan struct{})}
 	transport := failoverTransport(func(r *http.Request) (*http.Response, error) {
@@ -345,7 +351,8 @@ func failoverGateway(t *testing.T, mode string, attempts, targetCount int) (http
 
 	m := metrics.New(metrics.Options{Backends: state.queues, MaxScrapes: 2, ScrapeTimeout: time.Second})
 	routes := NewHandler(HandlerOptions{
-		Backends: targets, Health: state, Authentication: testAuthenticator(), RequestLimits: testRequestLimits(), Metrics: m,
+		PrefixAffinity: affinity,
+		Backends:       targets, Health: state, Authentication: testAuthenticator(), RequestLimits: testRequestLimits(), Metrics: m,
 		Limits: ChatLimits{MaxBodyBytes: 4096, MaxTokens: 8, MaxAttempts: attempts, StreamErrorTimeout: time.Second},
 	})
 
@@ -894,4 +901,16 @@ func TestChatCompression(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestPrefixRetry checks that the retry excludes A and keeps the same routing policy.
+func TestPrefixRetry(t *testing.T) {
+	routes, state := failoverGatewayWithAffinity(t, "transport", 2, 2, true)
+	w := httptest.NewRecorder()
+	routes.ServeHTTP(w, prefixRequest(t.Context(), false, "a", "question"))
+
+	if w.Code != http.StatusOK || strings.Join(state.generation, ",") != "a,b" {
+		t.Fatal(w.Code, state.generation)
+	}
+	checkPrefixMetrics(t, routes, 2, 0)
 }

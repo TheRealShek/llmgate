@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,6 +20,7 @@ import (
 // chatHandler validates chat completion requests and forwards valid payloads
 // to the configured streaming or non-streaming backend handler.
 type chatHandler struct {
+	prefixAffinity     bool
 	backends           map[string]Backend
 	routing            *router.Router
 	maxBodyBytes       int64
@@ -95,6 +97,60 @@ func (h *chatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type chatRequest struct {
 	fields map[string]json.RawMessage
 	stream bool
+}
+
+const (
+	routingPrefixBytes = 512
+	maxPrefixScanBytes = 64 << 10
+	prefixTimeout      = 5 * time.Millisecond
+)
+
+// chatPrefix reads one text user message after an optional system message.
+// Decode only the bounded opening. Later turns must not change placement.
+func chatPrefix(messages json.RawMessage, deadline time.Time) *router.Prefix {
+	if len(messages) < routingPrefixBytes || !time.Now().Before(deadline) {
+		return nil
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(messages[:min(len(messages), maxPrefixScanBytes)]))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
+		return nil
+	}
+
+	type message struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+
+	var first message
+	if err := decoder.Decode(&first); err != nil {
+		return nil
+	}
+
+	// Include system context without letting a shared template fill the user budget.
+	var system string
+	if first.Role == "system" {
+		if !time.Now().Before(deadline) {
+			return nil
+		}
+
+		system = first.Content
+		first = message{}
+		if err := decoder.Decode(&first); err != nil {
+			return nil
+		}
+	}
+
+	if first.Role != "user" || len(first.Content) < routingPrefixBytes {
+		return nil
+	}
+
+	digest := sha256.Sum256([]byte(system + first.Content[:routingPrefixBytes]))
+	if !time.Now().Before(deadline) {
+		return nil
+	}
+
+	return &router.Prefix{Digest: digest}
 }
 
 // parseChatRequest unmarshals only top-level keys so validation can inspect options

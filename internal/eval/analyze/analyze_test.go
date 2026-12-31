@@ -223,4 +223,32 @@ func TestBuildFlagsMissedStartWrongRunDuplicatesAndPartialQueueWait(t *testing.T
 	if !strings.Contains(FormatText(entries), "binding unverified") {
 		t.Fatalf("expected binding unverified gap when result request_id is empty:\n%s", FormatText(entries))
 	}
+
+	// Cache hits must report both auth_cache and full auth, and backendless failover attempts must stay visible.
+	entries, err = Build([]schema.ResultRow{row}, Options{
+		Traces: []tracecapture.Record{{
+			RunID: "run-a", ID: "req-1", Status: tracecapture.StatusComplete, SawEnd: true,
+			Events: []tracecapture.Event{
+				{Stage: "request", Micros: 0},
+				{Stage: "cache", Micros: 200},
+				{Stage: "auth", Micros: 500},
+				{Stage: "attempt", Attempt: 1, Micros: 600},
+				{Stage: "select", Backend: "gpu", Micros: 700},
+				{Stage: "attempt", Attempt: 2, Micros: 1200},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	text = FormatText(entries)
+	for _, want := range []string{
+		"auth_cache           0.20ms",
+		"auth                 0.50ms",
+		"attempt 2 (no backend selected)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("expected %q in output:\n%s", want, text)
+		}
+	}
 }

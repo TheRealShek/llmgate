@@ -283,8 +283,9 @@ func summarizeTrace(rec tracecapture.Record) (GatewaySummary, []string) {
 				Name:       p.name,
 				DurationMS: float64(ev.Micros-startUS) / 1000.0,
 			})
+			// Keep "request" until "auth" so cache hits still report full auth duration.
 			// Keep "generate" until "result" so gen_to_first_sse and gen_total both derive cleanly.
-			if !(p.start == "generate" && p.end == "first") {
+			if !(p.start == "request" && p.end == "cache") && !(p.start == "generate" && p.end == "first") {
 				delete(marks, p.start)
 			}
 		}
@@ -357,14 +358,18 @@ func FormatText(entries []Entry) string {
 			fmt.Fprintf(&b, "    %-22s %s\n", "first sse event", fmtMS(g.FirstSSEEventMS))
 			fmt.Fprintf(&b, "    %-22s %s\n", "last stage", fmtMS(g.LastObservedStageMS))
 			for _, att := range g.Attempts {
-				if len(att.Stages) == 0 && att.Backend == "" {
+				if att.Number == 0 && len(att.Stages) == 0 && att.Backend == "" {
 					continue
 				}
 				label := "pre"
 				if att.Number > 0 {
 					label = fmt.Sprintf("attempt %d", att.Number)
-				}
-				if att.Backend != "" {
+					if att.Backend != "" {
+						label += " (" + att.Backend + ")"
+					} else {
+						label += " (no backend selected)"
+					}
+				} else if att.Backend != "" {
 					label += " (" + att.Backend + ")"
 				}
 				fmt.Fprintf(&b, "    %s\n", label)

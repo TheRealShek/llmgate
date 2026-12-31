@@ -402,6 +402,11 @@ func Run(ctx context.Context, schedule schema.Schedule, scheduleSHA256 string, c
 	var traceErr error
 	if traceSink != nil {
 		traceErr = traceSink.Finish(tracesPath)
+	} else if cfg.OutputDir != "" {
+		// Remove any stale sidecar from an earlier -trace run in the same directory.
+		if err := os.Remove(filepath.Join(cfg.OutputDir, "traces.jsonl")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			traceErr = fmt.Errorf("remove stale traces.jsonl: %w", err)
+		}
 	}
 
 	manifest.FinishedAtUTC = time.Now().UTC().Format(time.RFC3339Nano)

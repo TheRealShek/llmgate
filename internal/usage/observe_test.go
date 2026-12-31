@@ -178,8 +178,15 @@ func TestEngineTimingsAreIndependent(t *testing.T) {
 		t.Fatalf("timings became usage or were lost: %+v", o)
 	}
 
+	updated := strings.Replace(timings, `"predicted_n":14`, `"predicted_n":15`, 1)
+	o.feed([]byte("data: "+`{"timings":`+updated+"}\n\n"), time.Now())
+	if o.engine == nil || o.engine.Generated != 15 {
+		t.Fatal("latest valid timings did not replace the earlier report")
+	}
+
 	o.feed([]byte("data: {"+usage+"}\n\ndata: [DONE]\n\n"), time.Now())
-	if o.engine == nil || o.engine.Evaluated != 8 || o.prompt == nil || *o.prompt != 683 {
+	if o.engine == nil || o.engine.Evaluated != 8 || o.engine.Generated != 15 ||
+		o.prompt == nil || *o.prompt != 683 || o.completion == nil || *o.completion != 14 {
 		t.Fatal("separate usage event lost engine work or full usage")
 	}
 

@@ -60,19 +60,27 @@ When upgrading, compare your overrides with the [configuration reference](docs/A
 
 ## Eval and tests
 
+Commit frozen schedules and Markdown summaries. Keep generated files in
+`bench/results/`, which Git ignores. Back up any local runs you need before
+cleaning ignored files. See [benchmarks](docs/BENCHMARKS.md) for verified
+results and [experiments](docs/EXPERIMENTS.md) for exploratory runs.
+
 Default smoke schedule: [two-caller-example.schedule.json](bench/schedules/two-caller-example.schedule.json). Client-only runs report `insufficient_evidence` until backend queue/slot/recovery evidence is captured alongside.
 
 ```sh
 # Open-loop eval: project -> run -> score (pure stdlib, offline scoring)
-go run ./cmd/eval project -schedule bench/schedules/two-caller-example.schedule.json -out bench/schedules/two-caller-example.projection.json
-LLMGATE_API_KEY="$API_KEY" go run ./cmd/eval run -schedule bench/schedules/two-caller-example.schedule.json -target http://127.0.0.1:8080 -out bench/results/example-run -max-workers 8 -connection-policy new_connection
-go run ./cmd/eval score -projection bench/schedules/two-caller-example.projection.json -manifest bench/results/example-run/manifest.json -results bench/results/example-run/results.jsonl
+schedule=bench/schedules/two-caller-example.schedule.json
+out=bench/results/$(date +%F-%H%M%S)-example
+go run ./cmd/eval project -schedule "$schedule" -out "$out/projection.json"
+LLMGATE_API_KEY="$API_KEY" go run ./cmd/eval run -schedule "$schedule" -target http://127.0.0.1:8080 -out "$out" -max-workers 8 -connection-policy new_connection
+go run ./cmd/eval score -projection "$out/projection.json" -manifest "$out/manifest.json" -results "$out/results.jsonl"
 
 # Per-request latency diagnosis (single-request/low-rate only; trace subscribe/drain adds overhead)
+diag=bench/results/$(date +%F-%H%M%S)-diag
 GATEWAY_TRACE_TOKEN="$TRACE_TOKEN" LLMGATE_API_KEY="$API_KEY" \
-  go run ./cmd/eval run -schedule "$SCHEDULE" -target http://127.0.0.1:8080 \
-  -out bench/results/diag-gateway -max-workers 1 -trace
-go run ./cmd/eval analyze -run-dir bench/results/diag-gateway -request-id "$REQ_ID"
+  go run ./cmd/eval run -schedule "$schedule" -target http://127.0.0.1:8080 \
+  -out "$diag" -max-workers 1 -trace
+go run ./cmd/eval analyze -run-dir "$diag" -request-id "$REQ_ID"
 
 # Go tests (set LLMGATE_TEST_DATABASE_URL / LLMGATE_TEST_REDIS_URL for integration tests)
 go test ./... && go test -race ./... && go vet ./...

@@ -1,17 +1,16 @@
 # Experiments
 
-Historical and dated run logs for `llmgate`, plus reproduction commands. Current verified baselines live in [BENCHMARKS.md](BENCHMARKS.md).
+Summaries of exploratory and historical runs for `llmgate`, plus reproduction commands. Current verified baselines live in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Dec 31, 2026. Admission and routing under load
 
-The [capacity experiment](../bench/results/2026-12-31-capacity-experiment/)
+The capacity experiment
 compares the same eight-slot llama.cpp b11681 backend before and after the
 gateway change. Each run used a fresh temporary Postgres and Redis, one
 gateway key (600 requests/minute, 100,000 tokens/day), two workload labels,
 one excluded warmup, no prompt caching and new client connections.
 The two labels share a key, so these runs cannot establish per-key fairness.
-The [original summary](../bench/results/2026-12-31-capacity-experiment/summary.json)
-covers the initial 13 runs, including simultaneous bursts. Three of the four
+The initial 13 runs included simultaneous bursts. Three of the four
 original prompts routinely hit the output cap. The short-answer schedules
 ask for one sentence on developer requests so completion can be scored.
 
@@ -38,35 +37,25 @@ idle connections). The fixed runs used 4d2b457. No generation was replayed.
 The regression tests exercise connection loss and selection across differently
 sized queues. The GPU runs use one backend and cannot measure routing gains.
 
-The temporary probe printed these five lines for short-sweep_probe.
-They are transcribed from the run output. The saved client results record
-the HTTP errors but cannot distinguish these transport failures.
-
-```text
-PROBE apply-template reused=true err=http: server closed idle connection
-PROBE apply-template reused=true err=EOF
-PROBE apply-template reused=true err=EOF
-PROBE apply-template reused=true err=EOF
-PROBE apply-template reused=true err=http: server closed idle connection
-```
-
 ### Reproduce the eight-slot runs
 
-Use the image and arguments in [hold4-8/config.json](../bench/results/2026-12-31-capacity-experiment/hold4-8/config.json)
-with GLM-Edge-4B-Chat Q6_K on an RTX 3060 Laptop GPU. Set the gateway to
+Use llama.cpp b11681 with GLM-Edge-4B-Chat Q6_K on an RTX 3060 Laptop GPU.
+The server used `--alias glm-edge-4b-chat --ctx-size 2048 --parallel 8 --threads 6
+--device CUDA0 --n-gpu-layers all --no-cache-prompt --verbosity 4`. Set the gateway to
 eight slots with four waiters and a five-second wait limit. Set BACKEND to
 the local backend base URL and export LLMGATE_API_KEY for the gateway.
 Use a fresh output directory for each comparison. Keep tracing disabled.
 
 ```sh
 name=hold4 # or short-sweep
-out=bench/results/$(date +%F)-replay-$name
+out=bench/results/$(date +%F-%H%M%S)-replay-$name
+go run ./cmd/eval project -schedule "bench/schedules/2026-12-31-$name.schedule.json" -out "$out/projection.json"
 go run ./cmd/eval run -schedule "bench/schedules/2026-12-31-$name.schedule.json" \
   -target http://127.0.0.1:19836 -max-workers 16 -out "$out" \
   -metrics-url http://127.0.0.1:19836/v1/metrics \
   -slots-url "$BACKEND/slots" -evidence-interval 200ms
 go run ./cmd/eval score \
-  -projection "bench/results/2026-12-31-capacity-experiment/$name.projection.json" \
+  -projection "$out/projection.json" \
   -manifest "$out/manifest.json" -results "$out/results.jsonl"
 ```
 
@@ -74,35 +63,28 @@ The scorer checks client results only. Inspect evidence.jsonl separately
 for queue depth and slot occupancy. With 2,048 total context tokens, eight
 slots leave 256 tokens each. Larger prompts need a different memory budget.
 
-The [single-request GPU experiment](../bench/results/2026-12-31-single-gpu-experiment/summary.json)
-documents direct-backend measurements. Its microbatch and KV cache variants
+The single-request GPU experiment measured the backend directly. Its microbatch and KV cache variants
 were separate experiments. Deployment settings stayed unchanged.
 
-The same directory contains single-gpu-experiment_before and
-single-gpu-experiment_after, two gateway runs with one slot and arrivals
-four seconds apart. Median first text from scheduled arrival was 36.2 ms
+Two gateway runs used one slot and arrivals four seconds apart. Median first text from scheduled arrival was 36.2 ms
 before and 34.4 ms after. All four streams finished in each run, three at
 the length cap. This small check cannot establish a speedup.
+
+The October reproduction commands below extract historical Compose settings
+from commit `bb658b3`. They require a checkout with that commit in its history.
 
 ## Oct 29, 2026 — Queued backend-death reproduction
 
 Disposable test topology reusing `llmgate-learning-backend-1` as `reused-gpu` alongside a CPU `llama.cpp` server. Test probes used `200ms` intervals, `1` success/failure, `500ms` timeout, `20s` queue acquisition, and `120s` JSON/header deadlines.
 
 ```sh
-python3 - <<'PY'
-import json
-from pathlib import Path
-report = json.loads(Path('bench/results/2026-10-29-queued-kill-after-fix.json').read_text())
-Path('/tmp/llmgate-kill-check.override.yml').write_text(report['compose_override'])
-PY
+git show bb658b3:bench/results/2026-10-29-queued-kill-after-fix.json | python3 -c 'import json, sys; print(json.load(sys.stdin)["compose_override"])' > /tmp/llmgate-kill-check.override.yml
 PYTHONDONTWRITEBYTECODE=1 python3 bench/queued_failover_check.py \
   --project llmgate-kill-check --env-file deploy/.env.two-backends \
   -f deploy/docker-compose.two-backends.yml \
   -f /tmp/llmgate-kill-check.override.yml \
   --output /tmp/llmgate-queued-kill.json
 ```
-
-Artifacts: [after-fix](../bench/results/2026-10-29-queued-kill-after-fix.json) · [before-fix](../bench/results/2026-10-29-queued-kill-before-fix.json).
 
 ## Oct 29, 2026 — Two-client & sequential mixed GPU/CPU checks
 
@@ -115,21 +97,12 @@ Sequential run completed 10 measured SSE streams per backend (plus 1 warm-up per
 | Median time through `[DONE]` | 561.65 ms | 3558.68 ms |
 | Median backend decode speed | 58.39 tokens/s | 9.02 tokens/s |
 
-Artifacts:
-- Sequential: [raw results](../bench/results/2026-10-29-mixed-gpu-cpu.json) · [metadata](../bench/results/2026-10-29-mixed-gpu-cpu.metadata.json)
-- Two-client concurrent: [raw results](../bench/results/2026-10-29-concurrent-gpu-cpu.json) · [metadata](../bench/results/2026-10-29-concurrent-gpu-cpu.metadata.json)
-
 Note: A preliminary two-client trial reported two failures and two quota-admission warnings (exact failed dependency undetermined; wrapper discarded nonzero output before it was fixed).
 
 Reproduce concurrent or sequential runs against the isolated `llmgate-mixed-check` / `llmgate-concurrent-check` Compose topology:
 
 ```sh
-python3 - <<'PY'
-import json
-from pathlib import Path
-metadata = json.loads(Path('bench/results/2026-10-29-mixed-gpu-cpu.metadata.json').read_text())
-Path('/tmp/llmgate-mixed-check.override.yml').write_text(metadata['compose_override'])
-PY
+git show bb658b3:bench/results/2026-10-29-mixed-gpu-cpu.metadata.json | python3 -c 'import json, sys; print(json.load(sys.stdin)["compose_override"])' > /tmp/llmgate-mixed-check.override.yml
 docker compose -p llmgate-mixed-check --env-file deploy/.env.two-backends \
   -f deploy/docker-compose.two-backends.yml \
   -f /tmp/llmgate-mixed-check.override.yml up -d postgres redis
@@ -148,11 +121,9 @@ Detach the reused GPU container (`docker network disconnect`) before running `do
 
 ## Oct 25, 2026 — Fault, durability, and pre-durable baselines
 
-**Final fault & durability checks** ([results](../bench/results/2026-10-25-phase1-final-verification.json)): 14 deployed checks passed (JSON/SSE, decoding/prefill disconnects, per-key rates, Redis/Postgres outages, killed GPU mid-stream, gateway SIGKILL recovery, graceful/forced shutdown with 3 active requests, forced shutdown during Postgres outage, never-responding/idle backends, active admin revocation). One 867-token uncached prefill released in ~0.394 s; a killed gateway recovered as `recovered = true` after ~23.73 s lease expiry; forced shutdown saved all 3 canceled rows in 3.275 s (18.306 s with frozen Postgres). Separate tmpfs ENOSPC check (4 MiB tmpfs, 3 MiB filler) persisted 61 admissions before refusing writes and replayed all 61 after restart.
+**Final fault & durability checks**: 14 deployed checks passed (JSON/SSE, decoding/prefill disconnects, per-key rates, Redis/Postgres outages, killed GPU mid-stream, gateway SIGKILL recovery, graceful/forced shutdown with 3 active requests, forced shutdown during Postgres outage, never-responding/idle backends, active admin revocation). One 867-token uncached prefill released in ~0.394 s; a killed gateway recovered as `recovered = true` after ~23.73 s lease expiry; forced shutdown saved all 3 canceled rows in 3.275 s (18.306 s with frozen Postgres). Separate tmpfs ENOSPC check (4 MiB tmpfs, 3 MiB filler) persisted 61 admissions before refusing writes and replayed all 61 after restart.
 
-**Authenticated baseline before durable admission (superseded)** ([results](../bench/results/2026-10-25-authenticated-gpu.json) · [metadata](../bench/results/2026-10-25-authenticated-gpu.metadata.json)): 50/50 streams per path, median first-content latency `18.50 ms` direct vs `27.73 ms` gateway (`+9.22 ms`), median total `1.745 s` vs `1.751 s`, decode `56.75` vs `56.84` tok/s. Predates synchronous Postgres admission and Redis AOF-always handoff.
-
-**Pre-durable verification & shutdown follow-up:** [2026-10-25-phase1-verification.json](../bench/results/2026-10-25-phase1-verification.json) · [2026-10-25-shutdown-accounting.json](../bench/results/2026-10-25-shutdown-accounting.json).
+**Authenticated baseline before durable admission (superseded)**: 50/50 streams per path, median first-content latency `18.50 ms` direct vs `27.73 ms` gateway (`+9.22 ms`), median total `1.745 s` vs `1.751 s`, decode `56.75` vs `56.84` tok/s. Predates synchronous Postgres admission and Redis AOF-always handoff.
 
 ## Oct 16, 2026 — Local CPU vs GPU feasibility check
 
@@ -165,13 +136,13 @@ Official `llama.cpp` `b11681` CUDA 12.8 binary, `GLM-Edge-4B-Chat Q6_K`, 6 threa
 | Median total response time | 7.019 s | 1.935 s |
 | Median backend decode speed | 13.82 tokens/s | 51.27 tokens/s |
 
-GPU process used `3,692 MiB` VRAM (`3,244.16 MiB` model buffer, `240 MiB` KV cache, `74.01 MiB` compute buffer). Artifacts: [CPU](../bench/results/2026-10-16-glm-cpu-5.json) · [GPU](../bench/results/2026-10-16-glm-gpu-5.json) · [metadata](../bench/results/2026-10-16-glm-cpu-gpu.metadata.json).
+GPU process used `3,692 MiB` VRAM (`3,244.16 MiB` model buffer, `240 MiB` KV cache, `74.01 MiB` compute buffer).
 
 ## Oct 14, 2026 — Early CPU baselines (GLM & Qwen)
 
-**GLM (CPU, `b11580`, no auth):** 50/50 streams per path, median first-token `77.55 ms` direct vs `77.89 ms` gateway, median total `7.186 s` vs `7.195 s`, decode `13.23` vs `13.20` tok/s. Artifacts: [raw](../bench/results/2026-10-14-glm-single-stream-100.json) · [metadata](../bench/results/2026-10-14-glm-single-stream-100.metadata.json).
+**GLM (CPU, `b11580`, no auth):** 50/50 streams per path, median first-token `77.55 ms` direct vs `77.89 ms` gateway, median total `7.186 s` vs `7.195 s`, decode `13.23` vs `13.20` tok/s.
 
-**Qwen (CPU, `Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M`, no auth):** 50/50 streams per path, median first-token `27.84 ms` direct vs `28.48 ms` gateway, median total `1.754 s` vs `1.757 s`, decode `39.99` vs `39.91` tok/s. Artifact: [raw](../bench/results/2026-10-14-single-stream-100.json).
+**Qwen (CPU, `Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M`, no auth):** 50/50 streams per path, median first-token `27.84 ms` direct vs `28.48 ms` gateway, median total `1.754 s` vs `1.757 s`, decode `39.99` vs `39.91` tok/s.
 
 ## Reproducing single-stream comparisons
 

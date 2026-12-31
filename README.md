@@ -8,10 +8,10 @@ An OpenAI-compatible Go gateway for `llama.cpp`. It bounds waiting, enforces per
 
 ## Request visualizer
 
-Run the [visualizer](visualizer/) locally with Node 24 or newer. From the repository root run
-`cd visualizer && npm ci && npm run dev`, then open [the local app](http://127.0.0.1:5173).
+Run the [visualizer](visualizer/) locally with Bun 1.4.5 or newer. From the repository root run
+`cd visualizer && bun ci && bun run dev`, then open [the local app](http://127.0.0.1:5173).
 Simulation works offline after installation. Press Play or choose a step to inspect a retry,
-quota denial or cache hit. Run `npm test` and `npm run build` in the same directory.
+quota denial or cache hit. Run `bun test` and `bun run build` in the same directory.
 
 For **Live**, generate a separate trace token with `openssl rand -hex 32`. Set
 `GATEWAY_TRACE_TOKEN` in your private `deploy/.env` before the Compose quick start below.

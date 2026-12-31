@@ -1,7 +1,9 @@
-import test from 'node:test'
+import { afterEach, mock, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { simulate, labelInstances, describe } from './events.ts'
 import { messages, runLive } from './live.ts'
+
+afterEach(() => mock.restore())
 
 test('reroute recounts without spending another request credit', () => {
   const steps = simulate('Instance A count failure', true)
@@ -34,14 +36,14 @@ test('fragmented SSE preserves UTF-8, multiline data, comments and terminator', 
   assert.deepEqual(await Array.fromAsync(messages(new Response(body))), ['👋\nhi', '[DONE]'])
 })
 
-test('live chat keeps credentials separate and orders late text before settlement', async (t) => {
+test('live chat keeps credentials separate and orders late text before settlement', async () => {
   const events = ['request', 'generate', 'first', 'result', 'release', 'settle', 'end'].map((stage) => ({
     stage,
   }))
   const frames = [{ stage: 'ready', detail: 'one-use' }, ...events].map(
     (e) => 'data: ' + JSON.stringify(e) + '\n\n',
   )
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
+  spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     if (url === '/v1/trace') {
       assert.equal(options.headers.Authorization, 'Bearer viewer')
       return new Response(frames.join(''), { headers: { 'Content-Type': 'text/event-stream' } })
@@ -63,11 +65,9 @@ test('live chat keeps credentials separate and orders late text before settlemen
   assert.deepEqual(trace, ['request', 'generate', 'first', 'text', 'result', 'release', 'settle', 'end'])
 })
 
-test('malformed handshake closes the subscription before sending a prompt', async (t) => {
+test('malformed handshake closes the subscription before sending a prompt', async () => {
   let canceled = false
-  const fetch = t.mock.method(
-    globalThis,
-    'fetch',
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(
     async () =>
       new Response(
         new ReadableStream({
@@ -85,7 +85,7 @@ test('malformed handshake closes the subscription before sending a prompt', asyn
     runLive({ token: 'viewer' }, 'never sent', true, new AbortController().signal, () => {}),
     /Missing trace ticket/,
   )
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls.length, 1)
   assert.equal(canceled, true)
 })
 
@@ -114,9 +114,9 @@ test('live instance labels survive a change in candidate order and keep the orig
   assert.equal(events.at(-1).source, 'cpu')
 })
 
-function mockStreams(t, stages, reply) {
+function mockStreams(stages, reply) {
   const frames = [{ stage: 'ready', detail: 'ticket' }, ...stages.map((stage) => ({ stage }))]
-  t.mock.method(globalThis, 'fetch', async (url, options) =>
+  spyOn(globalThis, 'fetch').mockImplementation(async (url, options) =>
     url === '/v1/trace'
       ? new Response(frames.map((e) => 'data: ' + JSON.stringify(e) + '\n\n').join(''), {
           headers: { 'Content-Type': 'text/event-stream' },
@@ -125,16 +125,15 @@ function mockStreams(t, stages, reply) {
   )
 }
 
-test('a lost trace does not turn a delivered reply into a chat error', async (t) => {
-  mockStreams(t, ['request'], () => Response.json({ choices: [{ message: { content: 'hello' } }] }))
+test('a lost trace does not turn a delivered reply into a chat error', async () => {
+  mockStreams(['request'], () => Response.json({ choices: [{ message: { content: 'hello' } }] }))
   const trace = []
   await runLive({}, 'hi', false, new AbortController().signal, (e) => trace.push(e))
   assert.deepEqual(trace.slice(-2), [{ stage: 'text', text: 'hello' }, { stage: 'trace_error' }])
 })
 
-test('a truncated reply preserves text and confirmed cleanup', async (t) => {
+test('a truncated reply preserves text and confirmed cleanup', async () => {
   mockStreams(
-    t,
     ['first', 'result', 'release', 'settle', 'end'],
     () => new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'),
   )
@@ -143,10 +142,9 @@ test('a truncated reply preserves text and confirmed cleanup', async (t) => {
   assert.deepEqual(trace, ['first', 'text', 'result', 'release', 'settle', 'error'])
 })
 
-test('stop while reading chat preserves partial text without reporting success', async (t) => {
+test('stop while reading chat preserves partial text without reporting success', async () => {
   const controller = new AbortController()
   mockStreams(
-    t,
     ['first', 'end'],
     (signal) =>
       new Response(

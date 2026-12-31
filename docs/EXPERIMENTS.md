@@ -2,6 +2,88 @@
 
 Historical and dated run logs for `llmgate`, plus reproduction commands. Current verified baselines live in [BENCHMARKS.md](BENCHMARKS.md).
 
+## Dec 31, 2026. Admission and routing under load
+
+The [capacity experiment](../bench/results/2026-12-31-capacity-experiment/)
+compares the same eight-slot llama.cpp b11681 backend before and after the
+gateway change. Each run used a fresh temporary Postgres and Redis, one
+gateway key (600 requests/minute, 100,000 tokens/day), two workload labels,
+one excluded warmup, no prompt caching and new client connections.
+The two labels share a key, so these runs cannot establish per-key fairness.
+The [original summary](../bench/results/2026-12-31-capacity-experiment/summary.json)
+covers the initial 13 runs, including simultaneous bursts. Three of the four
+original prompts routinely hit the output cap. The short-answer schedules
+ask for one sentence on developer requests so completion can be scored.
+
+| Run directory | On time | Queue full | No backend | Median first text |
+| --- | ---: | ---: | ---: | ---: |
+| hold4-8 | 91/96 | 0 | 5 | 101 ms |
+| hold4_probe | 96/96 | 0 | 0 | 89 ms |
+| hold4_after | 96/96 | 0 | 0 | 84 ms |
+| short-sweep-8 | 137/176 | 29 | 1 | 309 ms |
+| short-sweep_probe | 145/176 | 24 | 5 | 216 ms |
+| short-sweep_after | 136/176 | 31 | 0 | 448 ms |
+
+First text uses scheduled arrival to first nonempty content for streamed
+responses. On-time replies require a natural stop and both caller deadlines.
+The hold sent four requests/s for 24 seconds. The sweep sent 2, 4, 6, 8 and
+2 requests/s for eight seconds each. After the change, 15 of 16 requests in
+the recovery interval finished on time. The overall sweep missed the 90%
+target. The results do not establish sustained capacity or a latency win.
+
+Original runs used e6c2e68. The diagnostic replays used f6d9ebd with temporary
+connection tracing in the prompt counter. All five sweep failures occurred
+during template rendering on reused connections (three EOFs and two closed
+idle connections). The fixed runs used 4d2b457. No generation was replayed.
+The regression tests exercise connection loss and selection across differently
+sized queues. The GPU runs use one backend and cannot measure routing gains.
+
+The temporary probe printed these five lines for short-sweep_probe.
+They are transcribed from the run output. The saved client results record
+the HTTP errors but cannot distinguish these transport failures.
+
+```text
+PROBE apply-template reused=true err=http: server closed idle connection
+PROBE apply-template reused=true err=EOF
+PROBE apply-template reused=true err=EOF
+PROBE apply-template reused=true err=EOF
+PROBE apply-template reused=true err=http: server closed idle connection
+```
+
+### Reproduce the eight-slot runs
+
+Use the image and arguments in [hold4-8/config.json](../bench/results/2026-12-31-capacity-experiment/hold4-8/config.json)
+with GLM-Edge-4B-Chat Q6_K on an RTX 3060 Laptop GPU. Set the gateway to
+eight slots with four waiters and a five-second wait limit. Set BACKEND to
+the local backend base URL and export LLMGATE_API_KEY for the gateway.
+Use a fresh output directory for each comparison. Keep tracing disabled.
+
+```sh
+name=hold4 # or short-sweep
+out=bench/results/$(date +%F)-replay-$name
+go run ./cmd/eval run -schedule "bench/schedules/2026-12-31-$name.schedule.json" \
+  -target http://127.0.0.1:19836 -max-workers 16 -out "$out" \
+  -metrics-url http://127.0.0.1:19836/v1/metrics \
+  -slots-url "$BACKEND/slots" -evidence-interval 200ms
+go run ./cmd/eval score \
+  -projection "bench/results/2026-12-31-capacity-experiment/$name.projection.json" \
+  -manifest "$out/manifest.json" -results "$out/results.jsonl"
+```
+
+The scorer checks client results only. Inspect evidence.jsonl separately
+for queue depth and slot occupancy. With 2,048 total context tokens, eight
+slots leave 256 tokens each. Larger prompts need a different memory budget.
+
+The [single-request GPU experiment](../bench/results/2026-12-31-single-gpu-experiment/summary.json)
+documents direct-backend measurements. Its microbatch and KV cache variants
+were separate experiments. Deployment settings stayed unchanged.
+
+The same directory contains single-gpu-experiment_before and
+single-gpu-experiment_after, two gateway runs with one slot and arrivals
+four seconds apart. Median first text from scheduled arrival was 36.2 ms
+before and 34.4 ms after. All four streams finished in each run, three at
+the length cap. This small check cannot establish a speedup.
+
 ## Oct 29, 2026 — Queued backend-death reproduction
 
 Disposable test topology reusing `llmgate-learning-backend-1` as `reused-gpu` alongside a CPU `llama.cpp` server. Test probes used `200ms` intervals, `1` success/failure, `500ms` timeout, `20s` queue acquisition, and `120s` JSON/header deadlines.

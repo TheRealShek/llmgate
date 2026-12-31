@@ -76,12 +76,14 @@ cache entry expires. Requests already running continue.
 
 ### 4.2 Choose a backend
 
-The [router](../internal/router/router.go) counts active and waiting assignments.
-It rotates ties. A fast server naturally becomes available more often.
+For chat, the [router](../internal/router/router.go) prefers a free slot, then
+the shortest FIFO queue. It breaks ties by fewest total assignments, then
+rotates equal choices. It counts assignments under the selection lock, including
+requests that have yet to enter the queue. Model listing skips slot admission.
 
 ```mermaid
 flowchart TD
-    Start["Skip unhealthy, excluded, open or full targets"] --> Pick["Fewest assignments"]
+    Start["Skip unhealthy, excluded, open or full targets"] --> Pick["Free slot or shortest queue"]
     Pick --> Wait["Join the FIFO queue"]
     Wait -->|Slot granted| Check{"Still eligible?"}
     Check -->|Yes| Count["Render and tokenize on this server"]
@@ -133,6 +135,11 @@ exceeds the reservation, charge at least the reserved amount.
 [The attempt loop](../internal/gateway/attempt.go) allows at most two selections
 across queue moves, prompt counting and generation. Set `GATEWAY_MAX_ATTEMPTS=1`
 to disable the alternate.
+
+The read-only template and tokenization POSTs allow Go's HTTP transport to
+replay a request when a reused connection closes before a response. This stays
+within the same counting deadline and backend selection, before quota reservation.
+The replay marker stays local and does not apply to generation.
 
 ```mermaid
 flowchart TD

@@ -453,7 +453,7 @@ export function Map({
     {
       title: 'Backend selection',
       input: compare,
-      decision: 'Fewest active + waiting · rotate ties',
+      decision: 'Free slot → shortest queue → fewest assigned → rotate ties',
       output: selected
         ? 'Selected ' + selected
         : route?.backend

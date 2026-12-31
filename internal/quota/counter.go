@@ -99,6 +99,10 @@ func (c *Counter) post(ctx context.Context, path string, body []byte, result any
 
 	request.Header.Set("Content-Type", "application/json")
 
+	// Both counting POSTs are read-only. A nil marker lets net/http replay
+	// them on a stale pooled connection without sending a key upstream.
+	request.Header["Idempotency-Key"] = nil
+
 	response, err := c.transport.RoundTrip(request)
 	if err != nil {
 		return fmt.Errorf("count prompt tokens: %w: %w", ErrCountingBackendUnavailable, ErrUnavailable)

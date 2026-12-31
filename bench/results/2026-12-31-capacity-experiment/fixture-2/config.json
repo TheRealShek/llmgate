@@ -1,0 +1,37 @@
+{
+  "image": "sha256:53bec65a6120e8ab8cb76af725c3b05a7f098b5308c96e5d9f8dad98f1f1f639",
+  "args": [
+    "--model",
+    "/models/model.gguf",
+    "--alias",
+    "glm-edge-4b-chat",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "8080",
+    "--ctx-size",
+    "2048",
+    "--parallel",
+    "2",
+    "--threads",
+    "6",
+    "--device",
+    "CUDA0",
+    "--n-gpu-layers",
+    "all",
+    "--no-cache-prompt",
+    "--verbosity",
+    "4"
+  ],
+  "backend": [
+    "0.00.486.823 I load_tensors: offloaded 41/41 layers to GPU",
+    "0.00.856.149 I llama_kv_cache:      CUDA0 KV buffer size =   240.00 MiB",
+    "0.00.858.791 I resolve_fused_ops: Flash Attention enabled",
+    "0.00.868.122 I sched_reserve:      CUDA0 compute buffer size =    73.01 MiB",
+    "0.00.868.124 I sched_reserve:  CUDA_Host compute buffer size =    25.02 MiB",
+    "0.00.930.487 I srv    load_model: initializing, n_slots = 2, n_ctx_slot = 1024, kv_unified = 'false'"
+  ],
+  "initial_free_mib_and_temp_c": "287, 70.09",
+  "gateway_slots": 2,
+  "schedule": "bench/schedules/two-caller-example.schedule.json"
+}

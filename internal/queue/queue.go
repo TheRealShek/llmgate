@@ -59,6 +59,9 @@ func New(options Options) (*Queue, error) {
 // WaitTimeout returns the immutable per-backend queue-wait limit.
 func (q *Queue) WaitTimeout() time.Duration { return q.options.WaitTimeout }
 
+// Slots returns the immutable active request limit.
+func (q *Queue) Slots() int { return q.options.Slots }
+
 // Limit returns the maximum number of active and waiting requests together.
 // Options are immutable after construction.
 func (q *Queue) Limit() int {

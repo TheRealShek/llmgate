@@ -1,0 +1,229 @@
+{
+  "schedule_schema_version": 1,
+  "scoring_rule_version": 2,
+  "experiment_id": "burst8",
+  "split": "fixture",
+  "seed": 1,
+  "measured_window_ms": 4000,
+  "drain_timeout_ms": 12000,
+  "max_start_delay_ms": 25,
+  "intervals": [
+    {
+      "id": "baseline",
+      "start_ms": 0,
+      "end_ms": 4000
+    }
+  ],
+  "callers": {
+    "developer": {
+      "ttft_deadline_ms": 1000,
+      "e2e_deadline_ms": 5000,
+      "min_on_time_rate": 0.9
+    },
+    "assistant": {
+      "ttft_deadline_ms": 2000,
+      "e2e_deadline_ms": 8000,
+      "min_on_time_rate": 0.9
+    }
+  },
+  "warmup": [
+    {
+      "id": "warmup-1",
+      "caller": "developer",
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Say ready in one short sentence."
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 64,
+        "temperature": 0
+      }
+    }
+  ],
+  "requests": [
+    {
+      "id": "dev-001-0",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 0,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Why does an LLM gateway enforce a bounded request queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "asst-001-1",
+      "caller": "assistant",
+      "interval_id": "baseline",
+      "arrival_ms": 0,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Explain how an open-loop load generator differs from a closed-loop worker pool in three short sentences."
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "dev-002-2",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 0,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Why should retries stop after response headers are committed?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "dev-003-3",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 0,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Why separate finish_reason length from finish_reason stop when scoring replies?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "dev-001-4",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 0,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Why does an LLM gateway enforce a bounded request queue?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "asst-001-5",
+      "caller": "assistant",
+      "interval_id": "baseline",
+      "arrival_ms": 0,
+      "workload": "manual-summary",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Explain how an open-loop load generator differs from a closed-loop worker pool in three short sentences."
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "dev-002-6",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 0,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Why should retries stop after response headers are committed?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    },
+    {
+      "id": "dev-003-7",
+      "caller": "developer",
+      "interval_id": "baseline",
+      "arrival_ms": 0,
+      "workload": "short-qa",
+      "payload": {
+        "model": "glm-edge-4b-chat",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Why separate finish_reason length from finish_reason stop when scoring replies?"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 128,
+        "temperature": 0
+      }
+    }
+  ]
+}

@@ -176,3 +176,27 @@ test('unknown usage retains the allowance without implying measured consumption'
   )
   assert.equal(describe({ stage: 'settle', value: 24, extra: 58 }), '24 charged · 58 returned')
 })
+
+test('a prediction precedes selection and the engine report follows release', () => {
+  const steps = simulate('Repeat manual', true)
+  const at = (stage) => steps.findIndex((s) => s.stage === stage)
+  assert.ok(at('prefix') >= 0 && at('prefix') < at('candidate'))
+  assert.equal(steps[at('candidate')].prediction, 'match')
+  assert.ok(at('candidate') < at('select') && at('release') < at('reuse'))
+  assert.equal(describe(steps[at('reuse')]), '675 cached · 8 evaluated')
+  assert.equal(describe({ stage: 'reuse', detail: 'unavailable' }), 'Engine reuse unavailable')
+})
+
+test('one waiter gets an estimate while a backlog sends the request to B', () => {
+  const busy = simulate('Busy favorite', false)
+  assert.equal(busy.find((s) => s.stage === 'candidate').prediction, 'unknown')
+  assert.equal(busy.find((s) => s.stage === 'select').backend, 'llama.cpp · A')
+  assert.equal(describe(busy.find((s) => s.stage === 'estimate')), 'Estimated wait · 552 ms')
+  assert.match(describe(busy.find((s) => s.stage === 'slot')), /693 ms/)
+  assert.equal(describe({ stage: 'estimate', value: 0 }), 'Wait estimate unavailable')
+
+  const fallback = simulate('Queue fallback', false)
+  assert.equal(fallback.find((s) => s.stage === 'select').detail, 'backlog')
+  assert.equal(fallback.some((s) => ['wait', 'estimate'].includes(s.stage)), false)
+  assert.equal(fallback.find((s) => s.stage === 'reuse').backend, 'llama.cpp · B')
+})

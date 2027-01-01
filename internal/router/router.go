@@ -76,7 +76,7 @@ func (r *Router) Select() (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	index, _, err := r.choose(context.Background(), false, "", nil)
+	index, _, err := r.choose(context.Background(), false, "", nil, time.Now())
 	if err != nil {
 		return "", err
 	}
@@ -114,30 +114,40 @@ func (r *Router) AcquireWithPrefix(
 	// Count the assignment under the selection lock so concurrent callers see it.
 	r.mu.Lock()
 
-	index, unavailable, err := r.choose(ctx, true, excluded, prefix)
+	selectedAt := time.Now()
+	index, unavailable, err := r.choose(ctx, true, excluded, prefix, selectedAt)
 	if err != nil {
 		r.mu.Unlock()
 		return "", nil, err
 	}
 
-	trace.Emit(ctx, trace.Event{Stage: "select", Backend: r.targets[index].Name, Value: int64(r.assigned[index])})
+	reason := "load"
+	if prefix != nil {
+		reason = "backlog"
+		if prefix.Preferred {
+			reason = "affinity"
+		}
+	}
+	trace.Emit(ctx, trace.Event{
+		Stage: "select", Backend: r.targets[index].Name, Value: int64(r.assigned[index]), Detail: reason,
+	})
 
 	admission := r.targets[index].Admission
 	assignment := &Assignment{router: r, index: index, generation: r.circuits[index].generation}
 
-	if admission != nil && admission.Slots() == 1 && prefix != nil && prefix.ReuseKey != nil {
+	assignment.prediction = r.prefixPrediction(index, prefix, selectedAt, unavailable)
+	if assignment.prediction != "" {
 		key := *prefix.ReuseKey
 		assignment.reuseKey = &key
-		assignment.prediction = "unknown"
-		if r.assigned[index] == 0 {
-			assignment.prediction = r.work[index].predict(key, time.Now(), unavailable, assignment.generation)
-		}
 	}
 
 	// Forecast only the first waiter. Never use a prediction to change admission.
 	if r.assigned[index] == 1 && admission != nil && admission.Slots() == 1 {
 		assignment.firstWaiter = true
 		assignment.predicted = r.work[index].remaining(time.Now(), unavailable, assignment.generation)
+		trace.Emit(ctx, trace.Event{
+			Stage: "estimate", Backend: r.targets[index].Name, Value: assignment.predicted.Microseconds(),
+		})
 	}
 	r.assigned[index]++
 
@@ -212,9 +222,22 @@ func rendezvousScore(prefix [sha256.Size]byte, name string) uint64 {
 	return binary.BigEndian.Uint64(h.Sum(sum[:0]))
 }
 
+// prefixPrediction uses the same selection snapshot for the trace and the winning assignment.
+func (r *Router) prefixPrediction(index int, prefix *Prefix, at time.Time, unavailable <-chan struct{}) string {
+	admission := r.targets[index].Admission
+	if prefix == nil || prefix.ReuseKey == nil || admission == nil || admission.Slots() != 1 {
+		return ""
+	}
+	if r.assigned[index] != 0 {
+		return "unknown"
+	}
+
+	return r.work[index].predict(*prefix.ReuseKey, at, unavailable, r.circuits[index].generation)
+}
+
 // choose runs under the router lock. A nil prefix keeps least-loaded routing.
 func (r *Router) choose(
-	ctx context.Context, bounded bool, excluded string, prefix *Prefix,
+	ctx context.Context, bounded bool, excluded string, prefix *Prefix, selectedAt time.Time,
 ) (int, <-chan struct{}, error) {
 	if r.health == nil {
 		return -1, nil, ErrNoBackend
@@ -263,6 +286,10 @@ func (r *Router) choose(
 			continue
 		}
 
+		// Compare idle histories only for the viewer. Placement still uses load and affinity.
+		if prefix != nil && trace.Enabled(ctx) {
+			candidate.Prediction = r.prefixPrediction(index, prefix, selectedAt, lost)
+		}
 		trace.Emit(ctx, candidate)
 		// Include assignments still on their way to the queue. Position zero
 		// means this request can start without waiting for a slot.

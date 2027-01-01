@@ -11,13 +11,23 @@ An OpenAI-compatible Go gateway for `llama.cpp`. It bounds waiting, enforces per
 Run the [visualizer](visualizer/) locally with Bun 1.4.5 or newer. From the repository root run
 `cd visualizer && bun ci && bun run dev`, then open [the local app](http://127.0.0.1:5173).
 Simulation works offline after installation. Press Play or choose a step to inspect a retry,
-quota denial or cache hit. Run `bun test` and `bun run build` in the same directory.
+quota denial or cached API key. Run `bun test` and `bun run build` in the same directory.
+
+Use **Repeat manual** to compare a predicted prefix match with the engine report.
+**Busy favorite** shows A accepting the first waiter. **Queue fallback** shows
+B winning when A already has a waiter. These are illustrative replays. Click
+Router for the selection rule, Queue for the estimated and actual wait, and
+a server for predicted and reported reuse. Scrub backward to see what was
+known at selection.
 
 For **Live**, generate a separate trace token with `openssl rand -hex 32`. Set
 `GATEWAY_TRACE_TOKEN` in your private `deploy/.env` before the Compose quick start below.
 Keep the gateway on loopback port 8080. Enter that token, a gateway API key and the served
 model in Live. Send a prompt, then replay the captured steps without another model call.
 Live requests spend real quota. The development server proxies both endpoints locally.
+For live prefix predictions, use `GATEWAY_ROUTING_POLICY=prefix_affinity`
+and a single slot per backend. Repeat a long text prompt with the same model
+and API key, changing only the question after the first 512 user bytes.
 Credentials and the latest trace stay in page memory. Remove the token and recreate the
 gateway to turn off [trace subscriptions](docs/ARCHITECTURE.md#local-request-tracing).
 

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/therealshek/llmgate/internal/queue"
 	"github.com/therealshek/llmgate/internal/quota"
 	"github.com/therealshek/llmgate/internal/store"
+	"github.com/therealshek/llmgate/internal/trace"
 	"github.com/therealshek/llmgate/internal/usage"
 )
 
@@ -284,14 +286,16 @@ func TestRoutedChatFlow(t *testing.T) {
 			checkPrefixMetrics(t, handler, 0, 0)
 
 			options.PrefixAffinity = true
-			affinity := m.Observe(NewHandler(options))
-			for _, tc := range []struct{ letter, suffix, want string }{
-				{"a", "bin 12", "a"},
-				{"a", "bin 35", "a"},
-				{"b", "bin 35", "b"},
+			affinity := trace.Wrap(m.Observe(NewHandler(options)), "viewer")
+			viewer := httptest.NewServer(affinity)
+			defer viewer.Close()
+			for _, tc := range []struct{ letter, suffix, want, prediction string }{
+				{"a", "bin 12", "a", "unknown"},
+				{"a", "bin 35", "a", "match"},
+				{"b", "bin 35", "b", "unknown"},
 			} {
-				w := httptest.NewRecorder()
-				affinity.ServeHTTP(w, prefixRequest(ctx, stream, tc.letter, tc.suffix))
+				req := prefixRequest(ctx, stream, tc.letter, tc.suffix)
+				w := checkRoutingTrace(t, viewer, req, tc.want, tc.prediction)
 				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"backend":"`+tc.want+`"`) {
 					t.Fatal(w.Code, w.Body.String())
 				}
@@ -397,6 +401,76 @@ func waitRoutedHealth(t *testing.T, registry *backend.Registry, want bool) {
 	}
 }
 
+// checkRoutingTrace subscribes before chat and checks predictions against the final engine report.
+func checkRoutingTrace(
+	t *testing.T, viewer *httptest.Server, req *http.Request, backend, prediction string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
+	defer cancel()
+	sub, err := http.NewRequestWithContext(ctx, http.MethodGet, viewer.URL+"/v1/trace", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.Header.Set("Authorization", "Bearer viewer")
+	res, err := viewer.Client().Do(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+
+	scanner := bufio.NewScanner(res.Body)
+	var ready trace.Event
+	if !scanner.Scan() || json.Unmarshal([]byte(strings.TrimPrefix(scanner.Text(), "data: ")), &ready) != nil || ready.Stage != "ready" {
+		t.Fatal("missing trace ticket")
+	}
+	req.Header.Set("X-Trace-Ticket", ready.Detail)
+	w := httptest.NewRecorder()
+	viewer.Config.Handler.ServeHTTP(w, req)
+
+	var stages []string
+	for scanner.Scan() {
+		if scanner.Text() == "" {
+			continue
+		}
+		var e trace.Event
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(scanner.Text(), "data: ")), &e); err != nil {
+			t.Fatal(err)
+		}
+		switch e.Stage {
+		case "prefix":
+			if e.Detail != "hashed" || e.Value != 512 {
+				t.Fatal(e)
+			}
+		case "candidate":
+			if e.Backend != backend {
+				continue
+			}
+			if e.Prediction != prediction {
+				t.Fatal(e)
+			}
+		case "select":
+			if e.Detail != "affinity" || e.Backend != backend {
+				t.Fatal(e)
+			}
+		case "reuse":
+			reported := e.Detail == "reported" && e.Value == 2 && e.Extra == 1
+			if (backend == "a" && !reported) || (backend == "b" && e.Detail != "unavailable") {
+				t.Fatal(e)
+			}
+		case "slot", "release", "end":
+		default:
+			continue
+		}
+		stages = append(stages, e.Stage)
+	}
+	if scanner.Err() != nil || strings.Join(stages, " ") != "prefix candidate select slot release reuse end" {
+		t.Fatal(stages, scanner.Err())
+	}
+	return w
+}
+
 func prefixRequest(ctx context.Context, stream bool, letter, suffix string) *http.Request {
 	body := fmt.Sprintf(`{"model":"test","messages":[{"role":"system","content":"shared"},{"role":"user","content":%q}],"stream":%t}`, strings.Repeat(letter, 512)+suffix, stream)
 	r := authenticatedRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
@@ -430,24 +504,52 @@ func TestPrefixQueueFallback(t *testing.T) {
 			Limits: ChatLimits{MaxBodyBytes: 2048, MaxTokens: 8},
 		}))
 
-		send := func() string {
+		traced := trace.Wrap(h, "viewer")
+		subscribe := func() (*http.Request, *deliveryDeadlineWriter) {
+			t.Helper()
+			sub := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/trace", nil)
+			sub.Header.Set("Authorization", "Bearer viewer")
+			events := &deliveryDeadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+			go traced.ServeHTTP(events, sub)
+			synctest.Wait()
+
+			var ready trace.Event
+			data := strings.TrimPrefix(strings.TrimSpace(events.Body.String()), "data: ")
+			if err := json.Unmarshal([]byte(data), &ready); err != nil || ready.Stage != "ready" {
+				t.Fatal("missing ticket", err)
+			}
+			req := prefixRequest(t.Context(), false, "a", "question")
+			req.Header.Set("X-Trace-Ticket", ready.Detail)
+			return req, events
+		}
+
+		send := func(req *http.Request) string {
 			w := httptest.NewRecorder()
-			h.ServeHTTP(w, prefixRequest(t.Context(), false, "a", "question"))
+			traced.ServeHTTP(w, req)
 			return w.Body.String()
 		}
 
 		done := make(chan string, 2)
-		for range 2 {
-			go func() { done <- send() }()
-			synctest.Wait()
+		go func() { done <- send(prefixRequest(t.Context(), false, "a", "question")) }()
+		synctest.Wait()
+		waiter, waiting := subscribe()
+		go func() { done <- send(waiter) }()
+		synctest.Wait()
+		if !strings.Contains(waiting.Body.String(), `"stage":"estimate","backend":"a","value":0`) {
+			t.Error("missing unavailable wait estimate", waiting.Body.String())
 		}
 
 		if got := queues["a"].State(); got != (queue.State{Active: 1, Waiting: 1}) {
 			t.Error("expected first waiter on A", got)
 		}
 
-		if got := send(); got != `{"backend":"b"}` {
+		overflow, fallback := subscribe()
+		if got := send(overflow); got != `{"backend":"b"}` {
 			t.Error("expected overflow on B", got)
+		}
+		synctest.Wait()
+		if !strings.Contains(fallback.Body.String(), `"stage":"select","backend":"b","detail":"backlog"`) {
+			t.Error("missing fallback reason", fallback.Body.String())
 		}
 		close(allow)
 		for range 2 {

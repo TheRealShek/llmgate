@@ -331,6 +331,13 @@ that ticket in `X-Trace-Ticket` on one ordinary authenticated chat POST. Both re
 must reach the same gateway process. The ticket never goes to the model.
 
 Events contain gateway timing, backend decisions, queue position and token counts.
+The prefix event records whether hashing ran and the byte limit. It carries
+neither the digest nor prompt text. Eligible single-slot candidates can include
+a prediction from the same snapshot as selection. The selected backend reports
+the rule that won. First-wait estimates and elapsed acquisition time at grant
+are in microseconds. After release, completed attempts report cached and
+evaluated input tokens or mark the engine report unavailable.
+
 The browser merges these with text from its own chat response for local replay.
 Packet speed is illustrative. The map shows up to two backend lanes, including
 the selected server. The trace lists all observed candidates. Health and queue

@@ -1,6 +1,7 @@
 export type Step = {
   stage: string
   backend?: string
+  prediction?: 'match' | 'miss' | 'unknown'
   source?: string
   detail?: string
   value?: number
@@ -9,7 +10,15 @@ export type Step = {
   text?: string
 }
 
-export const scenarios = ['Normal request', 'Instance A count failure', 'Quota exhausted', 'Cached key']
+export const scenarios = [
+  'Normal request',
+  'Instance A count failure',
+  'Quota exhausted',
+  'Cached key',
+  'Repeat manual',
+  'Busy favorite',
+  'Queue fallback',
+]
 
 // Assign stable instance labels in first-seen order, even when the two visible lanes change.
 export function labelInstances(steps: Step[]): Step[] {
@@ -33,14 +42,34 @@ export function simulate(scenario: string, streaming: boolean): Step[] {
   add('auth')
   add('rate', { value: 60 })
   add('credit')
+
+  const repeat = scenario === 'Repeat manual'
+  const busy = scenario === 'Busy favorite'
+  const fallback = scenario === 'Queue fallback'
+  const affinity = repeat || busy || fallback
+  const a = 'llama.cpp · A'
+  const b = 'llama.cpp · B'
+  const load = repeat ? 0 : fallback ? 2 : 1
+  let backend = fallback ? b : a
+  const input = affinity ? 683 : 18
+
+  if (affinity) add('prefix', { detail: 'hashed', value: 512 })
   add('attempt', { value: 1 })
-  add('candidate', { backend: 'llama.cpp · A', value: 1 })
-  add('candidate', { backend: 'llama.cpp · B', value: 2 })
-  add('select', { backend: 'llama.cpp · A', value: 1 })
-  add('wait', { value: 1, extra: 4 })
-  add('slot', { backend: 'llama.cpp · A' })
+  add('candidate', {
+    backend: a,
+    value: load,
+    prediction: repeat ? 'match' : affinity ? 'unknown' : undefined,
+  })
+  add('candidate', { backend: b, value: affinity ? 0 : 2, prediction: affinity ? 'miss' : undefined })
+  add('select', {
+    backend,
+    value: fallback ? 0 : load,
+    detail: fallback ? 'backlog' : affinity ? 'affinity' : 'load',
+  })
+  if (busy) add('estimate', { backend, value: 552000 })
+  if (!repeat && !fallback) add('wait', { value: 1, extra: 4 })
+  add('slot', { backend, value: busy ? 693000 : affinity ? 120 : 30000 })
   add('template')
-  let backend = 'llama.cpp · A'
   if (scenario === 'Instance A count failure') {
     add('count_error')
     add('release', { backend })
@@ -54,7 +83,7 @@ export function simulate(scenario: string, streaming: boolean): Step[] {
     add('template')
   }
   add('tokenize')
-  add('budget', { value: 18, extra: 64 })
+  add('budget', { value: input, extra: 64 })
   if (scenario === 'Quota exhausted') {
     add('denied')
     add('release', { backend })
@@ -62,21 +91,34 @@ export function simulate(scenario: string, streaming: boolean): Step[] {
     return steps
   }
 
-  add('reserve', { value: 18, extra: 64 })
+  add('reserve', { value: input, extra: 64 })
   add('generate', { backend })
   add('first')
-  const reply = 'Hi! How are you?'
-  for (const text of streaming ? ['Hi!', ' How', ' are', ' you?'] : [reply]) add('text', { text })
+  const reply = affinity ? 'Bin 35 contains 12 boxes.' : 'Hi! How are you?'
+  for (const text of streaming ? reply.split(/(?= )/) : [reply]) add('text', { text })
   add('result', { value: 200, detail: 'completed' })
   add('release', { backend })
+  if (affinity) {
+    const cached = repeat ? 675 : 24
+    add('reuse', { backend, detail: 'reported', value: cached, extra: input - cached })
+  }
   add('log')
-  add('settle', { value: 24, extra: 58 })
+  add('settle', { value: input + 6, extra: 58 })
   add('end')
   return steps
 }
 
+export function duration(us: number) {
+  return us < 1000 ? '<1 ms' : Math.round(us / 1000) + ' ms'
+}
+
 export function describe(e: Step) {
   const { stage, backend, detail, value, extra = 0 } = e
+  const reason = detail === 'affinity'
+    ? 'prefix affinity'
+    : detail === 'backlog'
+      ? 'backlog → least loaded'
+      : 'least loaded'
   const labels: Record<string, string> = {
     request: 'Chat request arrives',
     lookup: 'Cache miss · check Postgres',
@@ -84,11 +126,16 @@ export function describe(e: Step) {
     auth: 'Key accepted',
     rate: 'Check the request limit',
     credit: 'One credit spent',
+    prefix: detail === 'hashed' ? 'Hash prefix · first ' + value + ' user bytes' : 'Prefix skipped · use load',
     attempt: value === 1 ? 'Valid chat · compare servers' : 'Retry without ' + backend,
-    candidate: backend + ' · ' + (detail || value + ' assigned'),
-    select: backend + ' selected · ' + value + ' assigned',
+    candidate:
+      backend + ' · ' + (detail || value + ' assigned') +
+      (e.prediction ? ' · predicted ' + e.prediction : ''),
+    select: backend + ' · ' + reason,
+    estimate: value ? 'Estimated wait · ' + duration(value) : 'Wait estimate unavailable',
     wait: 'Waiting in position ' + value,
-    slot: backend + ' slot granted',
+    slot: backend + ' slot granted' + (value == null ? '' : ' · ' + duration(value)),
+    reuse: detail === 'reported' ? value + ' cached · ' + extra + ' evaluated' : 'Engine reuse unavailable',
     template: 'Apply the chat template',
     tokenize: 'Count the formatted prompt',
     count_error: 'Counting server unavailable',

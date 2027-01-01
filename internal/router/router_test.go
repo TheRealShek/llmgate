@@ -176,7 +176,7 @@ func TestChooseBusyBackends(t *testing.T) {
 			r.assigned = tc.assigned
 			r.next = tc.next
 
-			got, _, err := r.choose(t.Context(), true, "", nil)
+			got, _, err := r.choose(t.Context(), true, "", nil, time.Now())
 			if err != nil || got != tc.want {
 				t.Fatalf("selected index %d, want %d, err=%v", got, tc.want, err)
 			}
@@ -472,7 +472,7 @@ func TestPrefixSelection(t *testing.T) {
 			}
 
 			for range 2 {
-				index, lost, err := r.choose(t.Context(), true, tc.excluded, &prefix)
+				index, lost, err := r.choose(t.Context(), true, tc.excluded, &prefix, time.Now())
 				if err != nil || r.targets[index].Name != tc.want {
 					t.Fatalf("index = %d, err = %v, want %s", index, err, tc.want)
 				}
@@ -499,12 +499,12 @@ func TestPrefixOrderIndependence(t *testing.T) {
 	seen := make(map[string]bool)
 	for i := range 64 {
 		prefix := Prefix{Digest: sha256.Sum256(fmt.Appendf(nil, "manual %d", i))}
-		a, _, err := r.choose(t.Context(), true, "", &prefix)
+		a, _, err := r.choose(t.Context(), true, "", &prefix, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		b, _, err := reversed.choose(t.Context(), true, "", &prefix)
+		b, _, err := reversed.choose(t.Context(), true, "", &prefix, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}

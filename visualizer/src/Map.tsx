@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ReactFlow, ViewportPortal, type Viewport } from '@xyflow/react'
 import { gsap } from 'gsap'
 import { Icon } from './Art'
-import { describe, type Step } from './events'
+import { describe, duration, type Step } from './events'
 
 const width = 1800,
   height = 820
@@ -130,7 +130,12 @@ export function Map({
     ),
   )
   const here = (stage: string) => attempt.findLast((s) => s.stage === stage)
-  const selected = here('select')?.backend
+  const selection = here('select')
+  const selected = selection?.backend
+  const prefix = last('prefix')
+  const estimate = here('estimate')
+  const grant = here('slot')
+  const report = here('reuse')
   const candidates = attempt.filter((e) => e.stage === 'candidate')
   const names = live
     ? [...new Set(steps.filter((e) => e.stage === 'candidate').map((e) => e.backend!))]
@@ -158,6 +163,8 @@ export function Map({
   const wire: Record<string, string> = {
     ...paths,
     auth: last('cache') ? '' : paths.lookup,
+    prefix: paths.attempt,
+    estimate: part.select,
     candidate: paths.health,
     select: part.select,
     wait: part.select,
@@ -246,17 +253,12 @@ export function Map({
           : last('credit')
             ? '−1 request'
             : 'Credits & tokens'
-  const choice = candidates
-    .map((c) => c.backend + ' · ' + (c.detail || c.value + ' assigned'))
-    .join(' / ')
   const route = here('attempt')
-  const compare =
-    choice ||
-    (live
-      ? 'Waiting for candidates'
-      : route?.value === 2
-        ? 'Retry · check alternate'
-        : 'llama.cpp · A · 1 assigned / llama.cpp · B · 2 assigned')
+  const compare = candidates
+    .map((c) => c.backend?.split(' · ').at(-1) + ': ' + (c.detail || c.value + ' assigned'))
+    .join(' / ') || 'Waiting for candidates'
+  const hashed = prefix?.detail === 'hashed'
+  const policy = hashed ? 'Prefix affinity' : prefix ? 'Least loaded' : 'Compare load'
   const blocked = candidates
     .filter((c) => c.detail)
     .map((c) => c.backend + ' · ' + c.detail)
@@ -444,18 +446,22 @@ export function Map({
     910,
     365,
     170,
-    ['attempt', 'candidate', 'select'],
+    ['prefix', 'attempt', 'candidate', 'select'],
     <>
       <Icon name="router" size={30} />
       <strong>Router</strong>
-      <small>{selected || 'Least loaded'}</small>
+      <small>{selected || policy}</small>
     </>,
     {
       title: 'Backend selection',
-      input: compare,
-      decision: 'Free slot → shortest queue → fewest assigned → rotate ties',
-      output: selected
-        ? 'Selected ' + selected
+      input: hashed
+        ? 'Optional system message + first ' + prefix.value + ' user bytes. ' + compare
+        : prefix ? 'No usable prefix. ' + compare : compare,
+      decision: hashed
+        ? 'Rank by hash. Prefer the winner if free or first in line. Predictions do not affect placement.'
+        : 'Free slot → shortest queue → fewest assigned → rotate ties',
+      output: selection
+        ? describe(selection)
         : route?.backend
           ? 'Retry without ' + route.backend
           : 'Choose one eligible server',
@@ -548,14 +554,21 @@ export function Map({
       letter = name.split(' · ').at(-1)
     const metadata = 'GPU / CPU'
     const c = candidates.find((s) => s.backend === name)
+    const prediction = c?.prediction
+    const reuse = chosen ? report : undefined
+    const cached = reuse?.detail === 'reported'
+      ? reuse.value + '/' + (Number(reuse.value) + (reuse.extra ?? 0)) + ' cached'
+      : reuse ? 'KV n/a' : undefined
     const failed =
       c?.detail || (name === excluded ? 'excluded' : chosen && here('count_error') ? 'unavailable' : '')
     const unknown = interrupted && chosen && !here('release')
     const slot = !unknown && chosen && here('slot') && !here('release')
     const wait = !unknown && chosen && here('wait') && !here('slot') && !here('release')
     const freed = chosen && here('release')
-    const assigned = c?.value ?? (live || name === excluded ? undefined : i + 1)
-    const waiting = wait ? Number(here('wait')?.value) : !live && i && !(chosen && here('slot')) ? 1 : 0
+    const assigned = c?.value
+    const waiting = wait
+      ? Number(here('wait')?.value)
+      : !live && !freed && !slot ? Math.max(0, (assigned ?? 0) - 1) : 0
     const status =
       failed ||
       (unknown && 'Unknown') ||
@@ -586,7 +599,7 @@ export function Map({
       1150,
       y - 72,
       216,
-      chosen ? ['select', 'wait', 'slot', 'release'] : [],
+      chosen ? ['select', 'estimate', 'wait', 'slot', 'release'] : [],
       <>
         <div className="line">
           <strong>Queue {letter}</strong>
@@ -613,15 +626,15 @@ export function Map({
           <Icon name="arrow" size={17} />
           <div>
             <small>Slot</small>
-            <b className={slot ? 'mine' : (wait || !live) && !failed && !freed ? 'occupied' : ''} />
+            <b className={slot ? 'mine' : (wait || (!live && assigned)) && !failed && !freed ? 'occupied' : ''} />
           </div>
         </div>
       </>,
       {
         title: 'Queue ' + letter,
         input: assigned === undefined ? 'Assigned requests' : assigned + ' assigned at selection',
-        decision: 'First in, first out → recheck eligibility',
-        output: status,
+        decision: chosen && estimate ? describe(estimate) : 'First in, first out → recheck eligibility',
+        output: chosen && grant?.value != null ? status + ' · actual wait ' + duration(grant.value) : status,
       },
     )
     box(
@@ -629,24 +642,30 @@ export function Map({
       1490,
       y - 72,
       240,
-      chosen ? ['template', 'tokenize', 'count_error', 'generate', 'first', 'text', 'result'] : [],
+      chosen ? ['template', 'tokenize', 'count_error', 'generate', 'first', 'text', 'result', 'reuse'] : [],
       <>
         <div className="line">
           <Icon name="cpu" size={26} />
           <strong>{name}</strong>
         </div>
         <div className="line">
-          <small title={live ? lastSource(name) : metadata}>{metadata}</small>
+          <small title={live ? lastSource(name) : metadata}>
+            {cached ?? (prediction === 'unknown' ? 'KV ?' : prediction ? 'KV ' + prediction + '?' : metadata)}
+          </small>
           <small className={failed ? 'danger' : unknown ? '' : 'ok'}>{op}</small>
         </div>
       </>,
       {
         title: name,
         input: metadata + ' · chat messages',
-        decision: 'Apply template → tokenize → await quota',
+        decision: prediction === 'unknown'
+          ? 'KV reuse unknown. The slot is busy or has no recent usable prefix.'
+          : prediction
+            ? 'Predicted KV ' + prediction + ' against the last successful prefix on this slot.'
+            : 'Apply template → tokenize → await quota',
         output:
           failed ||
-          (chosen && accounting ? accounting : working ? response : 'Generate on this same server'),
+          (reuse ? describe(reuse) : chosen && accounting ? accounting : working ? response : 'No engine report yet'),
       },
     )
   }

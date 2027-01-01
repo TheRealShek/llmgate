@@ -53,6 +53,11 @@ func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byt
 	if h.prefixAffinity {
 		key, _ := auth.Identity(r.Context())
 		prefix = chatPrefix(chat.fields, key.ID, time.Now().Add(prefixTimeout))
+		detail := "skipped"
+		if prefix != nil {
+			detail = "hashed"
+		}
+		trace.Emit(r.Context(), trace.Event{Stage: "prefix", Detail: detail, Value: routingPrefixBytes})
 	}
 
 	// Reuse the queue wait budget across both selections.
@@ -156,7 +161,7 @@ func (h *chatHandler) attempt(
 		metrics.FirstWait(r.Context(), name, predicted, elapsed)
 	}
 
-	trace.Emit(r.Context(), trace.Event{Stage: "slot", Backend: name})
+	trace.Emit(r.Context(), trace.Event{Stage: "slot", Backend: name, Value: elapsed.Microseconds()})
 	// Early exits release here too, but only report the first release.
 	released := false
 	release := func() {
@@ -336,7 +341,15 @@ func (h *chatHandler) attempt(
 		release()
 
 		if record.Status == store.UsageCompleted {
-			metrics.CompletedInference(finishCtx, name, record.PromptTokens, record.CompletionTokens, observation.EngineSample(), assignment.PrefixPrediction())
+			sample := observation.EngineSample()
+			metrics.CompletedInference(finishCtx, name, record.PromptTokens, record.CompletionTokens, sample, assignment.PrefixPrediction())
+			report := trace.Event{Stage: "reuse", Backend: name, Detail: "unavailable"}
+			if sample != nil && (sample.Cached > 0 || sample.Evaluated > 0) {
+				report.Detail = "reported"
+				report.Value = sample.Cached
+				report.Extra = sample.Evaluated
+			}
+			trace.Emit(request.Context(), report)
 		}
 
 		// Classify first, then stop the completed attempt independently of the client.

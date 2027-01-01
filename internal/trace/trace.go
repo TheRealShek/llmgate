@@ -24,12 +24,13 @@ const (
 
 // Event carries only gateway decisions. Never include client data, credentials or error text.
 type Event struct {
-	Stage   string `json:"stage"`
-	Backend string `json:"backend,omitempty"`
-	Detail  string `json:"detail,omitempty"`
-	Value   int64  `json:"value"`
-	Extra   int64  `json:"extra,omitempty"`
-	Micros  int64  `json:"us"`
+	Prediction string `json:"prediction,omitempty"`
+	Stage      string `json:"stage"`
+	Backend    string `json:"backend,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	Value      int64  `json:"value"`
+	Extra      int64  `json:"extra,omitempty"`
+	Micros     int64  `json:"us"`
 }
 
 type contextKey struct{}
@@ -37,6 +38,12 @@ type contextKey struct{}
 type stream struct {
 	events   chan Event
 	overflow bool
+}
+
+// Enabled lets callers skip work used only by a live trace.
+func Enabled(ctx context.Context) bool {
+	s, _ := ctx.Value(contextKey{}).(*stream)
+	return s != nil && !s.overflow
 }
 
 // Emit runs on the request goroutine only. A slow viewer must never delay inference.

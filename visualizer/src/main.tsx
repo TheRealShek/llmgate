@@ -38,6 +38,9 @@ function App() {
     if (drawer === 'trace')
       traceRows.current?.querySelector('.focused')?.scrollIntoView({ block: 'nearest' })
   }, [drawer, pos])
+  const example = steps.some((s) => s.stage === 'prefix')
+    ? 'Warehouse manual… How many boxes in bin 35?'
+    : 'Hi, how are you?'
   const fragments = steps.filter((s) => s.stage === 'text').length
   const reply = shown.map((s) => s.text).join('')
   const last = pos === steps.length - 1
@@ -125,7 +128,7 @@ function App() {
         <textarea
           aria-label="Prompt"
           readOnly={!live || recording}
-          value={live ? prompt : 'Hi, how are you?'}
+          value={live ? prompt : example}
           onChange={(e) => {
             setPrompt(e.target.value)
             reset()

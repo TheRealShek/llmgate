@@ -157,6 +157,10 @@ func (h *chatHandler) attempt(
 		return attemptResult{backend: name, admissionErr: err}
 	}
 
+	prefill, advice := assignment.Forecast()
+	if advice != "" {
+		metrics.ShadowChoice(r.Context(), name, advice)
+	}
 	if predicted, first := assignment.FirstWaitEstimate(); first {
 		metrics.FirstWait(r.Context(), name, predicted, elapsed)
 	}
@@ -312,6 +316,13 @@ func (h *chatHandler) attempt(
 		}
 
 		record := observation.Finish(finishCtx, returned)
+		sample := observation.EngineSample()
+		var actual time.Duration
+		// Ignore empty and implausibly long engine reports before duration conversion.
+		hasInput := sample != nil && (sample.Cached > 0 || sample.Evaluated > 0)
+		if hasInput && sample.PrefillMS > 0 && sample.PrefillMS < float64(time.Hour/time.Millisecond) {
+			actual = time.Duration(sample.PrefillMS * float64(time.Millisecond))
+		}
 		if status := outcome.UpstreamStatus(); status >= 200 {
 			record.HTTPStatus = status
 		}
@@ -328,6 +339,9 @@ func (h *chatHandler) attempt(
 				successStatus && (backendError || prematureEOF):
 				assignment.RecordOutcome(router.InferenceFailed)
 			case record.Status == store.UsageCompleted:
+				if actual > 0 && assignment.PrefixPrediction() != "" {
+					assignment.RecordPrefill(actual, sample.Cached >= sample.Evaluated)
+				}
 				assignment.RecordOutcome(router.InferenceSucceeded)
 			}
 		}
@@ -341,15 +355,20 @@ func (h *chatHandler) attempt(
 		release()
 
 		if record.Status == store.UsageCompleted {
-			sample := observation.EngineSample()
+			if prefill > 0 && actual > 0 {
+				metrics.PrefillEstimate(finishCtx, name, prefill, actual)
+			}
 			metrics.CompletedInference(finishCtx, name, record.PromptTokens, record.CompletionTokens, sample, assignment.PrefixPrediction())
 			report := trace.Event{Stage: "reuse", Backend: name, Detail: "unavailable"}
-			if sample != nil && (sample.Cached > 0 || sample.Evaluated > 0) {
+			if hasInput {
 				report.Detail = "reported"
 				report.Value = sample.Cached
 				report.Extra = sample.Evaluated
 			}
 			trace.Emit(request.Context(), report)
+			if assignment.PrefixPrediction() != "" {
+				trace.Emit(request.Context(), trace.Event{Stage: "prefill_actual", Backend: name, Value: actual.Microseconds()})
+			}
 		}
 
 		// Classify first, then stop the completed attempt independently of the client.

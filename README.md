@@ -14,7 +14,10 @@ Simulation works offline after installation. Press Play or choose a step to insp
 quota denial or cached API key. Run `bun test` and `bun run build` in the same directory.
 
 Use **Repeat manual** to compare a predicted prefix match with the engine report.
-**Busy favorite** shows A accepting the first waiter. **Queue fallback** shows
+**Busy favorite** and **Worth waiting** both queue on A. Inspect Router to
+see why the shadow comparison recommends idle B for a small advantage and
+waiting on A for a large one. Inspect A for predicted and actual prefill time.
+**Queue fallback** shows
 B winning when A already has a waiter. These are illustrative replays. Click
 Router for the selection rule, Queue for the estimated and actual wait, and
 a server for predicted and reported reuse. Scrub backward to see what was

@@ -86,9 +86,12 @@ func (r *Router) Select() (string, error) {
 
 // Prefix carries a request-owned digest and the most recent selection outcome.
 type Prefix struct {
-	Digest    [sha256.Size]byte
-	ReuseKey  *[sha256.Size]byte
-	Preferred bool
+	Digest      [sha256.Size]byte
+	ReuseKey    *[sha256.Size]byte
+	Preferred   bool
+	Prompt      Prompt
+	idle        int
+	idlePrefill time.Duration
 }
 
 // Acquire assigns a request before waiting on its queue, so concurrent selections
@@ -149,6 +152,14 @@ func (r *Router) AcquireWithPrefix(
 			Stage: "estimate", Backend: r.targets[index].Name, Value: assignment.predicted.Microseconds(),
 		})
 	}
+
+	if admission != nil && !budget.initialized {
+		budget.remaining = admission.WaitTimeout()
+		budget.initialized = true
+	}
+	if assignment.prediction != "" {
+		assignment.forecast(ctx, prefix, selectedAt, unavailable, budget.remaining-time.Since(waitStarted))
+	}
 	r.assigned[index]++
 
 	interrupted := r.circuits[index].interrupted
@@ -163,11 +174,6 @@ func (r *Router) AcquireWithPrefix(
 	}
 
 	// Wait outside the router lock and charge elapsed time to the shared budget.
-	if !budget.initialized {
-		budget.remaining = admission.WaitTimeout()
-		budget.initialized = true
-	}
-
 	defer func() { budget.remaining -= time.Since(waitStarted) }()
 
 	release, err := admission.Acquire(ctx, queue.WaitOptions{
@@ -198,6 +204,7 @@ func (r *Router) AcquireWithPrefix(
 
 	if !stale && admission.Slots() == 1 {
 		r.startWork(index, unavailable)
+		r.work[index].runningPrefix = assignment.reuseKey
 	}
 	r.mu.Unlock()
 
@@ -329,6 +336,12 @@ func (r *Router) choose(
 
 	if prefix != nil {
 		prefix.Preferred = preferred >= 0 && preferredPosition <= maxPreferredPosition
+		prefix.idle = -1
+		if prefix.Preferred && preferredPosition == 1 && r.assigned[selected] == 0 &&
+			r.targets[selected].Admission != nil && r.targets[selected].Admission.Slots() == 1 {
+			prefix.idle = selected
+			prefix.idlePrefill = r.estimatePrefill(selected, prefix, selectedAt, unavailable)
+		}
 	}
 	if prefix != nil && prefix.Preferred {
 		selected = preferred

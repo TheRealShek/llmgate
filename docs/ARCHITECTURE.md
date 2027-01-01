@@ -196,6 +196,50 @@ overlap in the [Qwen example](EXPERIMENTS.md#jan-1-2027-prefix-predictions).
 It cannot identify which bytes were cached. Direct traffic, restarts between
 probes and changes to a running engine can invalidate the prediction silently.
 
+#### Phase 5. When is a first wait worthwhile?
+
+The comparison runs in shadow mode under prefix affinity. Live admission still
+uses the rule above. Compare the busy favorite A with the idle server B that
+least-loaded routing would have picked from the same eligible set. Both must
+have one slot. Skip the comparison for deeper queues or no idle alternative.
+
+```mermaid
+flowchart TD
+    Start["First waiter on A, B idle"] --> Ready{"Wait and both prefill estimates available?"}
+    Ready -->|No| Idle["Recommend idle B"]
+    Ready -->|Yes| Budget{"Wait below remaining queue budget?"}
+    Budget -->|No| Idle
+    Budget -->|Yes| Ratio{"Wait + prefill on A ≤ 80% of B prefill?"}
+    Ratio -->|No| Idle
+    Ratio -->|Yes| Wait["Recommend waiting on A"]
+```
+
+The 20% saving is an experimental margin. For an idle estimate of 100 ms,
+the busy path must take at most 80 ms. A 95 ms estimate favors spreading
+work. A 75 ms estimate favors waiting. No second inference or token count
+runs to measure the alternative.
+
+Use the last 32 successful holds per backend, subject to the same one-minute
+expiry and health and circuit boundaries as wait estimation. Only a text
+user turn with an optional system message fully inside the scan limit can
+supply a size. Before tokenization, compare decoded text byte lengths within
+25% of the incoming length for the same key and model on a fixed template.
+Take the upper median of at least three positive engine prefill times below
+one hour. Match forecasts use samples with at least half the input cached.
+Miss forecasts use the rest. An idle slot needs a known last prefix. For
+a busy slot, estimate what would happen if the running prefix survives
+until grant. Its KV prediction stays unknown. Failed or unsupported holds
+supply no sample. Text length, partial matches and GPU contention can all
+cause large errors.
+
+`gateway_shadow_choice_total{backend,decision}` counts admitted comparisons
+on the actual server. Only `wait` recommends A. The other outcomes favor B
+because of insufficient savings (`idle`), wait budget (`budget`) or missing
+history (`unknown`). `gateway_prefill_estimate_seconds{backend,kind}` compares
+predicted, observed and absolute error seconds on completed requests with
+both measurements. The trace records durations in microseconds. Zero means
+unavailable for prefill estimates and reports.
+
 ### 4.3 Reserve tokens and forward
 
 [Chat validation](../internal/gateway/chat.go) supplies a missing `max_tokens`.
@@ -448,6 +492,6 @@ the gateway also checks that daily tokens plus the current grace fit this range.
 These components are specified in [SPEC.md](SPEC.md) and not yet implemented:
 
 - **Phase 3 (remaining):** restart, competing prompts and multiple slots.
-- **Phase 5:** combine wait and uncached prefill estimates for routing.
+- **Phase 5:** calibrate the shadow comparison and enable routing by estimated benefit.
 - **Phase 6:** reproducible three-policy comparison on matching replicas (or
   documented local hardware limitation) with reproducible schedules and a Markdown summary.

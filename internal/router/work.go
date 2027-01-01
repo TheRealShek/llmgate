@@ -13,19 +13,21 @@ const (
 type workSample struct {
 	finished   time.Time
 	duration   time.Duration
+	prefill    prefillSample
 	overlapped bool
 }
 
 // slotWork tracks one backend's single slot under the router lock.
 // The probe channel and circuit generation identify one healthy period.
 type slotWork struct {
-	unavailable <-chan struct{}
-	generation  uint64
-	started     time.Time
-	overlapped  bool
-	history     [workHistorySize]workSample
-	next        int
-	lastPrefix  *[sha256.Size]byte
+	unavailable   <-chan struct{}
+	generation    uint64
+	started       time.Time
+	overlapped    bool
+	history       [workHistorySize]workSample
+	next          int
+	runningPrefix *[sha256.Size]byte
+	lastPrefix    *[sha256.Size]byte
 }
 
 // PrefixPrediction is the selection-time forecast, empty for unsupported requests.
@@ -71,8 +73,8 @@ func (r *Router) startWork(index int, unavailable <-chan struct{}) {
 }
 
 // finish remembers successful slot occupancy, including preparation and client delivery.
-func (w *slotWork) finish(now time.Time) {
-	w.history[w.next] = workSample{finished: now, duration: now.Sub(w.started), overlapped: w.overlapped}
+func (w *slotWork) finish(now time.Time, sample prefillSample) {
+	w.history[w.next] = workSample{prefill: sample, finished: now, duration: now.Sub(w.started), overlapped: w.overlapped}
 	w.next = (w.next + 1) % len(w.history)
 }
 

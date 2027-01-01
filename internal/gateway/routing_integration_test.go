@@ -292,6 +292,8 @@ func TestRoutedChatFlow(t *testing.T) {
 			for _, tc := range []struct{ letter, suffix, want, prediction string }{
 				{"a", "bin 12", "a", "unknown"},
 				{"a", "bin 35", "a", "match"},
+				{"a", "bin 36", "a", "match"},
+				{"a", "bin 37", "a", "match"},
 				{"b", "bin 35", "b", "unknown"},
 			} {
 				req := prefixRequest(ctx, stream, tc.letter, tc.suffix)
@@ -305,12 +307,25 @@ func TestRoutedChatFlow(t *testing.T) {
 				}
 			}
 
-			checkPrefixMetrics(t, affinity, 3, 0)
+			checkPrefixMetrics(t, affinity, 5, 0)
+			estimates := scrapeAdmissionMetrics(t, affinity)["gateway_prefill_estimate_seconds"].GetMetric()
+			if len(estimates) != 3 {
+				t.Fatal("missing prefill calibration", estimates)
+			}
+			for _, m := range estimates {
+				want := 0.125
+				if m.Label[1].GetValue() == "absolute_error" {
+					want = 0
+				}
+				if m.GetHistogram().GetSampleCount() != 1 || m.GetHistogram().GetSampleSum() != want {
+					t.Fatal("unexpected prefill time", m)
+				}
+			}
 			predictions := scrapeAdmissionMetrics(t, affinity)["gateway_prefix_prediction_total"].GetMetric()
-			want := map[string]bool{"a/unknown/high": true, "a/match/high": true, "b/unknown/unavailable": true}
+			want := map[string]float64{"a/unknown/high": 1, "a/match/high": 3, "b/unknown/unavailable": 1}
 			for _, sample := range predictions {
 				key := sample.Label[0].GetValue() + "/" + sample.Label[1].GetValue() + "/" + sample.Label[2].GetValue()
-				if !want[key] || sample.GetCounter().GetValue() != 1 {
+				if want[key] == 0 || sample.GetCounter().GetValue() != want[key] {
 					t.Fatalf("unexpected prediction %v", sample)
 				}
 				delete(want, key)
@@ -459,13 +474,17 @@ func checkRoutingTrace(
 			if (backend == "a" && !reported) || (backend == "b" && e.Detail != "unavailable") {
 				t.Fatal(e)
 			}
-		case "slot", "release", "end":
+		case "prefill_actual":
+			if (backend == "a" && e.Value != 125000) || (backend == "b" && e.Value != 0) {
+				t.Fatal(e)
+			}
+		case "prefill", "slot", "release", "end":
 		default:
 			continue
 		}
 		stages = append(stages, e.Stage)
 	}
-	if scanner.Err() != nil || strings.Join(stages, " ") != "prefix candidate select slot release reuse end" {
+	if scanner.Err() != nil || strings.Join(stages, " ") != "prefix candidate select prefill slot release reuse prefill_actual end" {
 		t.Fatal(stages, scanner.Err())
 	}
 	return w
@@ -538,6 +557,12 @@ func TestPrefixQueueFallback(t *testing.T) {
 		if !strings.Contains(waiting.Body.String(), `"stage":"estimate","backend":"a","value":0`) {
 			t.Error("missing unavailable wait estimate", waiting.Body.String())
 		}
+		if !strings.Contains(waiting.Body.String(), `"stage":"shadow","backend":"b","detail":"unknown"`) {
+			t.Error("missing shadow fallback", waiting.Body.String())
+		}
+		if pending := scrapeAdmissionMetrics(t, h)["gateway_shadow_choice_total"].GetMetric(); len(pending) != 0 {
+			t.Error("shadow choice counted before grant", pending)
+		}
 
 		if got := queues["a"].State(); got != (queue.State{Active: 1, Waiting: 1}) {
 			t.Error("expected first waiter on A", got)
@@ -559,7 +584,14 @@ func TestPrefixQueueFallback(t *testing.T) {
 		}
 
 		checkPrefixMetrics(t, h, 2, 1)
-		unknown := scrapeAdmissionMetrics(t, h)["gateway_wait_estimate_unavailable_total"].GetMetric()
+		data := scrapeAdmissionMetrics(t, h)
+		choices := data["gateway_shadow_choice_total"].GetMetric()
+		if len(choices) != 1 || choices[0].GetCounter().GetValue() != 1 ||
+			choices[0].Label[0].GetValue() != "a" || choices[0].Label[1].GetValue() != "unknown" {
+			t.Fatal("expected one admitted comparison on A with missing history", choices)
+		}
+
+		unknown := data["gateway_wait_estimate_unavailable_total"].GetMetric()
 		if len(unknown) != 2 || unknown[0].GetCounter().GetValue()+unknown[1].GetCounter().GetValue() != 1 {
 			t.Fatal("first waiter should have no history", unknown)
 		}

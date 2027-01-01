@@ -323,8 +323,9 @@ linked tests or report support the whole phase.
 - [x] Compare completed engine timings with usage and [measure shared GPU contention](EXPERIMENTS.md#dec-31-2026-shared-gpu-contention).
 - [x] [Measure first-wait estimates](EXPERIMENTS.md#dec-31-2026-first-wait-estimates)
   on single-slot backends alongside live routing.
-- [ ] Verify pre-selection engine signals or build the bounded, expiring prefix prediction
-  index (key/model/template scoped, cleared on restart/unhealthy).
+- [x] [Check single-slot prefix predictions](EXPERIMENTS.md#jan-1-2027-prefix-predictions)
+  with one expiring digest per backend, scoped by key, model and fixed template.
+  Gateway restarts and observed health or circuit changes invalidate history.
 - [ ] Implement and calibrate the `queue_wait + uncached_prefill` estimate.
   Record predicted overlap separately from confirmed reuse and measure overhead.
 - [ ] **Done** when tests show both a warm backend winning and an idle cold

@@ -1,6 +1,9 @@
 package router
 
-import "time"
+import (
+	"crypto/sha256"
+	"time"
+)
 
 const (
 	workHistorySize = 32
@@ -22,6 +25,30 @@ type slotWork struct {
 	overlapped  bool
 	history     [workHistorySize]workSample
 	next        int
+	lastPrefix  *[sha256.Size]byte
+}
+
+// PrefixPrediction is the selection-time forecast, empty for unsupported requests.
+func (a *Assignment) PrefixPrediction() string {
+	return a.prediction
+}
+
+// predict compares an idle slot only within the same healthy period.
+func (w *slotWork) predict(key [sha256.Size]byte, now time.Time, unavailable <-chan struct{}, generation uint64) string {
+	if w.lastPrefix == nil || w.unavailable != unavailable || w.generation != generation {
+		return "unknown"
+	}
+
+	// The newest successful sample also timestamps the last slot occupant.
+	latest := w.history[(w.next+len(w.history)-1)%len(w.history)]
+	if now.Sub(latest.finished) >= workHistoryTTL {
+		return "unknown"
+	}
+	if *w.lastPrefix == key {
+		return "match"
+	}
+
+	return "miss"
 }
 
 // startWork marks both sides of concurrent slot ownership, even if one finishes first.

@@ -51,7 +51,8 @@ func (h *chatHandler) forward(w http.ResponseWriter, r *http.Request, body []byt
 	// Both attempts use the same digest, even if the first backend fails.
 	var prefix *router.Prefix
 	if h.prefixAffinity {
-		prefix = chatPrefix(chat.fields["messages"], time.Now().Add(prefixTimeout))
+		key, _ := auth.Identity(r.Context())
+		prefix = chatPrefix(chat.fields, key.ID, time.Now().Add(prefixTimeout))
 	}
 
 	// Reuse the queue wait budget across both selections.
@@ -335,7 +336,7 @@ func (h *chatHandler) attempt(
 		release()
 
 		if record.Status == store.UsageCompleted {
-			metrics.CompletedInference(finishCtx, name, record.PromptTokens, record.CompletionTokens, observation.EngineSample())
+			metrics.CompletedInference(finishCtx, name, record.PromptTokens, record.CompletionTokens, observation.EngineSample(), assignment.PrefixPrediction())
 		}
 
 		// Classify first, then stop the completed attempt independently of the client.

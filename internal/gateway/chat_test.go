@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/therealshek/llmgate/internal/proxy"
 	"github.com/therealshek/llmgate/internal/queue"
 	"github.com/therealshek/llmgate/internal/quota"
+	"github.com/therealshek/llmgate/internal/router"
 	"github.com/therealshek/llmgate/internal/store"
 	"github.com/therealshek/llmgate/internal/usage"
 )
@@ -865,19 +868,52 @@ func TestChatPrefix(t *testing.T) {
 	messages := func(content string) []byte {
 		return []byte(fmt.Sprintf(`[{"role":"system","content":"shared"},{"role":"user","content":%q}]`, content))
 	}
+	chatPrefixForTest := func(input []byte, deadline time.Time) *router.Prefix {
+		return chatPrefix(map[string]json.RawMessage{"messages": input, "model": []byte(`"model"`)}, 1, deadline)
+	}
 	text := strings.Repeat("x", 512)
-	base := chatPrefix(messages(text), deadline)
-	repeated := chatPrefix(messages(text+"new question"), deadline)
+	base := chatPrefixForTest(messages(text), deadline)
+	repeated := chatPrefixForTest(messages(text+"new question"), deadline)
 	if base == nil || repeated == nil || base.Digest != repeated.Digest {
 		t.Fatal("suffix changed placement")
 	}
 
-	userOnly := chatPrefix([]byte(`[{"role":"user","content":"`+text+`"}]`), deadline)
+	fields := map[string]json.RawMessage{"messages": messages(text), "model": []byte(`"other"`)}
+	if base.ReuseKey == nil || *base.ReuseKey != *repeated.ReuseKey || *base.ReuseKey == *chatPrefix(fields, 1, deadline).ReuseKey {
+		t.Fatal("reuse should ignore the suffix and distinguish models")
+	}
+	fields["model"] = []byte(`"model"`)
+	if *base.ReuseKey == *chatPrefix(fields, 2, deadline).ReuseKey {
+		t.Fatal("reuse crossed API keys")
+	}
+	if p := chatPrefix(fields, 0, deadline); p.ReuseKey != nil {
+		t.Fatal("missing identity allowed prediction")
+	}
+	for _, model := range []string{"", `""`, "123", strconv.Quote(strings.Repeat("x", maxPredictionModelBytes-1))} {
+		fields["model"] = []byte(model)
+		if p := chatPrefix(fields, 1, deadline); p.ReuseKey != nil || p.Digest != base.Digest {
+			t.Fatalf("unsupported model %q should disable only prediction", model)
+		}
+	}
+
+	fields["model"] = []byte(`"model"`)
+	fields["temperature"] = []byte("0")
+	fields["stream"] = []byte("true")
+	if p := chatPrefix(fields, 1, deadline); p.ReuseKey == nil || *p.ReuseKey != *base.ReuseKey {
+		t.Fatal("sampling and delivery options changed prediction")
+	}
+
+	fields["tools"] = []byte("[]")
+	if p := chatPrefix(fields, 1, deadline); p.ReuseKey != nil || p.Digest != base.Digest {
+		t.Fatal("tools should disable only prediction")
+	}
+
+	userOnly := chatPrefixForTest([]byte(`[{"role":"user","content":"`+text+`"}]`), deadline)
 	if userOnly == nil || userOnly.Digest == base.Digest {
 		t.Fatal("user-only prefix must work and differ from the system-prefixed request")
 	}
 
-	different := chatPrefix(messages("y"+text[1:]), deadline)
+	different := chatPrefixForTest(messages("y"+text[1:]), deadline)
 	if different == nil || different.Digest == base.Digest {
 		t.Fatal("common system text masked different users")
 	}
@@ -887,11 +923,11 @@ func TestChatPrefix(t *testing.T) {
 		[]byte(`[{"role":"user","content":[{"text":"` + text + `"}]}]`),
 		[]byte(`[{"role":"system","content":"` + text + `"}]`),
 	} {
-		if chatPrefix(input, deadline) != nil {
+		if chatPrefixForTest(input, deadline) != nil {
 			t.Fatal("expected least-loaded fallback")
 		}
 	}
-	if chatPrefix(messages(text), time.Time{}) != nil {
+	if chatPrefixForTest(messages(text), time.Time{}) != nil {
 		t.Fatal("expired deadline accepted")
 	}
 }

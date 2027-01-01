@@ -412,3 +412,28 @@ func TestBackendMetricIsolation(t *testing.T) {
 		t.Fatal("request attribution crossed backends", data["gateway_requests_total"])
 	}
 }
+
+// TestPrefixReuseBoundary distinguishes missing evidence from measured low reuse.
+func TestPrefixReuseBoundary(t *testing.T) {
+	m := newMetrics()
+	handler := instrument(m, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, sample := range []*metrics.EngineSample{
+			nil, {}, {Cached: 1, Evaluated: 2}, {Cached: 1, Evaluated: 1},
+		} {
+			metrics.CompletedInference(r.Context(), "primary", nil, nil, sample, "match")
+		}
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
+
+	want := map[string]float64{"unavailable": 2, "low": 1, "high": 1}
+	for _, sample := range scrape(t, m)["gateway_prefix_prediction_total"].GetMetric() {
+		reuse := sample.Label[2].GetValue()
+		if sample.GetCounter().GetValue() != want[reuse] {
+			t.Fatalf("unexpected prediction %v", sample)
+		}
+		delete(want, reuse)
+	}
+	if len(want) != 0 {
+		t.Fatal("missing reuse classes", want)
+	}
+}

@@ -87,6 +87,7 @@ func (r *Router) Select() (string, error) {
 // Prefix carries a request-owned digest and the most recent selection outcome.
 type Prefix struct {
 	Digest    [sha256.Size]byte
+	ReuseKey  *[sha256.Size]byte
 	Preferred bool
 }
 
@@ -123,6 +124,15 @@ func (r *Router) AcquireWithPrefix(
 
 	admission := r.targets[index].Admission
 	assignment := &Assignment{router: r, index: index, generation: r.circuits[index].generation}
+
+	if admission != nil && admission.Slots() == 1 && prefix != nil && prefix.ReuseKey != nil {
+		key := *prefix.ReuseKey
+		assignment.reuseKey = &key
+		assignment.prediction = "unknown"
+		if r.assigned[index] == 0 {
+			assignment.prediction = r.work[index].predict(key, time.Now(), unavailable, assignment.generation)
+		}
+	}
 
 	// Forecast only the first waiter. Never use a prediction to change admission.
 	if r.assigned[index] == 1 && admission != nil && admission.Slots() == 1 {

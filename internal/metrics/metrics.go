@@ -36,6 +36,7 @@ type Metrics struct {
 	queueWait     *prometheus.HistogramVec
 	rejected      *prometheus.CounterVec
 	prefixRoute   *prometheus.CounterVec
+	reuseForecast *prometheus.CounterVec
 	tokens        *prometheus.CounterVec
 	engineTokens  *prometheus.CounterVec
 	engineSeconds *prometheus.CounterVec
@@ -100,7 +101,11 @@ func New(options Options) *Metrics {
 	}, []string{"result"})
 	m.prefixRoute.WithLabelValues("preferred")
 	m.prefixRoute.WithLabelValues("fallback")
-	m.registry.MustRegister(m.queueWait, m.rejected, m.prefixRoute)
+	m.reuseForecast = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gateway_prefix_prediction_total",
+		Help: "Completed single-slot prefix forecasts by reported prompt reuse (high means at least half cached).",
+	}, []string{"backend", "prediction", "reuse"})
+	m.registry.MustRegister(m.queueWait, m.rejected, m.prefixRoute, m.reuseForecast)
 
 	// Keep full reported usage separate from work the engine actually performed.
 	m.tokens = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -276,7 +281,7 @@ type EngineSample struct {
 }
 
 // CompletedInference records each completed attempt once, after the final SSE event or JSON body.
-func CompletedInference(ctx context.Context, backend string, prompt, completion *int64, sample *EngineSample) {
+func CompletedInference(ctx context.Context, backend string, prompt, completion *int64, sample *EngineSample, prediction string) {
 	state, ok := ctx.Value(contextKey{}).(*request)
 	if !ok || !state.metrics.backends[backend] {
 		return
@@ -286,6 +291,18 @@ func CompletedInference(ctx context.Context, backend string, prompt, completion 
 	if prompt != nil && completion != nil {
 		m.tokens.WithLabelValues(backend, "prompt").Add(float64(*prompt))
 		m.tokens.WithLabelValues(backend, "completion").Add(float64(*completion))
+	}
+
+	if prediction != "" {
+		reuse := "unavailable"
+		switch {
+		case sample == nil || (sample.Cached == 0 && sample.Evaluated == 0):
+		case sample.Cached >= sample.Evaluated:
+			reuse = "high"
+		default:
+			reuse = "low"
+		}
+		m.reuseForecast.WithLabelValues(backend, prediction, reuse).Inc()
 	}
 
 	if sample == nil {

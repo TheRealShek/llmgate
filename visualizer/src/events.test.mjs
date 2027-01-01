@@ -200,3 +200,19 @@ test('one waiter gets an estimate while a backlog sends the request to B', () =>
   assert.equal(fallback.some((s) => ['wait', 'estimate'].includes(s.stage)), false)
   assert.equal(fallback.find((s) => s.stage === 'reuse').backend, 'llama.cpp · B')
 })
+
+test('shadow choices can disagree with affinity without changing the replayed assignment', () => {
+  for (const [scenario, decision] of [['Busy favorite', 'idle'], ['Worth waiting', 'wait']]) {
+    const steps = simulate(scenario, true)
+    const at = (stage) => steps.findIndex((s) => s.stage === stage)
+    const shadow = steps[at('shadow')]
+    assert.equal(shadow.detail, decision)
+    assert.equal(shadow.backend, 'llama.cpp · B')
+    assert.equal(shadow.value, steps[at('prefill')].value + steps[at('estimate')].value)
+    assert.ok(at('shadow') < at('slot') && at('reuse') < at('prefill_actual'))
+    assert.equal(steps[at('generate')].backend, 'llama.cpp · A')
+  }
+  assert.equal(describe({ stage: 'prefill', value: 0 }), 'Prefill estimate unavailable')
+  assert.equal(describe({ stage: 'prefill_actual', value: 0 }), 'Engine prefill unavailable')
+  assert.ok(simulate('Queue fallback', false).every((s) => s.stage !== 'shadow'))
+})

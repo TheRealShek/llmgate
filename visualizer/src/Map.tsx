@@ -134,6 +134,9 @@ export function Map({
   const selected = selection?.backend
   const prefix = last('prefix')
   const estimate = here('estimate')
+  const prefill = here('prefill')
+  const actual = here('prefill_actual')
+  const shadow = here('shadow')
   const grant = here('slot')
   const report = here('reuse')
   const candidates = attempt.filter((e) => e.stage === 'candidate')
@@ -441,31 +444,43 @@ export function Map({
       output: route ? 'Valid chat · ' + (stream ? 'stream' : 'JSON') : 'Pass valid requests to routing',
     },
   )
+  const routing: Inspection = {
+    title: 'Backend selection',
+    input: hashed
+      ? 'Optional system message + first ' + prefix.value + ' user bytes. ' + compare
+      : prefix ? 'No usable prefix. ' + compare : compare,
+    decision: hashed
+      ? 'Rank by hash. Prefer the winner if free or first in line. Predictions do not affect placement.'
+      : 'Free slot → shortest queue → fewest assigned → rotate ties',
+    output: selection
+      ? describe(selection)
+      : route?.backend
+        ? 'Retry without ' + route.backend
+        : 'Choose one eligible server',
+  }
+  if (shadow && selection) {
+    const time = (us?: number) => us ? duration(us) : '?'
+    routing.input = time(estimate?.value) + ' wait + ' + time(prefill?.value) + ' prefill = ' +
+      time(shadow.value) + ' vs ' + time(shadow.extra) + ' on idle ' + shadow.backend
+    routing.decision = shadow.detail === 'unknown'
+      ? 'Insufficient history. Prefer the idle server.'
+      : shadow.detail === 'budget'
+        ? 'The forecast reaches the queue deadline.'
+        : 'Wait only if the total is at least 20% below the idle estimate.'
+    routing.output = describe(shadow) + '. Actual · ' + describe(selection)
+  }
   box(
     'router',
     910,
     365,
     170,
-    ['prefix', 'attempt', 'candidate', 'select'],
+    ['prefix', 'attempt', 'candidate', 'select', 'prefill', 'shadow'],
     <>
       <Icon name="router" size={30} />
       <strong>Router</strong>
       <small>{selected || policy}</small>
     </>,
-    {
-      title: 'Backend selection',
-      input: hashed
-        ? 'Optional system message + first ' + prefix.value + ' user bytes. ' + compare
-        : prefix ? 'No usable prefix. ' + compare : compare,
-      decision: hashed
-        ? 'Rank by hash. Prefer the winner if free or first in line. Predictions do not affect placement.'
-        : 'Free slot → shortest queue → fewest assigned → rotate ties',
-      output: selection
-        ? describe(selection)
-        : route?.backend
-          ? 'Retry without ' + route.backend
-          : 'Choose one eligible server',
-    },
+    routing,
   )
   box(
     'account',
@@ -642,7 +657,7 @@ export function Map({
       1490,
       y - 72,
       240,
-      chosen ? ['template', 'tokenize', 'count_error', 'generate', 'first', 'text', 'result', 'reuse'] : [],
+      chosen ? ['template', 'tokenize', 'count_error', 'generate', 'first', 'text', 'result', 'reuse', 'prefill_actual'] : [],
       <>
         <div className="line">
           <Icon name="cpu" size={26} />
@@ -657,7 +672,7 @@ export function Map({
       </>,
       {
         title: name,
-        input: metadata + ' · chat messages',
+        input: chosen && prefill ? describe(prefill) : metadata + ' · chat messages',
         decision: prediction === 'unknown'
           ? 'KV reuse unknown. The slot is busy or has no recent usable prefix.'
           : prediction
@@ -665,7 +680,9 @@ export function Map({
             : 'Apply template → tokenize → await quota',
         output:
           failed ||
-          (reuse ? describe(reuse) : chosen && accounting ? accounting : working ? response : 'No engine report yet'),
+          (reuse
+            ? describe(reuse) + (actual ? '. ' + describe(actual) : '')
+            : chosen && accounting ? accounting : working ? response : 'No engine report yet'),
       },
     )
   }

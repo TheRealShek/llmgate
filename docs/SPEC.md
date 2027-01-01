@@ -326,7 +326,9 @@ linked tests or report support the whole phase.
 - [x] [Check single-slot prefix predictions](EXPERIMENTS.md#jan-1-2027-prefix-predictions)
   with one expiring digest per backend, scoped by key, model and fixed template.
   Gateway restarts and observed health or circuit changes invalidate history.
-- [ ] Implement and calibrate the `queue_wait + uncached_prefill` estimate.
+- [x] [Compare first-wait plus prefill against idle prefill](ARCHITECTURE.md#phase-5-when-is-a-first-wait-worthwhile)
+  in shadow mode with a 20% minimum saving to recommend waiting.
+- [ ] Calibrate the estimate and margin on matched workloads before changing placement.
   Record predicted overlap separately from confirmed reuse and measure overhead.
 - [ ] **Done** when tests show both a warm backend winning and an idle cold
   backend winning, with safe load-only fallback for missing or stale hints.

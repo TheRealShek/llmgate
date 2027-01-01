@@ -17,6 +17,7 @@ export const scenarios = [
   'Cached key',
   'Repeat manual',
   'Busy favorite',
+  'Worth waiting',
   'Queue fallback',
 ]
 
@@ -44,7 +45,8 @@ export function simulate(scenario: string, streaming: boolean): Step[] {
   add('credit')
 
   const repeat = scenario === 'Repeat manual'
-  const busy = scenario === 'Busy favorite'
+  const waitWins = scenario === 'Worth waiting'
+  const busy = scenario === 'Busy favorite' || waitWins
   const fallback = scenario === 'Queue fallback'
   const affinity = repeat || busy || fallback
   const a = 'llama.cpp · A'
@@ -66,9 +68,21 @@ export function simulate(scenario: string, streaming: boolean): Step[] {
     value: fallback ? 0 : load,
     detail: fallback ? 'backlog' : affinity ? 'affinity' : 'load',
   })
-  if (busy) add('estimate', { backend, value: 552000 })
+  if (busy) {
+    const wait = waitWins ? 300000 : 552000
+    add('estimate', { backend, value: wait })
+    add('prefill', { backend, value: 20000 })
+    add('shadow', {
+      backend: b,
+      detail: waitWins ? 'wait' : 'idle',
+      value: wait + 20000,
+      extra: 600000,
+    })
+  } else if (affinity) {
+    add('prefill', { backend, value: repeat ? 20000 : 0 })
+  }
   if (!repeat && !fallback) add('wait', { value: 1, extra: 4 })
-  add('slot', { backend, value: busy ? 693000 : affinity ? 120 : 30000 })
+  add('slot', { backend, value: waitWins ? 310000 : busy ? 693000 : affinity ? 120 : 30000 })
   add('template')
   if (scenario === 'Instance A count failure') {
     add('count_error')
@@ -99,8 +113,9 @@ export function simulate(scenario: string, streaming: boolean): Step[] {
   add('result', { value: 200, detail: 'completed' })
   add('release', { backend })
   if (affinity) {
-    const cached = repeat ? 675 : 24
+    const cached = repeat || waitWins ? 675 : 24
     add('reuse', { backend, detail: 'reported', value: cached, extra: input - cached })
+    add('prefill_actual', { backend, value: cached === 675 ? 22000 : 580000 })
   }
   add('log')
   add('settle', { value: input + 6, extra: 58 })
@@ -133,6 +148,9 @@ export function describe(e: Step) {
       (e.prediction ? ' · predicted ' + e.prediction : ''),
     select: backend + ' · ' + reason,
     estimate: value ? 'Estimated wait · ' + duration(value) : 'Wait estimate unavailable',
+    prefill: value ? 'Estimated prefill · ' + duration(value) : 'Prefill estimate unavailable',
+    prefill_actual: value ? 'Engine prefill · ' + duration(value) : 'Engine prefill unavailable',
+    shadow: detail === 'wait' ? 'Shadow · wait for affinity' : 'Shadow · use idle ' + backend,
     wait: 'Waiting in position ' + value,
     slot: backend + ' slot granted' + (value == null ? '' : ' · ' + duration(value)),
     reuse: detail === 'reported' ? value + ' cached · ' + extra + ' evaluated' : 'Engine reuse unavailable',

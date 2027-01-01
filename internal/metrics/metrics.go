@@ -43,6 +43,8 @@ type Metrics struct {
 	engineSamples *prometheus.CounterVec
 	waitEstimate  *prometheus.HistogramVec
 	waitUnknown   *prometheus.CounterVec
+	prefillTime   *prometheus.HistogramVec
+	shadowChoice  *prometheus.CounterVec
 	scrape        http.Handler
 	scrapeTimeout time.Duration
 	mu            sync.Mutex
@@ -135,7 +137,16 @@ func New(options Options) *Metrics {
 		Name: "gateway_wait_estimate_unavailable_total",
 		Help: "First waiters granted a slot without comparable history.",
 	}, []string{"backend"})
-	m.registry.MustRegister(m.waitEstimate, m.waitUnknown)
+	m.prefillTime = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "gateway_prefill_estimate_seconds",
+		Help:    "Predicted, observed and absolute error seconds for completed prefill forecasts.",
+		Buckets: waitBuckets,
+	}, []string{"backend", "kind"})
+	m.shadowChoice = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gateway_shadow_choice_total",
+		Help: "Admitted first waiters compared with an idle alternative, by actual backend and shadow decision.",
+	}, []string{"backend", "decision"})
+	m.registry.MustRegister(m.waitEstimate, m.waitUnknown, m.prefillTime, m.shadowChoice)
 
 	// Register health and queue observations only for configured backend names.
 	for name, admission := range options.Backends {
@@ -342,7 +353,24 @@ func FirstWait(ctx context.Context, backend string, predicted, actual time.Durat
 		return
 	}
 
-	estimates := state.metrics.waitEstimate
+	observeEstimate(state.metrics.waitEstimate, backend, predicted, actual)
+}
+
+// ShadowChoice counts hypothetical decisions separately from real assignments.
+func ShadowChoice(ctx context.Context, backend, decision string) {
+	if state, ok := ctx.Value(contextKey{}).(*request); ok && state.metrics.backends[backend] {
+		state.metrics.shadowChoice.WithLabelValues(backend, decision).Inc()
+	}
+}
+
+// PrefillEstimate compares a pre-selection forecast with engine time on the selected server.
+func PrefillEstimate(ctx context.Context, backend string, predicted, actual time.Duration) {
+	if state, ok := ctx.Value(contextKey{}).(*request); ok && state.metrics.backends[backend] {
+		observeEstimate(state.metrics.prefillTime, backend, predicted, actual)
+	}
+}
+
+func observeEstimate(estimates *prometheus.HistogramVec, backend string, predicted, actual time.Duration) {
 	estimates.WithLabelValues(backend, "predicted").Observe(predicted.Seconds())
 	estimates.WithLabelValues(backend, "observed").Observe(actual.Seconds())
 	estimates.WithLabelValues(backend, "absolute_error").Observe((predicted - actual).Abs().Seconds())

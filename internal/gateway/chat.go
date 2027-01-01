@@ -172,10 +172,19 @@ func chatPrefix(fields map[string]json.RawMessage, keyID int64, deadline time.Ti
 
 	scope := make([]byte, 8, 8+5+sha256.Size+len(model))
 	binary.BigEndian.PutUint64(scope, uint64(keyID))
+	modelScope := sha256.Sum256(append(scope, model...))
 	scope = strconv.AppendBool(scope, hasSystem)
 	scope = append(scope, digest[:]...)
 	reuseKey := sha256.Sum256(append(scope, model...))
 	prefix.ReuseKey = &reuseKey
+
+	// The bounded decoder knows the full text size only for a single user turn.
+	if len(messages) <= maxPrefixScanBytes && !decoder.More() {
+		prefix.Prompt = router.Prompt{
+			Scope: modelScope,
+			Bytes: len(system) + len(first.Content),
+		}
+	}
 
 	return prefix
 }

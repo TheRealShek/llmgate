@@ -903,6 +903,14 @@ func TestChatPrefix(t *testing.T) {
 		t.Fatal("sampling and delivery options changed prediction")
 	}
 
+	if base.Prompt.Bytes != len("shared")+len(text) || base.Prompt.Scope == chatPrefix(fields, 2, deadline).Prompt.Scope {
+		t.Fatal("invalid prefill size or scope")
+	}
+	turns := append(messages(text)[:len(messages(text))-1], []byte(`,{"role":"assistant","content":"ok"}]`)...)
+	if p := chatPrefixForTest(turns, deadline); p.Prompt.Bytes != 0 || p.Digest != base.Digest {
+		t.Fatal("later turns changed placement or enabled partial size estimate")
+	}
+
 	fields["tools"] = []byte("[]")
 	if p := chatPrefix(fields, 1, deadline); p.ReuseKey != nil || p.Digest != base.Digest {
 		t.Fatal("tools should disable only prediction")

@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -100,14 +101,16 @@ type chatRequest struct {
 }
 
 const (
-	routingPrefixBytes = 512
-	maxPrefixScanBytes = 64 << 10
-	prefixTimeout      = 5 * time.Millisecond
+	routingPrefixBytes      = 512
+	maxPredictionModelBytes = 256
+	maxPrefixScanBytes      = 64 << 10
+	prefixTimeout           = 5 * time.Millisecond
 )
 
 // chatPrefix reads one text user message after an optional system message.
 // Decode only the bounded opening. Later turns must not change placement.
-func chatPrefix(messages json.RawMessage, deadline time.Time) *router.Prefix {
+func chatPrefix(fields map[string]json.RawMessage, keyID int64, deadline time.Time) *router.Prefix {
+	messages := fields["messages"]
 	if len(messages) < routingPrefixBytes || !time.Now().Before(deadline) {
 		return nil
 	}
@@ -129,7 +132,8 @@ func chatPrefix(messages json.RawMessage, deadline time.Time) *router.Prefix {
 
 	// Include system context without letting a shared template fill the user budget.
 	var system string
-	if first.Role == "system" {
+	hasSystem := first.Role == "system"
+	if hasSystem {
 		if !time.Now().Before(deadline) {
 			return nil
 		}
@@ -150,7 +154,30 @@ func chatPrefix(messages json.RawMessage, deadline time.Time) *router.Prefix {
 		return nil
 	}
 
-	return &router.Prefix{Digest: digest}
+	prefix := &router.Prefix{Digest: digest}
+	model := fields["model"]
+	if keyID <= 0 || len(model) < 3 || len(model) > maxPredictionModelBytes || model[0] != '"' {
+		return prefix
+	}
+
+	// Only predict for the backend's fixed chat template. Unknown options
+	// (including tools and template overrides) can change the rendered prompt.
+	for name := range fields {
+		switch name {
+		case "messages", "model", "max_tokens", "temperature", "stream", "stream_options", "top_p", "seed":
+		default:
+			return prefix
+		}
+	}
+
+	scope := make([]byte, 8, 8+5+sha256.Size+len(model))
+	binary.BigEndian.PutUint64(scope, uint64(keyID))
+	scope = strconv.AppendBool(scope, hasSystem)
+	scope = append(scope, digest[:]...)
+	reuseKey := sha256.Sum256(append(scope, model...))
+	prefix.ReuseKey = &reuseKey
+
+	return prefix
 }
 
 // parseChatRequest unmarshals only top-level keys so validation can inspect options

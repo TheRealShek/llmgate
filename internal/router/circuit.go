@@ -1,6 +1,7 @@
 package router
 
 import (
+	"crypto/sha256"
 	"log/slog"
 	"time"
 )
@@ -50,6 +51,8 @@ type Assignment struct {
 	firstWaiter bool
 	predicted   time.Duration
 	succeeded   bool
+	reuseKey    *[sha256.Size]byte
+	prediction  string
 }
 
 // RecordOutcome updates the circuit only while this assignment still owns its generation.
@@ -125,8 +128,10 @@ func (a *Assignment) Release() {
 	if a.releaseSlot != nil {
 		work := &r.work[a.index]
 		if !work.started.IsZero() {
+			work.lastPrefix = nil
 			if a.succeeded && a.generation == c.generation {
 				work.finish(time.Now())
+				work.lastPrefix = a.reuseKey
 			}
 			work.started = time.Time{}
 		}

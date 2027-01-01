@@ -2,6 +2,28 @@
 
 Summaries of exploratory and historical runs for `llmgate`, plus reproduction commands. Current verified baselines live in [BENCHMARKS.md](BENCHMARKS.md).
 
+## Jan 1, 2027. Prefix predictions
+
+Repeat the [two Qwen replica check](#reproduce-the-qwen-check) in a fresh
+project with outputs under `bench/results/2027-01-01-prefix-prediction/`.
+After both schedules, run
+`curl -fsS "$GATEWAY_URL/v1/metrics" | grep '^gateway_prefix_prediction_total'`.
+Compare the counters with `timings.cache_n` and `timings.prompt_n` in the
+prefix schedule's `results.jsonl` and backend names in Postgres usage rows.
+
+All eight calls including warmup completed. The five short prompts produced
+no predictions. All three long prompts went to A, each adding one sample.
+
+| Request | Prediction | Cached | Evaluated | Reuse |
+| --- | --- | ---: | ---: | --- |
+| Cold | unknown | 24 | 659 | low |
+| Changed question | match | 675 | 8 | high |
+| Different manual | miss | 24 | 660 | low |
+
+Even the cold request reused template tokens. The half-cached cutoff
+distinguishes these examples. Three serial requests cannot establish
+accuracy under contention or demonstrate a routing speedup.
+
 ## Dec 31, 2026. First wait estimates
 
 On the [two Qwen replicas](#reproduce-the-qwen-check), the two first waiters

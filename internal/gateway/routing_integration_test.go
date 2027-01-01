@@ -302,6 +302,18 @@ func TestRoutedChatFlow(t *testing.T) {
 			}
 
 			checkPrefixMetrics(t, affinity, 3, 0)
+			predictions := scrapeAdmissionMetrics(t, affinity)["gateway_prefix_prediction_total"].GetMetric()
+			want := map[string]bool{"a/unknown/high": true, "a/match/high": true, "b/unknown/unavailable": true}
+			for _, sample := range predictions {
+				key := sample.Label[0].GetValue() + "/" + sample.Label[1].GetValue() + "/" + sample.Label[2].GetValue()
+				if !want[key] || sample.GetCounter().GetValue() != 1 {
+					t.Fatalf("unexpected prediction %v", sample)
+				}
+				delete(want, key)
+			}
+			if len(want) > 0 {
+				t.Fatal("missing predictions", want)
+			}
 
 			_, lost := registry.Availability("a")
 			health["a"].Store(false)
@@ -386,7 +398,7 @@ func waitRoutedHealth(t *testing.T, registry *backend.Registry, want bool) {
 }
 
 func prefixRequest(ctx context.Context, stream bool, letter, suffix string) *http.Request {
-	body := fmt.Sprintf(`{"messages":[{"role":"system","content":"shared"},{"role":"user","content":%q}],"stream":%t}`, strings.Repeat(letter, 512)+suffix, stream)
+	body := fmt.Sprintf(`{"model":"test","messages":[{"role":"system","content":"shared"},{"role":"user","content":%q}],"stream":%t}`, strings.Repeat(letter, 512)+suffix, stream)
 	r := authenticatedRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
 	r.Header.Set("Content-Type", "application/json")
 

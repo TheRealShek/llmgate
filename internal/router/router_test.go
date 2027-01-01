@@ -520,3 +520,83 @@ func TestPrefixOrderIndependence(t *testing.T) {
 		t.Fatalf("distinct prefixes only selected %v", seen)
 	}
 }
+
+// TestPrefixPrediction follows one slot across replacement, interruptions and recovery.
+func TestPrefixPrediction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, health := newTestRouter(t, 1)
+		key := sha256.Sum256([]byte("first"))
+		other := sha256.Sum256([]byte("other"))
+		first := &Prefix{ReuseKey: &key}
+		second := &Prefix{ReuseKey: &other}
+
+		acquire := func(p *Prefix, want string) *Assignment {
+			t.Helper()
+			_, a, err := r.AcquireWithPrefix(t.Context(), "b", &QueueWaitBudget{}, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := a.PrefixPrediction(); got != want {
+				t.Fatalf("prediction = %q, want %q", got, want)
+			}
+			return a
+		}
+		complete := func(p *Prefix, want string) {
+			t.Helper()
+			a := acquire(p, want)
+			a.RecordOutcome(InferenceSucceeded)
+			a.Release()
+		}
+
+		complete(first, "unknown")
+		complete(first, "match")
+		complete(second, "miss")
+		complete(first, "miss")
+		complete(nil, "")
+		complete(first, "unknown")
+		acquire(first, "match").Release()
+		complete(first, "unknown")
+
+		failed := acquire(first, "match")
+		failed.RecordOutcome(InferenceFailed)
+		failed.Release()
+		complete(first, "unknown")
+
+		time.Sleep(workHistoryTTL)
+		complete(first, "unknown")
+		health.set("a", false)
+		health.set("a", true)
+		complete(first, "unknown")
+
+		release, err := r.targets[0].Admission.Acquire(t.Context(), queue.WaitOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = r.AcquireWithPrefix(t.Context(), "b", &QueueWaitBudget{}, second)
+		release()
+		if !errors.Is(err, queue.ErrTimeout) {
+			t.Fatalf("waiting behind occupied slot: %v", err)
+		}
+		complete(first, "match")
+
+		r.circuitOptions.FailureThreshold = 1
+		trip := acquire(first, "match")
+		trip.RecordOutcome(InferenceFailed)
+		trip.Release()
+		time.Sleep(r.circuitOptions.Cooldown)
+		complete(first, "unknown")
+		complete(first, "unknown")
+
+		running := acquire(first, "match")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			synctest.Wait()
+			running.RecordOutcome(InferenceSucceeded)
+			running.Release()
+		}()
+		complete(first, "unknown")
+		<-done
+		complete(first, "match")
+	})
+}

@@ -172,6 +172,30 @@ Use changes in histogram sums divided by changes in counts for mean errors.
 Canceled and timed-out waits are absent, so this sample can understate
 overload. Multiple slots and deeper queues are outside this estimate.
 
+#### Phase 5. Check prefix predictions against completed requests
+
+With affinity enabled, each single-slot backend remembers one 32-byte
+digest for one minute after a successful release. It covers the API key ID,
+requested model (up to 256 JSON bytes), presence of a system message and
+the placement digest. The model and template must stay fixed per backend.
+Tools, template overrides, unknown options and missing models skip prediction.
+An unsupported or unsuccessful slot occupant clears the previous entry.
+A queue timeout before grant leaves it alone.
+
+At selection, an idle backend with valid history gets `match` or `miss`.
+Busy slots, expired entries, health interruptions, circuit changes and a
+fresh gateway give `unknown`. A queued request keeps that prediction even
+if the slot changes while it waits. Retries consult the newly selected backend.
+None of these predictions change placement.
+
+`gateway_prefix_prediction_total{backend,prediction,reuse}` counts completed
+eligible attempts. Reuse is `high` when at least half the reported input
+tokens were cached, `low` otherwise, and `unavailable` for missing timings
+or zero input. This threshold separates substantial reuse from small template
+overlap in the [Qwen example](EXPERIMENTS.md#jan-1-2027-prefix-predictions).
+It cannot identify which bytes were cached. Direct traffic, restarts between
+probes and changes to a running engine can invalidate the prediction silently.
+
 ### 4.3 Reserve tokens and forward
 
 [Chat validation](../internal/gateway/chat.go) supplies a missing `max_tokens`.
@@ -417,7 +441,6 @@ the gateway also checks that daily tokens plus the current grace fit this range.
 These components are specified in [SPEC.md](SPEC.md) and not yet implemented:
 
 - **Phase 3 (remaining):** restart, competing prompts and multiple slots.
-- **Phase 5:** engine cache signals or bounded expiring prefix prediction index
-  with wait-plus-prefill cost estimation.
+- **Phase 5:** combine wait and uncached prefill estimates for routing.
 - **Phase 6:** reproducible three-policy comparison on matching replicas (or
   documented local hardware limitation) with reproducible schedules and a Markdown summary.
